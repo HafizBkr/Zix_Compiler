@@ -1,0 +1,2178 @@
+// Package interp exécute un AST Zix par parcours d'arbre (tree-walking).
+//
+// C'est le backend d'exécution de référence. Un vrai générateur de code (vers
+// du bytecode ou une cible native) pourrait le remplacer : il suffirait de
+// consommer le même AST produit par le parser.
+package interp
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"math/rand"
+	"net/http"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"hafizbkrcompiler/ast"
+	"hafizbkrcompiler/object"
+)
+
+// Singletons : évite d'allouer à chaque littéral booléen / null.
+var (
+	NULL     = &object.Null{}
+	TRUE     = &object.Boolean{Value: true}
+	FALSE    = &object.Boolean{Value: false}
+	BREAK    = &object.Break{}
+	CONTINUE = &object.Continue{}
+)
+
+// Cache de petits entiers : évite d'allouer un object.Integer pour chaque
+// valeur courante (indices de boucle, petits calculs). Réduit le temps ET la
+// pression mémoire (moins de déchets pour le GC).
+const (
+	intCacheMin = -256
+	intCacheMax = 4096
+)
+
+var intCache [intCacheMax - intCacheMin + 1]*object.Integer
+
+func init() {
+	for i := range intCache {
+		intCache[i] = &object.Integer{Value: int64(intCacheMin + i)}
+	}
+}
+
+// makeInt renvoie un Integer, depuis le cache si possible.
+func makeInt(v int64) *object.Integer {
+	if v >= intCacheMin && v <= intCacheMax {
+		return intCache[v-intCacheMin]
+	}
+	return &object.Integer{Value: v}
+}
+
+// Interpreter garde l'état global (sortie + builtins).
+type Interpreter struct {
+	out      *strings.Builder
+	builtins map[string]*object.Builtin
+	structs  map[string][]string        // nom de structure -> champs déclarés
+	enums    map[string]map[string]bool // nom d'énum -> ensemble des membres
+
+	// retVal : un ReturnValue réutilisé. Une valeur de retour est toujours
+	// déballée immédiatement par l'appelant, donc un seul exemplaire suffit
+	// (évite une allocation par return).
+	retVal *object.ReturnValue
+
+	// envPool recycle les Environment des appels « sûrs » (sans closure ni
+	// emprunt), évitant une allocation par appel de fonction.
+	envPool []*object.Environment
+
+	// TraceDrops affiche la libération (drop) des valeurs possédées en fin de
+	// portée, dans l'ordre inverse de leur déclaration.
+	TraceDrops bool
+
+	// Args : arguments passés au script (builtin cli_args).
+	Args []string
+}
+
+// New crée un interpréteur. La sortie de `print` est capturée dans un buffer
+// récupérable via Output(), ce qui rend l'exécution testable.
+func New() *Interpreter {
+	i := &Interpreter{
+		out:     &strings.Builder{},
+		structs: map[string][]string{},
+		enums:   map[string]map[string]bool{},
+		retVal:  &object.ReturnValue{},
+	}
+	i.builtins = map[string]*object.Builtin{
+		"print":     {Name: "print", Fn: i.builtinPrint},
+		"len":       {Name: "len", Fn: builtinLen},
+		"push":      {Name: "push", Fn: builtinPush},
+		"slice":     {Name: "slice", Fn: builtinSlice},
+		"map":       {Name: "map", Fn: builtinMap},
+		"put":       {Name: "put", Fn: builtinPut},
+		"get":       {Name: "get", Fn: builtinGet},
+		"has":       {Name: "has", Fn: builtinHas},
+		"keys":      {Name: "keys", Fn: builtinKeys},
+		"read_file": {Name: "read_file", Fn: builtinReadFile},
+		// --- bibliothèque standard de scripting ---
+		"str":        {Name: "str", Fn: builtinStr},
+		"int":        {Name: "int", Fn: builtinInt},
+		"float":      {Name: "float", Fn: builtinFloat},
+		"upper":      {Name: "upper", Fn: builtinStrFn("upper", strings.ToUpper)},
+		"lower":      {Name: "lower", Fn: builtinStrFn("lower", strings.ToLower)},
+		"trim":       {Name: "trim", Fn: builtinStrFn("trim", strings.TrimSpace)},
+		"split":      {Name: "split", Fn: builtinSplit},
+		"join":       {Name: "join", Fn: builtinJoin},
+		"contains":   {Name: "contains", Fn: builtinContains},
+		"replace":    {Name: "replace", Fn: builtinReplace},
+		"write_file": {Name: "write_file", Fn: builtinWriteFile},
+		"read_lines": {Name: "read_lines", Fn: builtinReadLines},
+		"input":      {Name: "input", Fn: builtinInput},
+		"cli_args":   {Name: "cli_args", Fn: i.builtinCliArgs},
+		"abs":        {Name: "abs", Fn: builtinAbs},
+		"min":        {Name: "min", Fn: builtinMinMax("min", true)},
+		"max":        {Name: "max", Fn: builtinMinMax("max", false)},
+		"range":      {Name: "range", Fn: builtinRange},
+		"reverse":    {Name: "reverse", Fn: builtinReverse},
+		"sort":       {Name: "sort", Fn: builtinSort},
+		"repeat":     {Name: "repeat", Fn: builtinRepeat},
+		"ord":        {Name: "ord", Fn: builtinOrd},
+		"chr":        {Name: "chr", Fn: builtinChr},
+		// --- maths ---
+		"sqrt":       {Name: "sqrt", Fn: builtinMathFn("sqrt", math.Sqrt)},
+		"floor":      {Name: "floor", Fn: builtinFloorCeilRound("floor", math.Floor)},
+		"ceil":       {Name: "ceil", Fn: builtinFloorCeilRound("ceil", math.Ceil)},
+		"round":      {Name: "round", Fn: builtinFloorCeilRound("round", math.Round)},
+		"pow":        {Name: "pow", Fn: builtinPow},
+		"random":     {Name: "random", Fn: builtinRandom},
+		"random_int": {Name: "random_int", Fn: builtinRandomInt},
+		// --- temps, environnement, format ---
+		"now":    {Name: "now", Fn: builtinNow},
+		"getenv": {Name: "getenv", Fn: builtinGetenv},
+		"exit":   {Name: "exit", Fn: i.builtinExit},
+		"format": {Name: "format", Fn: builtinFormat},
+		// --- JSON ---
+		"json_parse": {Name: "json_parse", Fn: builtinJSONParse},
+		"json_str":   {Name: "json_str", Fn: builtinJSONStr},
+		// --- système de fichiers ---
+		"exists":   {Name: "exists", Fn: builtinExists},
+		"list_dir": {Name: "list_dir", Fn: builtinListDir},
+		// --- expressions régulières ---
+		"match":    {Name: "match", Fn: builtinMatch},
+		"find_all": {Name: "find_all", Fn: builtinFindAll},
+		// --- réseau ---
+		"http_get": {Name: "http_get", Fn: builtinHTTPGet},
+		// --- réflexion & erreurs ---
+		"type_of": {Name: "type_of", Fn: builtinTypeOf},
+		"raise":   {Name: "raise", Fn: builtinRaise},
+	}
+	return i
+}
+
+func (i *Interpreter) builtinCliArgs(args ...object.Object) object.Object {
+	elems := make([]object.Object, len(i.Args))
+	for k, a := range i.Args {
+		elems[k] = &object.String{Value: a}
+	}
+	return &object.Array{Elements: elems}
+}
+
+// Output renvoie tout ce qui a été imprimé depuis la création.
+func (i *Interpreter) Output() string { return i.out.String() }
+
+// TakeOutput renvoie la sortie accumulée et la réinitialise (pour le REPL).
+func (i *Interpreter) TakeOutput() string {
+	s := i.out.String()
+	i.out.Reset()
+	return s
+}
+
+// EvalLine évalue un programme dans un environnement persistant (REPL) et
+// renvoie la valeur de la dernière instruction.
+func (i *Interpreter) EvalLine(prog *ast.Program, env *object.Environment) object.Object {
+	var result object.Object = NULL
+	for _, s := range prog.Statements {
+		result = i.eval(s, env)
+		if _, ok := result.(*object.Error); ok {
+			return result
+		}
+	}
+	return result
+}
+
+func (i *Interpreter) builtinPrint(args ...object.Object) object.Object {
+	parts := make([]string, len(args))
+	for j, a := range args {
+		parts[j] = a.Inspect()
+	}
+	i.out.WriteString(strings.Join(parts, " "))
+	i.out.WriteString("\n")
+	return NULL
+}
+
+// builtinLen renvoie la longueur d'une chaîne (en caractères) ou d'un tableau.
+func builtinLen(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("len expects 1 argument, got %d", len(args))
+	}
+	switch a := args[0].(type) {
+	case *object.String:
+		if a.IsASCII() {
+			return makeInt(int64(len(a.Value)))
+		}
+		return makeInt(int64(len([]rune(a.Value))))
+	case *object.Array:
+		return makeInt(int64(len(a.Elements)))
+	case *object.Map:
+		return makeInt(int64(len(a.KeyOrder)))
+	default:
+		return newError("len does not accept %s", a.Type())
+	}
+}
+
+// builtinSlice renvoie une sous-partie d'une chaîne ou d'un tableau : [début, fin[.
+func builtinSlice(args ...object.Object) object.Object {
+	if len(args) != 3 {
+		return newError("slice expects 3 arguments (value, start, end), got %d", len(args))
+	}
+	start, ok1 := args[1].(*object.Integer)
+	end, ok2 := args[2].(*object.Integer)
+	if !ok1 || !ok2 {
+		return newError("slice: start and end must be integers")
+	}
+	switch v := args[0].(type) {
+	case *object.String:
+		if v.IsASCII() {
+			a, b := clamp(start.Value, len(v.Value)), clamp(end.Value, len(v.Value))
+			if a > b {
+				a = b
+			}
+			return &object.String{Value: v.Value[a:b]}
+		}
+		r := []rune(v.Value)
+		a, b := clamp(start.Value, len(r)), clamp(end.Value, len(r))
+		if a > b {
+			a = b
+		}
+		return &object.String{Value: string(r[a:b])}
+	case *object.Array:
+		a, b := clamp(start.Value, len(v.Elements)), clamp(end.Value, len(v.Elements))
+		if a > b {
+			a = b
+		}
+		out := make([]object.Object, b-a)
+		copy(out, v.Elements[a:b])
+		return &object.Array{Elements: out}
+	default:
+		return newError("slice does not accept %s", v.Type())
+	}
+}
+
+func clamp(i int64, n int) int {
+	if i < 0 {
+		return 0
+	}
+	if i > int64(n) {
+		return n
+	}
+	return int(i)
+}
+
+// --- Maps -----------------------------------------------------------------
+
+func builtinMap(args ...object.Object) object.Object {
+	if len(args) != 0 {
+		return newError("map expects no argument")
+	}
+	return object.NewMap()
+}
+
+func mapKey(o object.Object) (string, *object.Error) {
+	s, ok := o.(*object.String)
+	if !ok {
+		return "", newError("invalid map key: %s (string expected)", o.Type())
+	}
+	return s.Value, nil
+}
+
+func builtinPut(args ...object.Object) object.Object {
+	if len(args) != 3 {
+		return newError("put expects 3 arguments (map, key, value)")
+	}
+	m, ok := args[0].(*object.Map)
+	if !ok {
+		return newError("put: first argument must be a map, got %s", args[0].Type())
+	}
+	k, err := mapKey(args[1])
+	if err != nil {
+		return err
+	}
+	m.Put(k, args[2])
+	return NULL
+}
+
+func builtinGet(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("get expects 2 arguments (map, key)")
+	}
+	m, ok := args[0].(*object.Map)
+	if !ok {
+		return newError("get: first argument must be a map, got %s", args[0].Type())
+	}
+	k, err := mapKey(args[1])
+	if err != nil {
+		return err
+	}
+	if v, ok := m.Pairs[k]; ok {
+		return v
+	}
+	return NULL // clé absente
+}
+
+func builtinHas(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("has expects 2 arguments (map, key)")
+	}
+	m, ok := args[0].(*object.Map)
+	if !ok {
+		return newError("has: first argument must be a map, got %s", args[0].Type())
+	}
+	k, err := mapKey(args[1])
+	if err != nil {
+		return err
+	}
+	_, ok = m.Pairs[k]
+	return boolToObj(ok)
+}
+
+func builtinKeys(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("keys expects 1 argument (map)")
+	}
+	m, ok := args[0].(*object.Map)
+	if !ok {
+		return newError("keys: argument must be a map, got %s", args[0].Type())
+	}
+	elems := make([]object.Object, len(m.KeyOrder))
+	for i, k := range m.KeyOrder {
+		elems[i] = &object.String{Value: k}
+	}
+	return &object.Array{Elements: elems}
+}
+
+// --- Bibliothèque standard de scripting ----------------------------------
+
+func builtinStr(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("str expects 1 argument, got %d", len(args))
+	}
+	return &object.String{Value: args[0].Inspect()}
+}
+
+func builtinInt(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("int expects 1 argument, got %d", len(args))
+	}
+	switch a := args[0].(type) {
+	case *object.Integer:
+		return a
+	case *object.Float:
+		return makeInt(int64(a.Value)) // troncature
+	case *object.String:
+		v, err := strconv.ParseInt(strings.TrimSpace(a.Value), 10, 64)
+		if err != nil {
+			return newError("int: cannot convert %q to an integer", a.Value)
+		}
+		return makeInt(v)
+	default:
+		return newError("int: cannot convert %s", a.Type())
+	}
+}
+
+func builtinFloat(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("float expects 1 argument, got %d", len(args))
+	}
+	switch a := args[0].(type) {
+	case *object.Float:
+		return a
+	case *object.Integer:
+		return &object.Float{Value: float64(a.Value)}
+	case *object.String:
+		v, err := strconv.ParseFloat(strings.TrimSpace(a.Value), 64)
+		if err != nil {
+			return newError("float: cannot convert %q to a float", a.Value)
+		}
+		return &object.Float{Value: v}
+	default:
+		return newError("float: cannot convert %s", a.Type())
+	}
+}
+
+func builtinStrFn(name string, fn func(string) string) func(...object.Object) object.Object {
+	return func(args ...object.Object) object.Object {
+		if len(args) != 1 {
+			return newError("%s expects 1 argument, got %d", name, len(args))
+		}
+		s, ok := args[0].(*object.String)
+		if !ok {
+			return newError("%s expects a string, got %s", name, args[0].Type())
+		}
+		return &object.String{Value: fn(s.Value)}
+	}
+}
+
+func builtinSplit(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("split expects 2 arguments (string, separator)")
+	}
+	s, ok1 := args[0].(*object.String)
+	sep, ok2 := args[1].(*object.String)
+	if !ok1 || !ok2 {
+		return newError("split expects two strings")
+	}
+	parts := strings.Split(s.Value, sep.Value)
+	elems := make([]object.Object, len(parts))
+	for i, p := range parts {
+		elems[i] = &object.String{Value: p}
+	}
+	return &object.Array{Elements: elems}
+}
+
+func builtinJoin(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("join expects 2 arguments (array, separator)")
+	}
+	arr, ok1 := args[0].(*object.Array)
+	sep, ok2 := args[1].(*object.String)
+	if !ok1 || !ok2 {
+		return newError("join expects an array and a string")
+	}
+	parts := make([]string, len(arr.Elements))
+	for i, e := range arr.Elements {
+		parts[i] = e.Inspect()
+	}
+	return &object.String{Value: strings.Join(parts, sep.Value)}
+}
+
+func builtinContains(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("contains expects 2 arguments")
+	}
+	s, ok1 := args[0].(*object.String)
+	sub, ok2 := args[1].(*object.String)
+	if !ok1 || !ok2 {
+		return newError("contains expects two strings")
+	}
+	return boolToObj(strings.Contains(s.Value, sub.Value))
+}
+
+func builtinReplace(args ...object.Object) object.Object {
+	if len(args) != 3 {
+		return newError("replace expects 3 arguments (string, old, new)")
+	}
+	s, ok1 := args[0].(*object.String)
+	old, ok2 := args[1].(*object.String)
+	nw, ok3 := args[2].(*object.String)
+	if !ok1 || !ok2 || !ok3 {
+		return newError("replace expects three strings")
+	}
+	return &object.String{Value: strings.ReplaceAll(s.Value, old.Value, nw.Value)}
+}
+
+func builtinWriteFile(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("write_file expects 2 arguments (path, content)")
+	}
+	path, ok1 := args[0].(*object.String)
+	content, ok2 := args[1].(*object.String)
+	if !ok1 || !ok2 {
+		return newError("write_file expects two strings")
+	}
+	if err := os.WriteFile(path.Value, []byte(content.Value), 0o644); err != nil {
+		return newError("write_file: %v", err)
+	}
+	return NULL
+}
+
+func builtinReadLines(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("read_lines expects 1 argument (path)")
+	}
+	path, ok := args[0].(*object.String)
+	if !ok {
+		return newError("read_lines: path must be a string")
+	}
+	data, err := os.ReadFile(path.Value)
+	if err != nil {
+		return newError("read_lines: %v", err)
+	}
+	text := strings.TrimRight(string(data), "\n")
+	var lines []object.Object
+	if text != "" {
+		for _, l := range strings.Split(text, "\n") {
+			lines = append(lines, &object.String{Value: l})
+		}
+	}
+	return &object.Array{Elements: lines}
+}
+
+var stdinReader *bufio.Reader
+
+func builtinInput(args ...object.Object) object.Object {
+	if len(args) != 0 {
+		return newError("input expects no argument")
+	}
+	if stdinReader == nil {
+		stdinReader = bufio.NewReader(os.Stdin)
+	}
+	line, err := stdinReader.ReadString('\n')
+	if err != nil && line == "" {
+		return &object.String{Value: ""} // fin d'entrée
+	}
+	return &object.String{Value: strings.TrimRight(line, "\r\n")}
+}
+
+// --- Nombres et collections -----------------------------------------------
+
+func builtinAbs(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("abs expects 1 argument")
+	}
+	n, ok := args[0].(*object.Integer)
+	if !ok {
+		return newError("abs expects an integer, got %s", args[0].Type())
+	}
+	if n.Value < 0 {
+		return makeInt(-n.Value)
+	}
+	return n
+}
+
+// builtinMinMax fabrique min/max (variadiques, au moins 1 argument entier).
+func builtinMinMax(name string, isMin bool) func(...object.Object) object.Object {
+	return func(args ...object.Object) object.Object {
+		if len(args) == 0 {
+			return newError("%s expects at least 1 argument", name)
+		}
+		best, ok := args[0].(*object.Integer)
+		if !ok {
+			return newError("%s expects integers", name)
+		}
+		res := best.Value
+		for _, a := range args[1:] {
+			n, ok := a.(*object.Integer)
+			if !ok {
+				return newError("%s expects integers", name)
+			}
+			if (isMin && n.Value < res) || (!isMin && n.Value > res) {
+				res = n.Value
+			}
+		}
+		return makeInt(res)
+	}
+}
+
+// builtinRange : range(n) -> [0..n-1] ; range(a, b) -> [a..b-1].
+func builtinRange(args ...object.Object) object.Object {
+	var start, end int64
+	switch len(args) {
+	case 1:
+		n, ok := args[0].(*object.Integer)
+		if !ok {
+			return newError("range expects integers")
+		}
+		end = n.Value
+	case 2:
+		a, ok1 := args[0].(*object.Integer)
+		b, ok2 := args[1].(*object.Integer)
+		if !ok1 || !ok2 {
+			return newError("range expects integers")
+		}
+		start, end = a.Value, b.Value
+	default:
+		return newError("range expects 1 or 2 arguments")
+	}
+	var elems []object.Object
+	for k := start; k < end; k++ {
+		elems = append(elems, makeInt(k))
+	}
+	return &object.Array{Elements: elems}
+}
+
+func builtinReverse(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("reverse expects 1 argument")
+	}
+	switch v := args[0].(type) {
+	case *object.Array:
+		n := len(v.Elements)
+		out := make([]object.Object, n)
+		for k, e := range v.Elements {
+			out[n-1-k] = e
+		}
+		return &object.Array{Elements: out}
+	case *object.String:
+		r := []rune(v.Value)
+		for a, b := 0, len(r)-1; a < b; a, b = a+1, b-1 {
+			r[a], r[b] = r[b], r[a]
+		}
+		return &object.String{Value: string(r)}
+	default:
+		return newError("reverse does not accept %s", args[0].Type())
+	}
+}
+
+// builtinSort trie un tableau d'entiers ou de chaînes (nouveau tableau).
+func builtinSort(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("sort expects 1 argument")
+	}
+	arr, ok := args[0].(*object.Array)
+	if !ok {
+		return newError("sort expects an array")
+	}
+	out := make([]object.Object, len(arr.Elements))
+	copy(out, arr.Elements)
+	if len(out) == 0 {
+		return &object.Array{Elements: out}
+	}
+	switch out[0].(type) {
+	case *object.Integer:
+		sort.Slice(out, func(a, b int) bool {
+			return out[a].(*object.Integer).Value < out[b].(*object.Integer).Value
+		})
+	case *object.String:
+		sort.Slice(out, func(a, b int) bool {
+			return out[a].(*object.String).Value < out[b].(*object.String).Value
+		})
+	default:
+		return newError("sort: array of integers or strings expected")
+	}
+	return &object.Array{Elements: out}
+}
+
+func builtinRepeat(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("repeat expects 2 arguments (string, count)")
+	}
+	s, ok1 := args[0].(*object.String)
+	n, ok2 := args[1].(*object.Integer)
+	if !ok1 || !ok2 {
+		return newError("repeat expects a string and an integer")
+	}
+	if n.Value < 0 {
+		return newError("repeat: negative count")
+	}
+	return &object.String{Value: strings.Repeat(s.Value, int(n.Value))}
+}
+
+func builtinOrd(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("ord expects 1 argument")
+	}
+	s, ok := args[0].(*object.String)
+	if !ok || len([]rune(s.Value)) == 0 {
+		return newError("ord expects a non-empty string")
+	}
+	return makeInt(int64([]rune(s.Value)[0]))
+}
+
+func builtinChr(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("chr expects 1 argument")
+	}
+	n, ok := args[0].(*object.Integer)
+	if !ok {
+		return newError("chr expects an integer")
+	}
+	return &object.String{Value: string(rune(n.Value))}
+}
+
+// --- Maths -----------------------------------------------------------------
+
+func numArg(name string, args []object.Object) (float64, object.Object) {
+	if len(args) != 1 {
+		return 0, newError("%s expects 1 argument", name)
+	}
+	switch a := args[0].(type) {
+	case *object.Integer:
+		return float64(a.Value), nil
+	case *object.Float:
+		return a.Value, nil
+	default:
+		return 0, newError("%s expects a number, got %s", name, args[0].Type())
+	}
+}
+
+func builtinMathFn(name string, fn func(float64) float64) func(...object.Object) object.Object {
+	return func(args ...object.Object) object.Object {
+		v, err := numArg(name, args)
+		if err != nil {
+			return err
+		}
+		return &object.Float{Value: fn(v)}
+	}
+}
+
+func builtinFloorCeilRound(name string, fn func(float64) float64) func(...object.Object) object.Object {
+	return func(args ...object.Object) object.Object {
+		v, err := numArg(name, args)
+		if err != nil {
+			return err
+		}
+		return makeInt(int64(fn(v)))
+	}
+}
+
+func builtinPow(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("pow expects 2 arguments")
+	}
+	a, e1 := numArg("pow", args[:1])
+	if e1 != nil {
+		return e1
+	}
+	b, e2 := numArg("pow", args[1:])
+	if e2 != nil {
+		return e2
+	}
+	return &object.Float{Value: math.Pow(a, b)}
+}
+
+func builtinRandom(args ...object.Object) object.Object {
+	if len(args) != 0 {
+		return newError("random expects no argument")
+	}
+	return &object.Float{Value: rand.Float64()}
+}
+
+func builtinRandomInt(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("random_int expects 1 argument")
+	}
+	n, ok := args[0].(*object.Integer)
+	if !ok || n.Value <= 0 {
+		return newError("random_int expects a positive integer")
+	}
+	return makeInt(rand.Int63n(n.Value))
+}
+
+// --- Temps, environnement, format ------------------------------------------
+
+func builtinNow(args ...object.Object) object.Object {
+	if len(args) != 0 {
+		return newError("now expects no argument")
+	}
+	return makeInt(time.Now().Unix())
+}
+
+func builtinGetenv(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("getenv expects 1 argument")
+	}
+	name, ok := args[0].(*object.String)
+	if !ok {
+		return newError("getenv expects a string")
+	}
+	return &object.String{Value: os.Getenv(name.Value)}
+}
+
+// builtinExit vide d'abord la sortie bufferisée (sinon les derniers print,
+// souvent un message d'erreur, seraient perdus), puis termine le processus.
+func (i *Interpreter) builtinExit(args ...object.Object) object.Object {
+	code := 0
+	if len(args) == 1 {
+		if n, ok := args[0].(*object.Integer); ok {
+			code = int(n.Value)
+		}
+	}
+	os.Stdout.WriteString(i.out.String())
+	i.out.Reset()
+	os.Exit(code)
+	return NULL
+}
+
+// builtinFormat remplace chaque "{}" du modèle par l'argument suivant.
+func builtinFormat(args ...object.Object) object.Object {
+	if len(args) == 0 {
+		return newError("format expects at least a template string")
+	}
+	tmpl, ok := args[0].(*object.String)
+	if !ok {
+		return newError("format: first argument must be a string")
+	}
+	var b strings.Builder
+	rest := args[1:]
+	s := tmpl.Value
+	for {
+		idx := strings.Index(s, "{}")
+		if idx < 0 || len(rest) == 0 {
+			b.WriteString(s)
+			break
+		}
+		b.WriteString(s[:idx])
+		b.WriteString(rest[0].Inspect())
+		rest = rest[1:]
+		s = s[idx+2:]
+	}
+	return &object.String{Value: b.String()}
+}
+
+// --- JSON ------------------------------------------------------------------
+
+func jsonToObject(v any) object.Object {
+	switch x := v.(type) {
+	case nil:
+		return NULL
+	case bool:
+		return boolToObj(x)
+	case float64:
+		if x == math.Trunc(x) {
+			return makeInt(int64(x))
+		}
+		return &object.Float{Value: x}
+	case string:
+		return &object.String{Value: x}
+	case []any:
+		elems := make([]object.Object, len(x))
+		for i, e := range x {
+			elems[i] = jsonToObject(e)
+		}
+		return &object.Array{Elements: elems}
+	case map[string]any:
+		m := object.NewMap()
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys) // ordre déterministe
+		for _, k := range keys {
+			m.Put(k, jsonToObject(x[k]))
+		}
+		return m
+	default:
+		return NULL
+	}
+}
+
+func builtinJSONParse(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("json_parse expects 1 argument")
+	}
+	s, ok := args[0].(*object.String)
+	if !ok {
+		return newError("json_parse expects a string")
+	}
+	var v any
+	if err := json.Unmarshal([]byte(s.Value), &v); err != nil {
+		return newError("json_parse: %v", err)
+	}
+	return jsonToObject(v)
+}
+
+func objectToJSON(o object.Object) (any, error) {
+	switch x := o.(type) {
+	case *object.Integer:
+		return x.Value, nil
+	case *object.Float:
+		return x.Value, nil
+	case *object.String:
+		return x.Value, nil
+	case *object.Boolean:
+		return x.Value, nil
+	case *object.Null:
+		return nil, nil
+	case *object.Array:
+		out := make([]any, len(x.Elements))
+		for i, e := range x.Elements {
+			v, err := objectToJSON(e)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = v
+		}
+		return out, nil
+	case *object.Map:
+		out := map[string]any{}
+		for _, k := range x.KeyOrder {
+			v, err := objectToJSON(x.Pairs[k])
+			if err != nil {
+				return nil, err
+			}
+			out[k] = v
+		}
+		return out, nil
+	case *object.Struct:
+		out := map[string]any{}
+		for _, f := range x.FieldNames {
+			v, err := objectToJSON(x.Fields[f])
+			if err != nil {
+				return nil, err
+			}
+			out[f] = v
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("json_str: cannot serialize %s", o.Type())
+	}
+}
+
+func builtinJSONStr(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("json_str expects 1 argument")
+	}
+	v, err := objectToJSON(args[0])
+	if err != nil {
+		return newError("%v", err)
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return newError("json_str: %v", err)
+	}
+	return &object.String{Value: string(data)}
+}
+
+// --- Réflexion & erreurs ----------------------------------------------------
+
+// builtinTypeOf renvoie le nom du type dynamique d'une valeur :
+// int, float, string, bool, array, map, struct, func, null.
+func builtinTypeOf(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("type_of expects 1 argument")
+	}
+	v := args[0]
+	if r, ok := v.(*object.Reference); ok {
+		v = r.Deref()
+	}
+	name := "null"
+	switch v.(type) {
+	case *object.Integer:
+		name = "int"
+	case *object.Float:
+		name = "float"
+	case *object.String:
+		name = "string"
+	case *object.Boolean:
+		name = "bool"
+	case *object.Array:
+		name = "array"
+	case *object.Map:
+		name = "map"
+	case *object.Struct:
+		name = "struct"
+	case *object.Function, *object.Builtin:
+		name = "func"
+	}
+	return &object.String{Value: name}
+}
+
+// builtinRaise lève une erreur d'exécution (rattrapable par try/catch).
+func builtinRaise(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("raise expects 1 argument (message)")
+	}
+	return newError("%s", args[0].Inspect())
+}
+
+// --- Système de fichiers ----------------------------------------------------
+
+func builtinExists(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("exists expects 1 argument")
+	}
+	path, ok := args[0].(*object.String)
+	if !ok {
+		return newError("exists expects a string")
+	}
+	_, err := os.Stat(path.Value)
+	return boolToObj(err == nil)
+}
+
+func builtinListDir(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("list_dir expects 1 argument")
+	}
+	path, ok := args[0].(*object.String)
+	if !ok {
+		return newError("list_dir expects a string")
+	}
+	entries, err := os.ReadDir(path.Value)
+	if err != nil {
+		return newError("list_dir: %v", err)
+	}
+	elems := make([]object.Object, len(entries))
+	for i, e := range entries {
+		elems[i] = &object.String{Value: e.Name()}
+	}
+	return &object.Array{Elements: elems}
+}
+
+// --- Expressions régulières -------------------------------------------------
+
+func builtinMatch(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("match expects 2 arguments (pattern, string)")
+	}
+	pat, ok1 := args[0].(*object.String)
+	s, ok2 := args[1].(*object.String)
+	if !ok1 || !ok2 {
+		return newError("match expects two strings")
+	}
+	re, err := regexp.Compile(pat.Value)
+	if err != nil {
+		return newError("match: invalid pattern: %v", err)
+	}
+	return boolToObj(re.MatchString(s.Value))
+}
+
+func builtinFindAll(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("find_all expects 2 arguments (pattern, string)")
+	}
+	pat, ok1 := args[0].(*object.String)
+	s, ok2 := args[1].(*object.String)
+	if !ok1 || !ok2 {
+		return newError("find_all expects two strings")
+	}
+	re, err := regexp.Compile(pat.Value)
+	if err != nil {
+		return newError("find_all: invalid pattern: %v", err)
+	}
+	found := re.FindAllString(s.Value, -1)
+	elems := make([]object.Object, len(found))
+	for i, m := range found {
+		elems[i] = &object.String{Value: m}
+	}
+	return &object.Array{Elements: elems}
+}
+
+// --- Réseau -----------------------------------------------------------------
+
+func builtinHTTPGet(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("http_get expects 1 argument (url)")
+	}
+	url, ok := args[0].(*object.String)
+	if !ok {
+		return newError("http_get expects a string")
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Get(url.Value)
+	if err != nil {
+		return newError("http_get: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return newError("http_get: %v", err)
+	}
+	return &object.String{Value: string(body)}
+}
+
+// --- Fichiers -------------------------------------------------------------
+
+func builtinReadFile(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("read_file expects 1 argument (path)")
+	}
+	path, ok := args[0].(*object.String)
+	if !ok {
+		return newError("read_file: path must be a string, got %s", args[0].Type())
+	}
+	data, err := os.ReadFile(path.Value)
+	if err != nil {
+		return newError("read_file: %v", err)
+	}
+	return &object.String{Value: string(data)}
+}
+
+// builtinPush renvoie un NOUVEAU tableau avec l'élément ajouté à la fin
+// (le tableau d'origine n'est pas modifié).
+func builtinPush(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("push expects 2 arguments, got %d", len(args))
+	}
+	arr, ok := args[0].(*object.Array)
+	if !ok {
+		return newError("push expects an array as first argument, got %s", args[0].Type())
+	}
+	return arr.Append(args[1])
+}
+
+// Run évalue un programme complet dans un environnement neuf.
+func (i *Interpreter) Run(prog *ast.Program) object.Object {
+	object.TrackDrops = i.TraceDrops // n'active le suivi d'ordre que si nécessaire
+	env := object.NewEnvironment()
+	result := i.execScope(prog.Statements, env)
+	if err, ok := result.(*object.Error); ok {
+		return err
+	}
+	return result
+}
+
+// execScope exécute une suite d'instructions dans env, puis libère (drop) les
+// valeurs encore possédées à la sortie de la portée. Les drops ont lieu aussi
+// sur un return anticipé, comme en Rust.
+func (i *Interpreter) execScope(stmts []ast.Statement, env *object.Environment) object.Object {
+	var result object.Object = NULL
+	for _, s := range stmts {
+		result = i.eval(s, env)
+		switch result.(type) {
+		case *object.Error:
+			return result // on abandonne sans drops (programme en erreur)
+		case *object.ReturnValue, *object.Break, *object.Continue:
+			i.dropScope(env)
+			return result // remonte vers la fonction / la boucle englobante
+		}
+	}
+	i.dropScope(env)
+	return result
+}
+
+// acquireEnv fournit un Environment recyclé (ou neuf) pour un appel sûr.
+func (i *Interpreter) acquireEnv(outer *object.Environment) *object.Environment {
+	if n := len(i.envPool); n > 0 {
+		e := i.envPool[n-1]
+		i.envPool = i.envPool[:n-1]
+		e.Reset(outer)
+		return e
+	}
+	return object.NewEnclosed(outer)
+}
+
+// releaseEnv rend un Environment au pool après l'appel.
+func (i *Interpreter) releaseEnv(e *object.Environment) {
+	i.envPool = append(i.envPool, e)
+}
+
+// canPool détermine si la portée d'appel d'une fonction peut être recyclée : il
+// ne doit exister ni closure (fonction imbriquée) ni emprunt (ref) qui
+// capturerait l'environnement.
+func canPool(stmts []ast.Statement) bool {
+	ok := true
+	var we func(ast.Expression)
+	var ws func([]ast.Statement)
+	we = func(e ast.Expression) {
+		if !ok || e == nil {
+			return
+		}
+		switch n := e.(type) {
+		case *ast.BorrowExpression, *ast.FunctionLiteral:
+			ok = false // emprunt ou closure : la portée peut s'échapper
+		case *ast.InfixExpression:
+			we(n.Left)
+			we(n.Right)
+		case *ast.PrefixExpression:
+			we(n.Right)
+		case *ast.IndexExpression:
+			we(n.Left)
+			we(n.Index)
+		case *ast.FieldAccess:
+			we(n.Target)
+		case *ast.ArrayLiteral:
+			for _, el := range n.Elements {
+				we(el)
+			}
+		case *ast.StructLiteral:
+			for _, f := range n.Fields {
+				we(f.Value)
+			}
+		case *ast.CallExpression:
+			for _, a := range n.Arguments {
+				we(a)
+			}
+		}
+	}
+	ws = func(list []ast.Statement) {
+		for _, s := range list {
+			if !ok {
+				return
+			}
+			switch n := s.(type) {
+			case *ast.FunctionDeclaration:
+				ok = false
+			case *ast.VariableDeclaration:
+				we(n.Value)
+			case *ast.AssignStatement:
+				we(n.Value)
+			case *ast.FieldAssignStatement:
+				we(n.Target)
+				we(n.Value)
+			case *ast.IndexAssignStatement:
+				we(n.Target)
+				we(n.Index)
+				we(n.Value)
+			case *ast.ReturnStatement:
+				we(n.Value)
+			case *ast.ExpressionStatement:
+				we(n.Expression)
+			case *ast.IfStatement:
+				we(n.Condition)
+				ws(n.Consequence.Statements)
+				if n.Alternative != nil {
+					ws(n.Alternative.Statements)
+				}
+			case *ast.WhileStatement:
+				we(n.Condition)
+				ws(n.Body.Statements)
+			case *ast.ForStatement:
+				we(n.Iterable)
+				ws(n.Body.Statements)
+			case *ast.SwitchStatement:
+				we(n.Subject)
+				for _, c := range n.Cases {
+					for _, v := range c.Values {
+						we(v)
+					}
+					ws(c.Body.Statements)
+				}
+			case *ast.TryStatement:
+				ws(n.Body.Statements)
+				ws(n.Handler.Statements)
+			case *ast.BreakStatement, *ast.ContinueStatement, *ast.StructDeclaration,
+				*ast.EnumDeclaration, *ast.ImportStatement:
+				// sans effet sur la capture de portée
+			default:
+				ok = false // instruction inconnue : on ne prend pas de risque
+			}
+		}
+	}
+	ws(stmts)
+	return ok
+}
+
+// declaresVars indique si un bloc déclare des variables à son niveau. Si non, on
+// peut l'exécuter dans la portée parente sans allouer de portée fille (chemin
+// chaud des `if`/`while` qui ne déclarent rien).
+func declaresVars(stmts []ast.Statement) bool {
+	for _, s := range stmts {
+		switch s.(type) {
+		case *ast.VariableDeclaration, *ast.StructDeclaration,
+			*ast.EnumDeclaration, *ast.FunctionDeclaration:
+			return true
+		}
+	}
+	return false
+}
+
+// runBody exécute le corps d'un if/while : portée fille seulement si le bloc
+// déclare des variables ; sinon exécution directe (zéro allocation).
+// blockDeclares : declaresVars mémoïsé sur le bloc.
+func blockDeclares(b *ast.BlockStatement) bool {
+	if b.Decl == 0 {
+		b.Decl = 2
+		if declaresVars(b.Statements) {
+			b.Decl = 1
+		}
+	}
+	return b.Decl == 1
+}
+
+func (i *Interpreter) runBody(block *ast.BlockStatement, env *object.Environment) object.Object {
+	stmts := block.Statements
+	if blockDeclares(block) {
+		return i.execScope(stmts, object.NewEnclosed(env))
+	}
+	var result object.Object = NULL
+	for _, s := range stmts {
+		result = i.eval(s, env)
+		switch result.(type) {
+		case *object.ReturnValue, *object.Error, *object.Break, *object.Continue:
+			return result
+		}
+	}
+	return result
+}
+
+// dropScope libère les valeurs possédées de env, en ordre inverse de déclaration.
+// Une variable déplacée (son propriétaire est ailleurs) n'est pas libérée ici.
+func (i *Interpreter) dropScope(env *object.Environment) {
+	if !i.TraceDrops {
+		return
+	}
+	order := env.DeclOrder()
+	for k := len(order) - 1; k >= 0; k-- {
+		name := order[k]
+		if env.IsMoved(name) {
+			continue
+		}
+		v, ok := env.LocalGet(name)
+		if !ok || !isDroppable(v) {
+			continue
+		}
+		i.out.WriteString(fmt.Sprintf("[drop] %s = %s\n", name, v.Inspect()))
+	}
+}
+
+// isDroppable : seules les valeurs possédant une ressource (types Move) sont
+// libérées. Les int/bool (Copy), fonctions et références ne le sont pas.
+func isDroppable(o object.Object) bool {
+	switch o.(type) {
+	case *object.String, *object.Array:
+		return true
+	}
+	return false
+}
+
+// markMovedIfIdent marque la variable source comme déplacée lorsqu'une valeur
+// Move lui est prise (liaison, affectation, retour, élément de tableau, argument
+// d'une fonction utilisateur). Cela évite de la libérer deux fois.
+func (i *Interpreter) markMovedIfIdent(e ast.Expression, env *object.Environment) {
+	if !object.TrackDrops {
+		return // le suivi des déplacements ne sert qu'au traçage des drops
+	}
+	id, ok := e.(*ast.Identifier)
+	if !ok {
+		return
+	}
+	if v, ok := env.Get(id.Name); ok && isDroppable(v) {
+		env.MarkMoved(id.Name)
+	}
+}
+
+func (i *Interpreter) eval(node ast.Node, env *object.Environment) object.Object {
+	// La ligne courante (curLine, pour situer les erreurs) est notée dans les
+	// seuls cas qui portent une ligne : pas de coût sur les autres nœuds.
+	switch n := node.(type) {
+
+	// Instructions
+	case *ast.VariableDeclaration:
+		curLine = n.Line
+		val := i.eval(n.Value, env)
+		if isError(val) {
+			return val
+		}
+		env.Set(n.Name, val)
+		i.markMovedIfIdent(n.Value, env) // la source perd la propriété si Move
+		return NULL
+	case *ast.AssignStatement:
+		curLine = n.Line
+		val := i.eval(n.Value, env)
+		if isError(val) {
+			return val
+		}
+		i.markMovedIfIdent(n.Value, env)
+		if !i.TraceDrops { // chemin rapide : une seule recherche (avec cache)
+			slot := env.SlotCached(n.Name, &n.Cache)
+			if slot == nil {
+				return newError("undefined variable: %s", n.Name)
+			}
+			if ref, ok := (*slot).(*object.Reference); ok {
+				if !ref.Mutable {
+					return newError("write through a non-mutable reference: %s", n.Name)
+				}
+				ref.Store(val)
+				return NULL
+			}
+			*slot = val
+			return NULL
+		}
+		// Si la cible est une référence, on écrit À TRAVERS elle (write-through).
+		if raw, ok := env.Get(n.Name); ok {
+			if ref, ok := raw.(*object.Reference); ok {
+				if !ref.Mutable {
+					return newError("write through a non-mutable reference: %s", n.Name)
+				}
+				ref.Store(val)
+				return NULL
+			}
+		}
+		if !env.Assign(n.Name, val) {
+			return newError("undefined variable: %s", n.Name)
+		}
+		return NULL
+	case *ast.ReturnStatement:
+		if n.Value == nil {
+			i.retVal.Value = NULL
+			return i.retVal
+		}
+		val := i.eval(n.Value, env)
+		if isError(val) {
+			return val
+		}
+		i.markMovedIfIdent(n.Value, env) // la valeur quitte la fonction (move)
+		i.retVal.Value = val
+		return i.retVal
+	case *ast.ExpressionStatement:
+		return i.eval(n.Expression, env)
+	case *ast.BreakStatement:
+		return BREAK
+	case *ast.ContinueStatement:
+		return CONTINUE
+	case *ast.BlockStatement:
+		return i.evalBlock(n, env)
+	case *ast.FunctionDeclaration:
+		names := make([]string, len(n.Parameters))
+		for i, p := range n.Parameters {
+			names[i] = p.Name
+		}
+		env.Set(n.Name, &object.Function{
+			Parameters: names, Body: n.Body, Env: env,
+			Poolable: canPool(n.Body.Statements),
+		})
+		return NULL
+	case *ast.IfStatement:
+		return i.evalIf(n, env)
+	case *ast.WhileStatement:
+		curLine = n.Line
+		return i.evalWhile(n, env)
+	case *ast.ForStatement:
+		curLine = n.Line
+		return i.evalFor(n, env)
+	case *ast.TryStatement:
+		res := i.execScope(n.Body.Statements, object.NewEnclosed(env))
+		if err, ok := res.(*object.Error); ok {
+			child := object.NewEnclosed(env)
+			if n.ErrVar != "" {
+				child.Set(n.ErrVar, &object.String{Value: err.Message})
+			}
+			return i.execScope(n.Handler.Statements, child)
+		}
+		return res // propage return/break/continue éventuels
+	case *ast.SwitchStatement:
+		return i.evalSwitch(n, env)
+	case *ast.ImportStatement:
+		return NULL // résolu au chargement (loader)
+	case *ast.StructDeclaration:
+		i.structs[n.Name] = n.Fields
+		return NULL
+	case *ast.EnumDeclaration:
+		members := map[string]bool{}
+		for _, m := range n.Members {
+			members[m] = true
+		}
+		i.enums[n.Name] = members
+		return NULL
+	case *ast.FieldAssignStatement:
+		curLine = n.Line
+		return i.evalFieldAssign(n, env)
+	case *ast.IndexAssignStatement:
+		curLine = n.Line
+		return i.evalIndexAssign(n, env)
+
+	// Expressions
+	case *ast.IntegerLiteral:
+		if n.Cached != nil {
+			return n.Cached.(object.Object)
+		}
+		v := makeInt(n.Value)
+		n.Cached = v // un littéral est constant : on le boxe une seule fois
+		return v
+	case *ast.FloatLiteral:
+		if n.Cached != nil {
+			return n.Cached.(object.Object)
+		}
+		v := &object.Float{Value: n.Value}
+		n.Cached = v
+		return v
+	case *ast.StringLiteral:
+		if n.Cached != nil {
+			return n.Cached.(object.Object)
+		}
+		v := &object.String{Value: n.Value}
+		n.Cached = v
+		return v
+	case *ast.BooleanLiteral:
+		return boolToObj(n.Value)
+	case *ast.Identifier:
+		return i.evalIdentifier(n, env)
+	case *ast.FunctionLiteral:
+		names := make([]string, len(n.Parameters))
+		for k, p := range n.Parameters {
+			names[k] = p.Name
+		}
+		return &object.Function{
+			Parameters: names, Body: n.Body, Env: env,
+			Poolable: canPool(n.Body.Statements),
+		}
+	case *ast.BorrowExpression:
+		if _, ok := env.Get(n.Name); !ok {
+			return newError("emprunt d'une undefined variable: %s", n.Name)
+		}
+		return &object.Reference{Env: env, Name: n.Name, Mutable: n.Mutable}
+	case *ast.ArrayLiteral:
+		elems, err := i.evalExpressions(n.Elements, env)
+		if err != nil {
+			return err
+		}
+		for _, el := range n.Elements {
+			i.markMovedIfIdent(el, env) // chaque élément est déplacé dans le tableau
+		}
+		return &object.Array{Elements: elems}
+	case *ast.PrefixExpression:
+		right := i.eval(n.Right, env)
+		if isError(right) {
+			return right
+		}
+		return i.evalPrefix(n.Operator, right)
+	case *ast.InfixExpression:
+		if n.Operator == "&&" || n.Operator == "||" {
+			return i.evalLogical(n, env) // court-circuit
+		}
+		left := i.eval(n.Left, env)
+		if isError(left) {
+			return left
+		}
+		right := i.eval(n.Right, env)
+		if isError(right) {
+			return right
+		}
+		return i.evalInfix(n.Operator, left, right)
+	case *ast.IndexExpression:
+		curLine = n.Line
+		left := i.eval(n.Left, env)
+		if isError(left) {
+			return left
+		}
+		index := i.eval(n.Index, env)
+		if isError(index) {
+			return index
+		}
+		return evalIndex(left, index)
+	case *ast.StructLiteral:
+		return i.evalStructLiteral(n, env)
+	case *ast.FieldAccess:
+		// Cas énum : `Nom.MEMBRE` → la chaîne "MEMBRE".
+		if id, ok := n.Target.(*ast.Identifier); ok {
+			if members, ok := i.enums[id.Name]; ok {
+				if !members[n.Field] {
+					return newError("unknown member: %s.%s", id.Name, n.Field)
+				}
+				return &object.String{Value: n.Field}
+			}
+		}
+		target := i.eval(n.Target, env)
+		if isError(target) {
+			return target
+		}
+		s, ok := target.(*object.Struct)
+		if !ok {
+			return newError("field access '.%s' on %s (struct expected)", n.Field, target.Type())
+		}
+		v, ok := s.Fields[n.Field]
+		if !ok {
+			return newError("unknown field: %s.%s", s.TypeName, n.Field)
+		}
+		return v
+	case *ast.CallExpression:
+		curLine = n.Line
+		return i.evalCall(n, env)
+	}
+
+	return newError("unsupported node: %T", node)
+}
+
+func (i *Interpreter) evalBlock(block *ast.BlockStatement, env *object.Environment) object.Object {
+	var result object.Object = NULL
+	for _, stmt := range block.Statements {
+		result = i.eval(stmt, env)
+		switch result.(type) {
+		case *object.ReturnValue, *object.Error:
+			return result // remonte sans exécuter la suite
+		}
+	}
+	return result
+}
+
+// evalLogical évalue && et || avec court-circuit (l'opérande droite n'est
+// évaluée que si nécessaire).
+func (i *Interpreter) evalLogical(n *ast.InfixExpression, env *object.Environment) object.Object {
+	left := i.eval(n.Left, env)
+	if isError(left) {
+		return left
+	}
+	if n.Operator == "&&" {
+		if !isTruthy(left) {
+			return FALSE
+		}
+	} else { // ||
+		if isTruthy(left) {
+			return TRUE
+		}
+	}
+	right := i.eval(n.Right, env)
+	if isError(right) {
+		return right
+	}
+	return boolToObj(isTruthy(right))
+}
+
+func (i *Interpreter) evalIf(n *ast.IfStatement, env *object.Environment) object.Object {
+	cond := i.eval(n.Condition, env)
+	if isError(cond) {
+		return cond
+	}
+	// Chaque branche a sa propre portée uniquement si elle déclare des variables.
+	if isTruthy(cond) {
+		return i.runBody(n.Consequence, env)
+	}
+	if n.Alternative != nil {
+		return i.runBody(n.Alternative, env)
+	}
+	return NULL
+}
+
+// evalSwitch évalue le sujet une fois, puis exécute le corps du premier `case`
+// dont une valeur est égale au sujet (via ==), sinon le `default`. Pas de
+// fallthrough : une branche exécutée termine le switch (sémantique à la Go).
+func (i *Interpreter) evalSwitch(n *ast.SwitchStatement, env *object.Environment) object.Object {
+	subject := i.eval(n.Subject, env)
+	if isError(subject) {
+		return subject
+	}
+	if n.JumpState == 0 {
+		buildJumpTable(n)
+	}
+	if n.JumpState == 1 {
+		// Chemin rapide : sujet entier ou chaîne, cases littéraux -> O(1).
+		idx, hit := -1, false
+		switch s := subject.(type) {
+		case *object.Integer:
+			if n.JumpDense != nil {
+				idx = -1
+				if s.Value >= 0 && s.Value < int64(len(n.JumpDense)) {
+					idx = n.JumpDense[s.Value]
+				}
+			} else if idx, hit = n.JumpInt[s.Value]; !hit {
+				idx = -1
+			}
+			hit = true
+		case *object.String:
+			idx, hit = n.JumpStr[s.Value]
+			if !hit {
+				idx = -1
+			}
+			hit = true
+		}
+		if hit {
+			if idx < 0 {
+				idx = n.Default
+			}
+			if idx < 0 {
+				return NULL
+			}
+			return i.runBody(n.Cases[idx].Body, env)
+		}
+	}
+	// Chemin général : comparaison par == dans l'ordre des cases.
+	var deflt *ast.SwitchCase
+	for _, c := range n.Cases {
+		if len(c.Values) == 0 {
+			deflt = c
+			continue
+		}
+		for _, ve := range c.Values {
+			v := i.eval(ve, env)
+			if isError(v) {
+				return v
+			}
+			res := i.evalInfix("==", subject, v)
+			if isError(res) {
+				return res
+			}
+			if isTruthy(res) {
+				return i.runBody(c.Body, env)
+			}
+		}
+	}
+	if deflt != nil {
+		return i.runBody(deflt.Body, env)
+	}
+	return NULL
+}
+
+// buildJumpTable prépare la table de sauts d'un switch si toutes ses valeurs
+// de case sont des littéraux int/string (le premier case qui matche gagne).
+func buildJumpTable(n *ast.SwitchStatement) {
+	n.JumpState = 2
+	n.Default = -1
+	ints := map[int64]int{}
+	strs := map[string]int{}
+	for idx, c := range n.Cases {
+		if len(c.Values) == 0 {
+			if n.Default < 0 {
+				n.Default = idx
+			}
+			continue
+		}
+		for _, v := range c.Values {
+			switch lit := v.(type) {
+			case *ast.IntegerLiteral:
+				if _, dup := ints[lit.Value]; !dup {
+					ints[lit.Value] = idx
+				}
+			case *ast.StringLiteral:
+				if _, dup := strs[lit.Value]; !dup {
+					strs[lit.Value] = idx
+				}
+			default:
+				return // valeur non littérale : pas de table
+			}
+		}
+	}
+	n.JumpInt, n.JumpStr, n.JumpState = ints, strs, 1
+	// Petites clés entières positives : tableau dense (pas de hachage).
+	maxKey := int64(-1)
+	for k := range ints {
+		if k < 0 || k >= 1024 {
+			return
+		}
+		if k > maxKey {
+			maxKey = k
+		}
+	}
+	if maxKey >= 0 {
+		n.JumpDense = make([]int, maxKey+1)
+		for k := range n.JumpDense {
+			n.JumpDense[k] = -1
+		}
+		for k, idx := range ints {
+			n.JumpDense[k] = idx
+		}
+	}
+}
+
+func (i *Interpreter) evalWhile(n *ast.WhileStatement, env *object.Environment) object.Object {
+	needsScope := blockDeclares(n.Body)
+	for {
+		cond := i.eval(n.Condition, env)
+		if isError(cond) {
+			return cond
+		}
+		if !isTruthy(cond) {
+			break
+		}
+		var res object.Object
+		if needsScope {
+			// Portée fille par tour seulement si le corps déclare des variables.
+			res = i.execScope(n.Body.Statements, object.NewEnclosed(env))
+		} else {
+			res = i.runBody(n.Body, env)
+		}
+		switch res.(type) {
+		case *object.ReturnValue, *object.Error:
+			return res // propage return/erreur hors de la boucle
+		case *object.Break:
+			return NULL // sort de la boucle
+		case *object.Continue:
+			// passe à l'itération suivante
+		}
+	}
+	return NULL
+}
+
+func (i *Interpreter) evalStructLiteral(n *ast.StructLiteral, env *object.Environment) object.Object {
+	fields, ok := i.structs[n.Name]
+	if !ok {
+		return newError("unknown struct: %s", n.Name)
+	}
+	obj := &object.Struct{TypeName: n.Name, FieldNames: fields, Fields: map[string]object.Object{}}
+	declared := map[string]bool{}
+	for _, f := range fields {
+		declared[f] = true
+	}
+	for _, f := range n.Fields {
+		if !declared[f.Name] {
+			return newError("unknown field '%s' for struct %s", f.Name, n.Name)
+		}
+		val := i.eval(f.Value, env)
+		if isError(val) {
+			return val
+		}
+		obj.Fields[f.Name] = val
+	}
+	for _, f := range fields {
+		if _, ok := obj.Fields[f]; !ok {
+			return newError("missing field '%s' for struct %s", f, n.Name)
+		}
+	}
+	return obj
+}
+
+func (i *Interpreter) evalFieldAssign(n *ast.FieldAssignStatement, env *object.Environment) object.Object {
+	target := i.eval(n.Target, env)
+	if isError(target) {
+		return target
+	}
+	s, ok := target.(*object.Struct)
+	if !ok {
+		return newError("field assignment '.%s' on %s (struct expected)", n.Field, target.Type())
+	}
+	if _, ok := s.Fields[n.Field]; !ok {
+		return newError("unknown field: %s.%s", s.TypeName, n.Field)
+	}
+	val := i.eval(n.Value, env)
+	if isError(val) {
+		return val
+	}
+	s.Fields[n.Field] = val // la structure est partagée (pointeur) : mutation visible
+	return NULL
+}
+
+// evalIndexAssign exécute `a[i] = v` (tableau : indice entier borné ; map : clé
+// chaîne). Le conteneur est partagé par pointeur : la mutation est visible.
+func (i *Interpreter) evalIndexAssign(n *ast.IndexAssignStatement, env *object.Environment) object.Object {
+	target := i.eval(n.Target, env)
+	if isError(target) {
+		return target
+	}
+	idx := i.eval(n.Index, env)
+	if isError(idx) {
+		return idx
+	}
+	val := i.eval(n.Value, env)
+	if isError(val) {
+		return val
+	}
+	switch t := target.(type) {
+	case *object.Array:
+		k, ok := idx.(*object.Integer)
+		if !ok {
+			return newError("array index must be an integer, got %s", idx.Type())
+		}
+		if k.Value < 0 || k.Value >= int64(len(t.Elements)) {
+			return newError("index out of bounds: %d (size %d)", k.Value, len(t.Elements))
+		}
+		t.Detach()
+		t.Elements[k.Value] = val
+	case *object.Map:
+		k, ok := idx.(*object.String)
+		if !ok {
+			return newError("map key must be a string, got %s", idx.Type())
+		}
+		t.Put(k.Value, val)
+	default:
+		return newError("index assignment on %s (array or map expected)", target.Type())
+	}
+	return NULL
+}
+
+// evalFor parcourt un tableau (élément par élément) ou une chaîne (caractère par
+// caractère), en liant la variable de boucle à chaque valeur.
+func (i *Interpreter) evalFor(n *ast.ForStatement, env *object.Environment) object.Object {
+	iter := i.eval(n.Iterable, env)
+	if isError(iter) {
+		return iter
+	}
+
+	step := func(val object.Object) object.Object {
+		child := object.NewEnclosed(env)
+		child.Set(n.Var, val)
+		child.MarkMoved(n.Var) // la variable de boucle emprunte l'élément : pas de drop
+		return i.execScope(n.Body.Statements, child)
+	}
+
+	switch it := iter.(type) {
+	case *object.Array:
+		for _, el := range it.Elements {
+			if stop, ret := loopSignal(step(el)); stop {
+				if ret != nil {
+					return ret
+				}
+				break
+			}
+		}
+	case *object.String:
+		for _, r := range []rune(it.Value) {
+			if stop, ret := loopSignal(step(&object.String{Value: string(r)})); stop {
+				if ret != nil {
+					return ret
+				}
+				break
+			}
+		}
+	default:
+		return newError("for: %s is not iterable (array or string expected)", iter.Type())
+	}
+	return NULL
+}
+
+// loopSignal interprète le résultat d'un corps de boucle : stop indique s'il
+// faut arrêter d'itérer ; ret (si non nil) est la valeur à propager
+// (return/erreur). Un Break arrête sans valeur ; Continue/valeur normale = pas d'arrêt.
+func loopSignal(o object.Object) (stop bool, ret object.Object) {
+	switch o.(type) {
+	case *object.ReturnValue, *object.Error:
+		return true, o
+	case *object.Break:
+		return true, nil
+	}
+	return false, nil
+}
+
+// evalIndex accède à un élément de tableau ou à un caractère de chaîne.
+func evalIndex(left, index object.Object) object.Object {
+	if m, ok := left.(*object.Map); ok {
+		k, ok := index.(*object.String)
+		if !ok {
+			return newError("map key must be a string, got %s", index.Type())
+		}
+		v, found := m.Pairs[k.Value]
+		if !found {
+			return newError("key not found: %q", k.Value)
+		}
+		return v
+	}
+	idx, ok := index.(*object.Integer)
+	if !ok {
+		return newError("index must be an integer, got %s", index.Type())
+	}
+	switch l := left.(type) {
+	case *object.Array:
+		if idx.Value < 0 || idx.Value >= int64(len(l.Elements)) {
+			return newError("index out of bounds: %d (size %d)", idx.Value, len(l.Elements))
+		}
+		return l.Elements[idx.Value]
+	case *object.String:
+		if l.IsASCII() {
+			if idx.Value < 0 || idx.Value >= int64(len(l.Value)) {
+				return newError("index out of bounds: %d (length %d)", idx.Value, len(l.Value))
+			}
+			return object.ASCIIChar(l.Value[idx.Value])
+		}
+		runes := []rune(l.Value)
+		if idx.Value < 0 || idx.Value >= int64(len(runes)) {
+			return newError("index out of bounds: %d (length %d)", idx.Value, len(runes))
+		}
+		return &object.String{Value: string(runes[idx.Value])}
+	default:
+		return newError("cannot index %s", left.Type())
+	}
+}
+
+func (i *Interpreter) evalIdentifier(n *ast.Identifier, env *object.Environment) object.Object {
+	if slot := env.SlotCached(n.Name, &n.Cache); slot != nil {
+		v := *slot
+		// Auto-déréférencement : lire un paramètre référence donne la valeur pointée.
+		if ref, ok := v.(*object.Reference); ok {
+			return ref.Deref()
+		}
+		return v
+	}
+	if b, ok := i.builtins[n.Name]; ok {
+		return b
+	}
+	return newError("undefined identifier: %s", n.Name)
+}
+
+func (i *Interpreter) evalExpressions(exprs []ast.Expression, env *object.Environment) ([]object.Object, *object.Error) {
+	out := make([]object.Object, 0, len(exprs))
+	for _, e := range exprs {
+		v := i.eval(e, env)
+		if err, ok := v.(*object.Error); ok {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (i *Interpreter) evalCall(n *ast.CallExpression, env *object.Environment) object.Object {
+	// Fonction utilisateur d'abord (cas le plus fréquent) : évite le hash de la
+	// table des builtins, et on évalue les arguments DIRECTEMENT dans la portée
+	// de l'appelé (pas de slice intermédiaire).
+	if slot := env.SlotCached(n.Callee, &n.Cache); slot != nil {
+		val := *slot
+		fn, ok := val.(*object.Function)
+		if !ok {
+			return newError("%s is not a function", n.Callee)
+		}
+		if len(n.Arguments) != len(fn.Parameters) {
+			return newError("%s expects %d argument(s), got %d", n.Callee, len(fn.Parameters), len(n.Arguments))
+		}
+		var local *object.Environment
+		if fn.Poolable {
+			local = i.acquireEnv(fn.Env) // portée recyclée
+		} else {
+			local = object.NewEnclosed(fn.Env)
+		}
+		for idx, p := range fn.Parameters {
+			v := i.eval(n.Arguments[idx], env) // évalué dans la portée appelante
+			if isError(v) {
+				if fn.Poolable {
+					i.releaseEnv(local)
+				}
+				return v
+			}
+			i.markMovedIfIdent(n.Arguments[idx], env) // move (no-op hors -drops)
+			local.Set(p, v)
+		}
+		result := i.execScope(fn.Body.Statements, local)
+		out := result
+		if rv, ok := result.(*object.ReturnValue); ok {
+			out = rv.Value // déballe la valeur de retour
+		}
+		if fn.Poolable {
+			i.releaseEnv(local)
+		}
+		return out
+	}
+
+	// Sinon : builtin (print, len, push, map, …).
+	if b, ok := i.builtins[n.Callee]; ok {
+		args, err := i.evalExpressions(n.Arguments, env)
+		if err != nil {
+			return err
+		}
+		return b.Fn(args...)
+	}
+
+	return newError("undefined function: %s", n.Callee)
+}
+
+func (i *Interpreter) evalPrefix(op string, right object.Object) object.Object {
+	switch op {
+	case "-":
+		n, ok := right.(*object.Integer)
+		if !ok {
+			return newError("invalid unary operator '-' on %s", right.Type())
+		}
+		return makeInt(-n.Value)
+	case "!":
+		return boolToObj(!isTruthy(right))
+	default:
+		return newError("unknown unary operator: %s", op)
+	}
+}
+
+func isNumeric(o object.Object) bool {
+	return o.Type() == object.IntegerType || o.Type() == object.FloatType
+}
+
+func toFloat(o object.Object) float64 {
+	if f, ok := o.(*object.Float); ok {
+		return f.Value
+	}
+	return float64(o.(*object.Integer).Value)
+}
+
+// evalFloatInfix applique un opérateur sur deux flottants.
+func evalFloatInfix(op string, l, r float64) object.Object {
+	switch op {
+	case "+":
+		return &object.Float{Value: l + r}
+	case "-":
+		return &object.Float{Value: l - r}
+	case "*":
+		return &object.Float{Value: l * r}
+	case "/":
+		if r == 0 {
+			return newError("division by zero")
+		}
+		return &object.Float{Value: l / r}
+	case "<":
+		return boolToObj(l < r)
+	case ">":
+		return boolToObj(l > r)
+	case "<=":
+		return boolToObj(l <= r)
+	case ">=":
+		return boolToObj(l >= r)
+	case "==":
+		return boolToObj(l == r)
+	case "!=":
+		return boolToObj(l != r)
+	default:
+		return newError("invalid operator '%s' between floats", op)
+	}
+}
+
+func (i *Interpreter) evalInfix(op string, left, right object.Object) object.Object {
+	switch {
+	case left.Type() == object.IntegerType && right.Type() == object.IntegerType:
+		return evalIntegerInfix(op, left.(*object.Integer), right.(*object.Integer))
+	case isNumeric(left) && isNumeric(right):
+		// Au moins un flottant : on promeut en float64.
+		return evalFloatInfix(op, toFloat(left), toFloat(right))
+	case left.Type() == object.StringType && right.Type() == object.StringType:
+		l, r := left.(*object.String).Value, right.(*object.String).Value
+		switch op {
+		case "+":
+			return &object.String{Value: l + r}
+		case "==":
+			return boolToObj(l == r)
+		case "!=":
+			return boolToObj(l != r)
+		case "<":
+			return boolToObj(l < r)
+		case ">":
+			return boolToObj(l > r)
+		case "<=":
+			return boolToObj(l <= r)
+		case ">=":
+			return boolToObj(l >= r)
+		default:
+			return newError("invalid operator '%s' between strings", op)
+		}
+	case op == "==":
+		return boolToObj(left == right)
+	case op == "!=":
+		return boolToObj(left != right)
+	default:
+		return newError("invalid operator '%s' between %s and %s", op, left.Type(), right.Type())
+	}
+}
+
+func evalIntegerInfix(op string, l, r *object.Integer) object.Object {
+	switch op {
+	case "+":
+		return makeInt(l.Value + r.Value)
+	case "-":
+		return makeInt(l.Value - r.Value)
+	case "*":
+		return makeInt(l.Value * r.Value)
+	case "/":
+		if r.Value == 0 {
+			return newError("division by zero")
+		}
+		return makeInt(l.Value / r.Value)
+	case "%":
+		if r.Value == 0 {
+			return newError("modulo by zero")
+		}
+		return makeInt(l.Value % r.Value)
+	case "<":
+		return boolToObj(l.Value < r.Value)
+	case ">":
+		return boolToObj(l.Value > r.Value)
+	case "<=":
+		return boolToObj(l.Value <= r.Value)
+	case ">=":
+		return boolToObj(l.Value >= r.Value)
+	case "==":
+		return boolToObj(l.Value == r.Value)
+	case "!=":
+		return boolToObj(l.Value != r.Value)
+	default:
+		return newError("unknown integer operator: %s", op)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+func boolToObj(b bool) *object.Boolean {
+	if b {
+		return TRUE
+	}
+	return FALSE
+}
+
+func isTruthy(o object.Object) bool {
+	switch v := o.(type) {
+	case *object.Null:
+		return false
+	case *object.Boolean:
+		return v.Value
+	case *object.Integer:
+		return v.Value != 0
+	default:
+		return true
+	}
+}
+
+func isError(o object.Object) bool {
+	_, ok := o.(*object.Error)
+	return ok
+}
+
+// curLine : ligne de l'instruction/expression en cours d'évaluation, utilisée
+// pour situer les erreurs d'exécution (single-thread, donc une globale suffit).
+var curLine int
+
+func newError(format string, args ...any) *object.Error {
+	msg := fmt.Sprintf(format, args...)
+	if curLine > 0 {
+		msg = fmt.Sprintf("line %d: %s", curLine, msg)
+	}
+	return &object.Error{Message: msg}
+}

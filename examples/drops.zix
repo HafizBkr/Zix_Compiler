@@ -1,0 +1,19 @@
+// Démonstration de la libération déterministe (drop), sans ramasse-miettes.
+// À lancer avec :   go run . -drops examples/drops.zix
+
+func traiter(nom string) {
+    var interne = "ressource interne";
+    print("  dans traiter() avec:", nom);
+    // en sortant : 'interne' puis 'nom' sont libérés (ordre inverse)
+}
+
+var a = "premier";
+var b = "second";
+
+traiter("argument");
+
+var x = "donnee";
+var y = x;            // x est DÉPLACÉ dans y
+print("y =", y);
+// à la fin du programme : y, b, a sont libérés (ordre inverse),
+// mais PAS x (il a été déplacé, son propriétaire est y).

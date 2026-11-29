@@ -1,0 +1,68 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Zix",
+  "scopeName": "source.zix",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#constants" },
+    { "include": "#types" },
+    { "include": "#builtins" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.zix", "match": "//.*$" }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.zix",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        { "name": "constant.character.escape.zix", "match": "\\\\." }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.float.zix", "match": "\\b[0-9]+\\.[0-9]+\\b" },
+        { "name": "constant.numeric.integer.zix", "match": "\\b[0-9]+\\b" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.zix",
+          "match": "\\b(if|else|while|for|in|switch|case|default|break|continue|return|try|catch|import)\\b"
+        },
+        {
+          "name": "keyword.declaration.zix",
+          "match": "\\b(func|var|struct|enum)\\b"
+        },
+        {
+          "name": "storage.modifier.zix",
+          "match": "\\b(ref|mut)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "name": "constant.language.zix",
+      "match": "\\b(true|false)\\b"
+    },
+    "types": {
+      "name": "support.type.zix",
+      "match": "\\b(int|float|string|bool|array)\\b"
+    },
+    "builtins": {
+      "name": "support.function.builtin.zix",
+      "match": "\\b(print|len|str|int|float|range|input|cli_args|exit|upper|lower|trim|split|join|contains|replace|repeat|ord|chr|format|push|slice|reverse|sort|map|put|get|has|keys|abs|min|max|sqrt|pow|floor|ceil|round|random|random_int|json_parse|json_str|read_file|read_lines|write_file|exists|list_dir|getenv|now|match|find_all|http_get|type_of|raise)\\b"
+    },
+    "functions": {
+      "name": "entity.name.function.zix",
+      "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()"
+    }
+  }
+}

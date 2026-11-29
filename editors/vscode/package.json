@@ -1,0 +1,26 @@
+{
+  "name": "zix-language",
+  "displayName": "Zix Language",
+  "description": "Coloration syntaxique pour le langage Zix (.zix)",
+  "version": "0.1.0",
+  "publisher": "zix",
+  "engines": { "vscode": "^1.60.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "zix",
+        "aliases": ["Zix", "zix"],
+        "extensions": [".zix"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "zix",
+        "scopeName": "source.zix",
+        "path": "./syntaxes/zix.tmLanguage.json"
+      }
+    ]
+  }
+}

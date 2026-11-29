@@ -1,0 +1,35 @@
+// showcase.zix — panorama des nouveautés : switch, lambdas, stdlib, JSON.
+
+// --- switch avec plusieurs valeurs par branche ---
+func taille(n int) string {
+    switch n {
+        case 0 { return "vide"; }
+        case 1, 2, 3 { return "petit"; }
+        default { return "grand"; }
+    }
+    return "?";
+}
+
+for n in [0, 2, 7] {
+    print("taille", n, "=", taille(n));
+}
+
+// --- lambdas + fonctions d'ordre supérieur ---
+func transforme(f, arr) {
+    var out = [];
+    for x in arr { out = push(out, f(x)); }
+    return out;
+}
+var carres = transforme(func(n int) int { return n * n; }, range(5));
+print("carres:", carres);
+
+// --- maths + format ---
+print(format("sqrt(2) ~ {}, 2^10 = {}", sqrt(2.0), pow(2.0, 10.0)));
+
+// --- regex ---
+print("nombres trouvés:", find_all("[0-9]+", "3 chats, 12 chiens, 1 chat"));
+
+// --- JSON ---
+var cfg = json_parse("{\"nom\": \"Zix\", \"tags\": [\"sur\", \"rapide\"]}");
+print("nom:", get(cfg, "nom"), "| tags:", get(cfg, "tags"));
+print("re-sérialisé:", json_str(cfg));

@@ -1,0 +1,24 @@
+// Exemple pour le backend compilé (bytecode + VM).
+//   go run . -vm examples/vm.zix        # exécute via la VM
+//   go run . -bytecode examples/vm.zix  # affiche le bytecode généré
+//
+// La VM couvre tout le langage ; tous les exemples tournent avec `-vm`.
+
+var a = 12;
+var b = 11;
+var c = a + b * 2;          // précédence respectée : 12 + (11*2) = 34
+
+print("c =", c);
+
+if c > 30 {
+    print("c est grand");
+} else {
+    print("c est petit");
+}
+
+var compteur = 100;
+compteur = compteur - 1;
+print("compteur =", compteur);
+
+print("concat:", "foo" + "bar");
+print([1, 2, 3, c]);

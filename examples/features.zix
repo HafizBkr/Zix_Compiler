@@ -1,0 +1,38 @@
+// Découpe, comparaison de chaînes, maps et énumérations.
+
+// --- Énumérations : des constantes nommées ---
+enum TokenKind { INT, PLUS, IDENT }
+
+var k = TokenKind.PLUS;
+print("kind =", k);                 // PLUS
+if k == TokenKind.PLUS {
+    print("c'est un plus");
+}
+
+// --- Découpe (slice) ---
+var mot = "compilateur";
+print(slice(mot, 0, 4));            // comp
+var nombres = [10, 20, 30, 40, 50];
+print(slice(nombres, 1, 3));        // [20, 30]
+
+// --- Comparaison de chaînes (utile pour un lexer) ---
+var c = "7";
+if c >= "0" {
+    if c <= "9" {
+        print(c, "est un chiffre");
+    }
+}
+
+// --- Maps (table de symboles / mots-clés) ---
+var motsCles = map();
+put(motsCles, "var", "VAR");
+put(motsCles, "func", "FUNC");
+
+print("has var ?", has(motsCles, "var"));     // true
+print("var ->", get(motsCles, "var"));        // VAR
+print("has xyz ?", has(motsCles, "xyz"));     // false
+print("nb mots-clés =", len(motsCles));       // 2
+
+for cle in keys(motsCles) {
+    print(cle, "=>", get(motsCles, cle));
+}
