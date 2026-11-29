@@ -1,0 +1,97 @@
+// =====================================================================
+//  Un évaluateur d'expressions arithmétiques écrit ENTIÈREMENT EN ZIX :
+//  tokeniseur -> parseur à descente récursive (avec précédence et
+//  parenthèses) -> évaluation.
+//
+//  Deuxième marche vers l'auto-hébergement : après le lexer (mini_lexer.zix),
+//  Zix exprime maintenant aussi un parseur récursif et un évaluateur.
+// =====================================================================
+
+// --- État global du parseur -----------------------------------------
+var toks = [];
+var pos = 0;
+
+func peek() string {
+    if pos < len(toks) { return toks[pos]; }
+    return "";
+}
+func avance() { pos = pos + 1; }
+
+// --- Tokeniseur : "2 + 3 * (4 - 1)" -> ["2","+","3","*","(","4","-","1",")"]
+func tokenise(src string) {
+    toks = [];
+    var i = 0;
+    while i < len(src) {
+        var c = src[i];
+        if c == " " {
+            i = i + 1;
+        } else {
+            if c >= "0" && c <= "9" {
+                var n = "";
+                while i < len(src) && src[i] >= "0" && src[i] <= "9" {
+                    n = n + src[i];
+                    i = i + 1;
+                }
+                toks = push(toks, n);
+            } else {
+                toks = push(toks, c);
+                i = i + 1;
+            }
+        }
+    }
+}
+
+// --- Parseur à descente récursive (évalue au passage) ----------------
+// expr := terme (('+' | '-') terme)*
+func parse_expr() int {
+    var val = parse_terme();
+    while peek() == "+" || peek() == "-" {
+        var op = peek();
+        avance();
+        var d = parse_terme();
+        switch op {
+            case "+" { val = val + d; }
+            case "-" { val = val - d; }
+        }
+    }
+    return val;
+}
+
+// terme := facteur (('*' | '/') facteur)*
+func parse_terme() int {
+    var val = parse_facteur();
+    while peek() == "*" || peek() == "/" {
+        var op = peek();
+        avance();
+        var d = parse_facteur();
+        switch op {
+            case "*" { val = val * d; }
+            case "/" { val = val / d; }
+        }
+    }
+    return val;
+}
+
+// facteur := nombre | '(' expr ')'
+func parse_facteur() int {
+    var t = peek();
+    if t == "(" {
+        avance();               // '('
+        var val = parse_expr();
+        avance();               // ')'
+        return val;
+    }
+    avance();
+    return int(t);              // nombre
+}
+
+func calc(src string) int {
+    tokenise(src);
+    pos = 0;
+    return parse_expr();
+}
+
+// --- Démonstration ---------------------------------------------------
+for e in ["2 + 3 * 4", "(2 + 3) * 4", "100 - 10 / 2 - 3", "2 * (3 + 4) * 5"] {
+    print(e, "=", calc(e));
+}

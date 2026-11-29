@@ -1,0 +1,26 @@
+// Démonstration des fonctionnalités de scripting : floats, try/catch, modules.
+//   zix examples/scripting.zix
+import "mathlib.zix";   // importe carre, cube, Point
+
+// --- Nombres à virgule ---
+var rayon = 2.5;
+var pi = 3.14159;
+print("Aire du cercle :", pi * rayon * rayon);
+print("Division entière 7/2 =", 7 / 2, " | flottante 7.0/2 =", 7.0 / 2);
+
+// --- Fonctions importées ---
+print("carre(6) =", carre(6), " cube(4) =", cube(4));
+var p = Point { x: 3, y: 4 };
+print("Point :", p.x, p.y);
+
+// --- Gestion d'erreurs ---
+var entrees = ["42", "abc", "100"];
+var total = 0;
+for e in entrees {
+    try {
+        total = total + int(e);
+    } catch err {
+        print("  ignore '" + e + "' (" + err + ")");
+    }
+}
+print("Somme des nombres valides :", total);

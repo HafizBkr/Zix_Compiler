@@ -1,0 +1,68 @@
+// =====================================================================
+//  Un mini-lexer écrit EN ZIX.
+//  Preuve que le langage peut désormais exprimer un composant de compilateur
+//  (c'est la première marche concrète vers l'auto-hébergement).
+// =====================================================================
+
+struct Token { kind, valeur }
+
+func est_chiffre(c string) bool {
+    return c >= "0" && c <= "9";
+}
+
+func est_lettre(c string) bool {
+    return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z");
+}
+
+var source = "montant = 12 + solde * 3";
+var tokens = [];
+var i = 0;
+
+while i < len(source) {
+    var c = source[i];
+
+    if c == " " {
+        i = i + 1;
+    } else {
+        if est_chiffre(c) {
+            // Accumuler un nombre entier.
+            var nombre = "";
+            var fini = false;
+            while i < len(source) && !fini {
+                var d = source[i];
+                if est_chiffre(d) {
+                    nombre = nombre + d;
+                    i = i + 1;
+                } else {
+                    fini = true;
+                }
+            }
+            tokens = push(tokens, Token { kind: "NOMBRE", valeur: nombre });
+        } else {
+            if est_lettre(c) {
+                // Accumuler un identifiant.
+                var nom = "";
+                var fini = false;
+                while i < len(source) && !fini {
+                    var d = source[i];
+                    if est_lettre(d) {
+                        nom = nom + d;
+                        i = i + 1;
+                    } else {
+                        fini = true;
+                    }
+                }
+                tokens = push(tokens, Token { kind: "IDENT", valeur: nom });
+            } else {
+                // Un opérateur d'un seul caractère.
+                tokens = push(tokens, Token { kind: "OP", valeur: c });
+                i = i + 1;
+            }
+        }
+    }
+}
+
+print("Tokens trouvés :", len(tokens));
+for t in tokens {
+    print(" ", t.kind, "->", t.valeur);
+}

@@ -1,0 +1,364 @@
+// Package checker effectue une analyse sémantique statique sur l'AST avant
+// exécution : variables/fonctions définies avant usage, arité des appels,
+// cohérence de type des opérateurs quand elle est déterminable.
+//
+// L'analyse est volontairement permissive : un type Unknown ne déclenche aucune
+// erreur, pour ne jamais rejeter un programme valide par excès de prudence.
+package checker
+
+import (
+	"fmt"
+
+	"hafizbkrcompiler/ast"
+	"hafizbkrcompiler/types"
+)
+
+// Checker accumule les erreurs sémantiques d'un programme.
+type Checker struct {
+	scope     *types.Scope
+	errors    []string
+	inFunc    bool                       // sommes-nous dans le corps d'une fonction ? (pour return)
+	loopDepth int                        // profondeur de boucle (pour break/continue)
+	builtins  map[string]int             // nom -> arité (-1 = variadique)
+	structs   map[string][]string        // nom de structure -> champs
+	enums     map[string]map[string]bool // nom d'énum -> membres
+}
+
+// New crée un checker avec la portée globale et les builtins connus.
+func New() *Checker {
+	c := &Checker{
+		scope: types.NewScope(),
+		builtins: map[string]int{
+			"print": -1, "len": 1, "push": 2, "slice": 3,
+			"map": 0, "put": 3, "get": 2, "has": 2, "keys": 1, "read_file": 1,
+			"str": 1, "int": 1, "float": 1, "upper": 1, "lower": 1, "trim": 1,
+			"split": 2, "join": 2, "contains": 2, "replace": 3,
+			"write_file": 2, "read_lines": 1, "input": 0,
+			"cli_args": 0, "abs": 1, "min": -1, "max": -1, "range": -1,
+			"reverse": 1, "sort": 1, "repeat": 2, "ord": 1, "chr": 1,
+			"sqrt": 1, "floor": 1, "ceil": 1, "round": 1, "pow": 2,
+			"random": 0, "random_int": 1, "now": 0, "getenv": 1, "exit": -1,
+			"format": -1, "json_parse": 1, "json_str": 1,
+			"exists": 1, "list_dir": 1, "match": 2, "find_all": 2, "http_get": 1,
+			"type_of": 1, "raise": 1,
+		},
+		structs: map[string][]string{},
+		enums:   map[string]map[string]bool{},
+	}
+	return c
+}
+
+// Errors renvoie les erreurs détectées.
+func (c *Checker) Errors() []string { return c.errors }
+
+func (c *Checker) errorf(format string, args ...any) {
+	c.errors = append(c.errors, fmt.Sprintf(format, args...))
+}
+
+// Check analyse un programme et renvoie true s'il est sémantiquement valide.
+// Première passe : enregistrer les fonctions top-level (permet les appels avant
+// définition). Seconde passe : analyser chaque instruction.
+func (c *Checker) Check(prog *ast.Program) bool {
+	for _, stmt := range prog.Statements {
+		switch s := stmt.(type) {
+		case *ast.FunctionDeclaration:
+			c.scope.Define(types.Symbol{Name: s.Name, Type: types.Func, Arity: len(s.Parameters)})
+		case *ast.StructDeclaration:
+			c.structs[s.Name] = s.Fields
+		case *ast.EnumDeclaration:
+			c.registerEnum(s)
+		}
+	}
+	for _, stmt := range prog.Statements {
+		c.checkStatement(stmt)
+	}
+	return len(c.errors) == 0
+}
+
+func (c *Checker) checkStatement(stmt ast.Statement) {
+	switch s := stmt.(type) {
+	case *ast.VariableDeclaration:
+		t := c.checkExpression(s.Value)
+		c.scope.Define(types.Symbol{Name: s.Name, Type: t})
+	case *ast.AssignStatement:
+		if _, ok := c.scope.Resolve(s.Name); !ok {
+			c.errorf("assignment to undeclared variable: %s", s.Name)
+		}
+		c.checkExpression(s.Value)
+	case *ast.ReturnStatement:
+		if !c.inFunc {
+			c.errorf("'return' outside a function")
+		}
+		if s.Value != nil {
+			c.checkExpression(s.Value)
+		}
+	case *ast.ExpressionStatement:
+		c.checkExpression(s.Expression)
+	case *ast.BreakStatement:
+		if c.loopDepth == 0 {
+			c.errorf("'break' outside a loop")
+		}
+	case *ast.ContinueStatement:
+		if c.loopDepth == 0 {
+			c.errorf("'continue' outside a loop")
+		}
+	case *ast.FunctionDeclaration:
+		c.checkFunction(s)
+	case *ast.IfStatement:
+		c.checkExpression(s.Condition)
+		c.checkBlock(s.Consequence)
+		if s.Alternative != nil {
+			c.checkBlock(s.Alternative)
+		}
+	case *ast.WhileStatement:
+		c.checkExpression(s.Condition)
+		c.loopDepth++
+		c.checkBlock(s.Body)
+		c.loopDepth--
+	case *ast.ForStatement:
+		c.checkExpression(s.Iterable)
+		c.loopDepth++
+		outer := c.scope
+		c.scope = types.NewEnclosedScope(outer)
+		c.scope.Define(types.Symbol{Name: s.Var, Type: types.Unknown})
+		for _, st := range s.Body.Statements {
+			c.checkStatement(st)
+		}
+		c.scope = outer
+		c.loopDepth--
+	case *ast.TryStatement:
+		c.checkBlock(s.Body)
+		outer := c.scope
+		c.scope = types.NewEnclosedScope(outer)
+		if s.ErrVar != "" {
+			c.scope.Define(types.Symbol{Name: s.ErrVar, Type: types.String})
+		}
+		for _, st := range s.Handler.Statements {
+			c.checkStatement(st)
+		}
+		c.scope = outer
+	case *ast.SwitchStatement:
+		c.checkExpression(s.Subject)
+		for _, cs := range s.Cases {
+			for _, v := range cs.Values {
+				c.checkExpression(v)
+			}
+			c.checkBlock(cs.Body)
+		}
+	case *ast.ImportStatement:
+		// Résolu au chargement ; rien à vérifier ici.
+	case *ast.StructDeclaration:
+		c.structs[s.Name] = s.Fields
+	case *ast.EnumDeclaration:
+		c.registerEnum(s)
+	case *ast.FieldAssignStatement:
+		c.checkExpression(s.Target)
+		c.checkExpression(s.Value)
+	case *ast.IndexAssignStatement:
+		c.checkExpression(s.Target)
+		c.checkExpression(s.Index)
+		c.checkExpression(s.Value)
+	}
+}
+
+func (c *Checker) registerEnum(e *ast.EnumDeclaration) {
+	members := map[string]bool{}
+	for _, m := range e.Members {
+		members[m] = true
+	}
+	c.enums[e.Name] = members
+}
+
+func (c *Checker) checkFunction(fn *ast.FunctionDeclaration) {
+	// S'assure que la fonction est visible dans sa propre portée (récursivité)
+	// même si elle est imbriquée.
+	c.scope.Define(types.Symbol{Name: fn.Name, Type: types.Func, Arity: len(fn.Parameters)})
+
+	outerScope, outerInFunc := c.scope, c.inFunc
+	c.scope = types.NewEnclosedScope(outerScope)
+	c.inFunc = true
+	for _, p := range fn.Parameters {
+		c.scope.Define(types.Symbol{Name: p.Name, Type: types.ParamType(p.Type)})
+	}
+	for _, s := range fn.Body.Statements {
+		c.checkStatement(s)
+	}
+	c.scope, c.inFunc = outerScope, outerInFunc
+}
+
+func (c *Checker) checkBlock(b *ast.BlockStatement) {
+	outer := c.scope
+	c.scope = types.NewEnclosedScope(outer)
+	for _, s := range b.Statements {
+		c.checkStatement(s)
+	}
+	c.scope = outer
+}
+
+// checkExpression renvoie le type statique d'une expression (Unknown si
+// indéterminable) et signale les erreurs rencontrées.
+func (c *Checker) checkExpression(expr ast.Expression) types.Type {
+	switch e := expr.(type) {
+	case *ast.IntegerLiteral:
+		return types.Int
+	case *ast.FloatLiteral:
+		return types.Float
+	case *ast.StringLiteral:
+		return types.String
+	case *ast.BooleanLiteral:
+		return types.Bool
+	case *ast.ArrayLiteral:
+		for _, el := range e.Elements {
+			c.checkExpression(el)
+		}
+		return types.Array
+	case *ast.Identifier:
+		if sym, ok := c.scope.Resolve(e.Name); ok {
+			return sym.Type
+		}
+		if _, ok := c.builtins[e.Name]; ok {
+			return types.Func
+		}
+		c.errorf("undefined identifier: %s", e.Name)
+		return types.Unknown
+	case *ast.PrefixExpression:
+		rt := c.checkExpression(e.Right)
+		if e.Operator == "-" && rt != types.Int && rt != types.Unknown {
+			c.errorf("unary operator '-' expects an int, got %s", rt)
+		}
+		if e.Operator == "-" {
+			return types.Int
+		}
+		return types.Bool
+	case *ast.InfixExpression:
+		return c.checkInfix(e)
+	case *ast.CallExpression:
+		return c.checkCall(e)
+	case *ast.IndexExpression:
+		c.checkExpression(e.Left)
+		c.checkExpression(e.Index)
+		return types.Unknown // type d'élément non inféré dans cette version
+	case *ast.StructLiteral:
+		c.checkStructLiteral(e)
+		return types.Unknown
+	case *ast.FunctionLiteral:
+		outer := c.scope
+		c.scope = types.NewEnclosedScope(outer)
+		wasInFunc := c.inFunc
+		c.inFunc = true
+		for _, p := range e.Parameters {
+			c.scope.Define(types.Symbol{Name: p.Name, Type: types.ParamType(p.Type)})
+		}
+		for _, s := range e.Body.Statements {
+			c.checkStatement(s)
+		}
+		c.scope, c.inFunc = outer, wasInFunc
+		return types.Func
+	case *ast.FieldAccess:
+		// Cas énum : `Nom.MEMBRE` — on valide le membre, la cible n'est pas une variable.
+		if id, ok := e.Target.(*ast.Identifier); ok {
+			if members, ok := c.enums[id.Name]; ok {
+				if !members[e.Field] {
+					c.errorf("unknown member '%s' for enum %s", e.Field, id.Name)
+				}
+				return types.String
+			}
+		}
+		c.checkExpression(e.Target)
+		return types.Unknown
+	}
+	return types.Unknown
+}
+
+// checkStructLiteral vérifie que la structure existe et que ses champs
+// correspondent exactement à ceux déclarés.
+func (c *Checker) checkStructLiteral(e *ast.StructLiteral) {
+	fields, ok := c.structs[e.Name]
+	if !ok {
+		c.errorf("unknown struct: %s", e.Name)
+		return
+	}
+	declared := map[string]bool{}
+	for _, f := range fields {
+		declared[f] = true
+	}
+	seen := map[string]bool{}
+	for _, f := range e.Fields {
+		c.checkExpression(f.Value)
+		if !declared[f.Name] {
+			c.errorf("unknown field '%s' for struct %s", f.Name, e.Name)
+		}
+		seen[f.Name] = true
+	}
+	for _, f := range fields {
+		if !seen[f] {
+			c.errorf("missing field '%s' for struct %s", f, e.Name)
+		}
+	}
+}
+
+func (c *Checker) checkInfix(e *ast.InfixExpression) types.Type {
+	lt := c.checkExpression(e.Left)
+	rt := c.checkExpression(e.Right)
+
+	if e.Operator == "&&" || e.Operator == "||" {
+		return types.Bool
+	}
+	isCompare := map[string]bool{"<": true, ">": true, "<=": true, ">=": true, "==": true, "!=": true}
+	if isCompare[e.Operator] {
+		return types.Bool
+	}
+	// Concaténation : dès qu'un opérande est une chaîne, `+` donne une chaîne
+	// (permissif si l'autre est de type inconnu, ex. résultat d'un builtin).
+	if e.Operator == "+" && (lt == types.String || rt == types.String) {
+		if lt == types.Int || rt == types.Int {
+			c.errorf("invalid operator '+' between %s and %s", lt, rt)
+			return types.Unknown
+		}
+		return types.String
+	}
+	// Arithmétique numérique : int et float (result float si un flottant).
+	numeric := func(t types.Type) bool { return t == types.Int || t == types.Float }
+	if lt != types.Unknown && rt != types.Unknown {
+		if !numeric(lt) || !numeric(rt) {
+			c.errorf("invalid operator '%s' between %s and %s", e.Operator, lt, rt)
+			return types.Unknown
+		}
+		if lt == types.Float || rt == types.Float {
+			return types.Float
+		}
+		return types.Int
+	}
+	return types.Unknown // au moins un type inconnu : permissif
+}
+
+func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
+	for _, a := range e.Arguments {
+		c.checkExpression(a)
+	}
+	if arity, ok := c.builtins[e.Callee]; ok {
+		if arity >= 0 && len(e.Arguments) != arity {
+			c.errorf("%s expects %d argument(s), got %d", e.Callee, arity, len(e.Arguments))
+		}
+		return types.Unknown
+	}
+	sym, ok := c.scope.Resolve(e.Callee)
+	if !ok {
+		c.errorf("undefined function: %s", e.Callee)
+		return types.Unknown
+	}
+	// Type inconnu (ex. paramètre non typé contenant une fonction) : permissif.
+	if sym.Type == types.Unknown {
+		return types.Unknown
+	}
+	if sym.Type != types.Func {
+		c.errorf("%s is not a function", e.Callee)
+		return types.Unknown
+	}
+	// L'arité n'est fiable que pour les fonctions déclarées (pas les lambdas
+	// stockées dans une variable) ; le runtime vérifie de toute façon.
+	if sym.Arity > 0 && len(e.Arguments) != sym.Arity {
+		c.errorf("%s expects %d argument(s), got %d", e.Callee, sym.Arity, len(e.Arguments))
+	}
+	return types.Unknown
+}

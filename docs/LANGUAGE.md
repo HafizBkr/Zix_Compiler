@@ -1,0 +1,334 @@
+# Le langage Zix — guide de référence
+
+Zix est un petit langage **lisible comme Go** avec une **gestion mémoire sûre à la
+Rust** (ownership + move, sans ramasse-miettes), et utilisable comme **langage de
+scripting** (REPL, bibliothèque standard, JSON, etc.).
+
+- [1. Prise en main](#1-prise-en-main)
+- [2. Types et littéraux](#2-types-et-littéraux)
+- [3. Variables et portées](#3-variables-et-portées)
+- [4. Opérateurs](#4-opérateurs)
+- [5. Contrôle de flux](#5-contrôle-de-flux)
+- [6. Fonctions et lambdas](#6-fonctions-et-lambdas)
+- [7. Collections](#7-collections)
+- [8. Structures et énumérations](#8-structures-et-énumérations)
+- [9. Mémoire : ownership, move, emprunts, drop](#9-mémoire--ownership-move-emprunts-drop)
+- [10. Gestion d'erreurs](#10-gestion-derreurs)
+- [11. Modules](#11-modules)
+- [12. Bibliothèque standard](#12-bibliothèque-standard)
+- [13. Outils et backends](#13-outils-et-backends)
+
+---
+
+## 1. Prise en main
+
+```zix
+// bonjour.zix
+print("Bonjour, Zix !");
+```
+
+```bash
+zix bonjour.zix        # exécution (interpréteur)
+zix                    # REPL interactif
+```
+
+Script exécutable (Unix) grâce au *shebang* :
+
+```zix
+#!/usr/bin/env zix
+print("script exécutable");
+```
+
+```bash
+chmod +x script.zix && ./script.zix
+```
+
+Chaque instruction se termine par `;`. Les commentaires commencent par `//`.
+
+---
+
+## 2. Types et littéraux
+
+| Type     | Exemple                | Sémantique mémoire |
+|----------|------------------------|--------------------|
+| `int`    | `42`, `-7`             | copié (Copy)       |
+| `float`  | `3.14`, `2.0`          | copié (Copy)       |
+| `bool`   | `true`, `false`        | copié (Copy)       |
+| `string` | `"salut"`              | **déplacé (Move)** |
+| `array`  | `[1, 2, 3]`            | **déplacé (Move)** |
+| struct   | `Point{x: 1, y: 2}`    | **déplacé (Move)** |
+
+Les chaînes gèrent les séquences d'échappement : `\"`, `\n`, `\t`, `\r`, `\\`.
+
+Arithmétique mixte : un `int` est promu en `float` au contact d'un `float`
+(`7 / 2` donne `3`, `7.0 / 2` donne `3.5`).
+
+---
+
+## 3. Variables et portées
+
+```zix
+var x = 10;         // type inféré
+var nom = "Zix";
+x = x + 1;          // réassignation
+```
+
+Les variables sont à portée de bloc. Une variable `Move` (string, array, struct)
+devient invalide après avoir été déplacée (voir §9).
+
+---
+
+## 4. Opérateurs
+
+- Arithmétiques : `+` `-` `*` `/` `%`
+- Comparaison : `==` `!=` `<` `>` `<=` `>=`
+- Logiques (court-circuit) : `&&` `||`
+- `+` concatène aussi les chaînes.
+
+---
+
+## 5. Contrôle de flux
+
+```zix
+if x > 0 {
+    print("positif");
+} else if x == 0 {
+    print("nul");
+} else {
+    print("négatif");
+}
+
+while x > 0 {
+    x = x - 1;
+}
+
+for e in [10, 20, 30] {   // tableaux
+    print(e);
+}
+for c in "abc" {          // caractères d'une chaîne
+    print(c);
+}
+
+switch jour {
+    case "sam", "dim" { print("week-end"); }   // plusieurs valeurs par case
+    case "ven" { print("presque !"); }
+    default { print("semaine"); }
+}
+```
+
+`break` et `continue` fonctionnent dans `while` et `for`. Le `switch` **ne fait
+pas de fallthrough** : la première branche qui correspond termine le switch.
+
+---
+
+## 6. Fonctions et lambdas
+
+```zix
+func carre(n int) int {
+    return n * n;
+}
+
+// fonction anonyme (lambda), stockée ou passée en argument :
+var doubler = func(x int) int { return x * 2; };
+print(doubler(21));                 // 42
+
+// fonctions d'ordre supérieur (paramètres non typés autorisés) :
+func map_(f, arr) {
+    var out = [];
+    for x in arr { out = push(out, f(x)); }
+    return out;
+}
+print(map_(func(n int) int { return n + 1; }, [1, 2, 3]));   // [2, 3, 4]
+```
+
+---
+
+## 7. Collections
+
+### Tableaux
+
+```zix
+var a = [1, 2, 3];
+print(len(a));        // 3
+print(a[0]);          // 1
+a = push(a, 4);       // ajoute un élément (renvoie le tableau)
+a[0] = 100;           // modifie un élément en place (m["clé"] = v pour une map)
+print(slice(a, 1, 3)); // sous-tableau [2, 3]
+```
+
+### Maps (dictionnaires)
+
+```zix
+var m = map();
+put(m, "un", 1);
+put(m, "deux", 2);
+print(get(m, "un"));   // 1
+print(m["deux"]);      // 2   (m["clé"] = v pour écrire)
+print(has(m, "trois")); // false
+print(keys(m));         // ["un", "deux"]
+```
+
+---
+
+## 8. Structures et énumérations
+
+```zix
+struct Point {
+    x int,
+    y int,
+}
+
+var p = Point{x: 3, y: 4};
+print(p.x, p.y);
+p.x = 10;             // assignation de champ
+
+enum Couleur {
+    ROUGE,
+    VERT,
+    BLEU,
+}
+
+var c = Couleur.ROUGE;
+```
+
+---
+
+## 9. Mémoire : ownership, move, emprunts, drop
+
+Zix garantit la sûreté mémoire **à la compilation**, sans ramasse-miettes.
+
+- Les types **Copy** (`int`, `float`, `bool`) se copient : réutilisables librement.
+- Les types **Move** (`string`, `array`, struct) ont un **unique propriétaire**.
+  Les **déplacer** (affectation, passage par valeur) invalide la source :
+
+```zix
+var s = "bonjour";
+var t = s;          // s est DÉPLACÉ vers t
+// print(s);        // ERREUR de compilation : s a été déplacé
+print(t);           // OK
+```
+
+### Emprunts (`ref` / `ref mut`)
+
+Emprunter une valeur permet de l'utiliser **sans la déplacer** :
+
+```zix
+func longueur(s ref string) int {   // emprunt partagé (lecture seule)
+    return len(s);
+}
+func vider(a ref mut array) {        // emprunt mutable
+    // modifie a sur place
+}
+```
+
+### Drop déterministe
+
+Une valeur possédée est **libérée automatiquement** à la fin de sa portée (RAII),
+dans l'ordre inverse de création. `zix -drops fichier.zix` trace ces libérations.
+
+---
+
+## 10. Gestion d'erreurs
+
+```zix
+try {
+    var n = int(ligne);       // peut échouer
+    total = total + n;
+} catch err {
+    print("ignoré :", err);   // err = message d'erreur ; le script continue
+}
+```
+
+Les erreurs d'exécution indiquent la **ligne** (`line 7: index out of bounds...`).
+
+Pour signaler une erreur soi-même :
+
+```zix
+func diviser(a int, b int) int {
+    if b == 0 { raise("division impossible"); }
+    return a / b;
+}
+```
+
+---
+
+## 11. Modules
+
+```zix
+// mathlib.zix
+func cube(n int) int { return n * n * n; }
+struct Vec { x int, y int }
+```
+
+```zix
+// main.zix
+import "mathlib.zix";
+print(cube(3));               // 27
+var v = Vec{x: 1, y: 2};      // structs importées reconnues
+```
+
+Les imports sont résolus et dédupliqués au chargement.
+
+---
+
+## 12. Bibliothèque standard
+
+Fonctions natives disponibles dans l'interpréteur :
+
+**Base** — `print`, `len`, `str`, `int`, `float`, `range`, `input`, `cli_args`, `exit`
+
+**Chaînes** — `upper`, `lower`, `trim`, `split`, `join`, `contains`, `replace`,
+`repeat`, `ord`, `chr`, `format`
+
+**Tableaux / maps** — `push`, `slice`, `reverse`, `sort`, `map`, `put`, `get`,
+`has`, `keys`
+
+**Maths** — `abs`, `min`, `max`, `sqrt`, `pow`, `floor`, `ceil`, `round`,
+`random`, `random_int`
+
+**JSON** — `json_parse`, `json_str`
+
+**Système / fichiers** — `read_file`, `read_lines`, `write_file`, `exists`,
+`list_dir`, `getenv`, `now`
+
+**Expressions régulières** — `match`, `find_all`
+
+**Réseau** — `http_get`
+
+**Réflexion & erreurs** — `type_of` (`"int"`, `"float"`, `"string"`, `"bool"`,
+`"array"`, `"map"`, `"struct"`, `"func"`, `"null"`), `raise` (lève une erreur
+rattrapable par `try`/`catch`)
+
+```zix
+var data = json_parse(read_file("config.json"));
+print(format("{} entrées", len(keys(data))));
+```
+
+---
+
+## 13. Outils et backends
+
+Zix partage un seul AST entre quatre backends d'exécution :
+
+| Commande | Backend | Caractéristique |
+|----------|---------|-----------------|
+| `zix prog.zix`      | Interpréteur (défaut) | langage complet + scripting |
+| `zix -vm prog.zix`  | Machine virtuelle (bytecode) | ≈ vitesse de Python |
+| `zix -go prog.zix`  | Transpileur Go | = vitesse de Go |
+| `zix -c prog.zix`   | Transpileur C | = vitesse de C |
+
+> Les fonctionnalités de scripting (stdlib, `float`, lambdas, `try`, `import`)
+> sont propres à l'interpréteur ; la VM et les transpileurs les rejettent
+> proprement.
+
+Autres options :
+
+| Option | Effet |
+|--------|-------|
+| `zix -fmt prog.zix`      | reformate le source |
+| `zix -tokens prog.zix`   | affiche le flux de tokens |
+| `zix -ast prog.zix`      | affiche l'arbre syntaxique |
+| `zix -check prog.zix`    | s'arrête après l'analyse sémantique + ownership |
+| `zix -drops prog.zix`    | trace les libérations de mémoire |
+| `zix -bytecode prog.zix` | affiche le bytecode de la VM |
+| `zix -cpuprofile f.prof prog.zix` | profil CPU (à lire avec `go tool pprof`) |

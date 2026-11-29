@@ -1,0 +1,99 @@
+// full.zix — banc d'essai de l'auto-hébergement : ce programme doit produire
+// EXACTEMENT la même sortie avec le vrai Zix et avec selfhost/zix.zix.
+
+import "lib.zix";
+
+// --- closures : chaque compteur garde son propre état -------------------
+func compteur() {
+    var n = 0;
+    return func() int {
+        n = n + 1;
+        return n;
+    };
+}
+var c1 = compteur();
+var c2 = compteur();
+c1();
+c1();
+print("closures:", c1(), c2());
+
+// --- break / continue imbriqués ----------------------------------------
+var trouves = [];
+for i in range(10) {
+    if i % 2 == 0 { continue; }
+    var j = 0;
+    while true {
+        j = j + 1;
+        if j > i { break; }
+    }
+    if i > 7 { break; }
+    trouves = push(trouves, i * 10 + j);
+}
+print("boucles:", trouves);
+
+// --- structs mutées à travers une fonction, tableaux, maps ---------------
+struct Compte { nom string, solde int }
+func crediter(c, montant int) { c.solde = c.solde + montant; }
+var compte = Compte{nom: "ada", solde: 10};
+crediter(compte, 32);
+print("struct:", compte, compte.solde);
+
+var grille = [[0, 0], [0, 0]];
+grille[1][0] = 7;
+var stock = map();
+stock["pommes"] = 3;
+stock["pommes"] = stock["pommes"] + 2;
+print("index:", grille, stock, has(stock, "poires"));
+
+// --- emprunts -----------------------------------------------------------
+func doubler(x ref mut int) { x = x * 2; }
+var v = 21;
+doubler(ref mut v);
+print("ref mut:", v);
+
+// --- module importé ------------------------------------------------------
+var pt = Vec2{x: 3, y: 4};
+print("import:", norme2(pt), PI_APPROX);
+
+// --- switch dans une boucle (break sort de la BOUCLE) ---------------------
+var log = "";
+for mot in ["a", "b", "stop", "c"] {
+    switch mot {
+        case "stop" { break; }
+        case "a", "b" { log = log + upper(mot); }
+        default { log = log + "?"; }
+    }
+}
+print("switch:", log);
+
+// --- erreurs : runtime, raise, relance ----------------------------------
+func risque(k int) int {
+    var t = [1, 2, 3];
+    if k == 0 { raise("k ne doit pas être nul"); }
+    return t[k];
+}
+for k in [1, 0, 5] {
+    try {
+        print("risque", k, "=", risque(k));
+    } catch e {
+        print("erreur:", e);
+    }
+}
+try {
+    try { var z = 10 / 0; } catch e { raise("relancé: " + e); }
+} catch e2 {
+    print(e2);
+}
+
+// --- types, flottants, chaînes, formatage, JSON -----------------------------
+print("types:", type_of(1), type_of(1.5), type_of("s"), type_of([1]),
+      type_of(map()), type_of(compte), type_of(compteur));
+print("float:", 7 / 2, 7.0 / 2, sqrt(16.0), round(2.6), -3 % 2);
+print("chaine:", "tab\there", "quote \"ok\"", len("héllo"), "abc"[1]);
+print(format("{} + {} = {}, reste {}", 1, 2, 1 + 2));
+print("json:", json_str(compte), json_str([1, "x", true]));
+var trie = sort([5, 3, 9, 1]);
+print("sort:", trie, reverse(trie), join(split("a-b-c", "-"), "+"));
+var doubles = appliquer(func(x int) int { return x * 2; }, [1, 2, 3]);
+print("lambda:", doubles, compteur);
+print("fin");

@@ -1,203 +1,661 @@
+// Package parser transforme une suite de tokens en AST via l'algorithme de
+// Pratt (descente récursive guidée par la précédence des opérateurs).
 package parser
 
 import (
 	"fmt"
+	"strconv"
+
+	"hafizbkrcompiler/ast"
 	"hafizbkrcompiler/lexer"
-	"strings"
+	"hafizbkrcompiler/token"
 )
 
-type Parser struct {
-	lex     *lexer.Lexer
-	current lexer.Token
+// Niveaux de précédence, du plus faible au plus fort.
+const (
+	_ int = iota
+	LOWEST
+	LOGIC_OR    // ||
+	LOGIC_AND   // &&
+	EQUALS      // == !=
+	LESSGREATER // < > <= >=
+	SUM         // + -
+	PRODUCT     // * /
+	PREFIX      // -x !x
+	CALL        // f(...)
+	INDEX       // x[i]
+)
+
+var precedences = map[token.Type]int{
+	token.OR:       LOGIC_OR,
+	token.AND:      LOGIC_AND,
+	token.EQ:       EQUALS,
+	token.NEQ:      EQUALS,
+	token.LT:       LESSGREATER,
+	token.GT:       LESSGREATER,
+	token.LE:       LESSGREATER,
+	token.GE:       LESSGREATER,
+	token.PLUS:     SUM,
+	token.MINUS:    SUM,
+	token.STAR:     PRODUCT,
+	token.SLASH:    PRODUCT,
+	token.PERCENT:  PRODUCT,
+	token.LPAREN:   CALL,
+	token.LBRACKET: INDEX,
+	token.DOT:      INDEX,
 }
 
-func NewParser(lex *lexer.Lexer) *Parser {
-	p := &Parser{lex: lex}
-	p.nextToken() // Initialiser le premier token
+// Parser consomme les tokens d'un lexer et produit un *ast.Program.
+type Parser struct {
+	lex  *lexer.Lexer
+	cur  token.Token
+	peek token.Token
+
+	structNames map[string]bool // noms de structures déclarées (pour les littéraux)
+	errors      []string
+}
+
+// New initialise un parser et amorce les deux tokens de lookahead.
+func New(lex *lexer.Lexer) *Parser {
+	p := &Parser{lex: lex, structNames: map[string]bool{}}
+	p.next()
+	p.next()
 	return p
 }
 
-func (p *Parser) nextToken() {
-	p.current = p.lex.NextToken()
+// Errors renvoie les erreurs de syntaxe accumulées.
+func (p *Parser) Errors() []string { return p.errors }
+
+// RegisterStruct déclare un nom de structure connu (pour les littéraux `Nom{…}`),
+// utile quand la structure est définie dans un autre fichier importé.
+func (p *Parser) RegisterStruct(name string) { p.structNames[name] = true }
+
+func (p *Parser) next() {
+	p.cur = p.peek
+	p.peek = p.lex.Next()
 }
 
-func (p *Parser) Evaluate() {
-	for p.current.Type != lexer.EOF {
-		switch p.current.Type {
-		case lexer.FUNC:
-			p.parseFunction()
-		case lexer.IDENT:
-			if nextToken := p.lex.PeekToken(); nextToken.Type == lexer.ASSIGN {
-				p.parseAssignment()
-			} else {
-				p.parseVariableDeclaration()
+func (p *Parser) errorf(format string, args ...any) {
+	p.errors = append(p.errors, fmt.Sprintf(format, args...))
+}
+
+func (p *Parser) curIs(t token.Type) bool  { return p.cur.Type == t }
+func (p *Parser) peekIs(t token.Type) bool { return p.peek.Type == t }
+
+// expectPeek avance si le prochain token est du type attendu, sinon signale.
+func (p *Parser) expectPeek(t token.Type) bool {
+	if p.peekIs(t) {
+		p.next()
+		return true
+	}
+	p.errorf("line %d: expected '%s' but found '%s'",
+		p.peek.Pos.Line, t, p.peek.Literal)
+	return false
+}
+
+func (p *Parser) peekPrecedence() int {
+	if pr, ok := precedences[p.peek.Type]; ok {
+		return pr
+	}
+	return LOWEST
+}
+
+// ParseProgram lit toutes les instructions jusqu'à EOF.
+func (p *Parser) ParseProgram() *ast.Program {
+	prog := &ast.Program{}
+	for !p.curIs(token.EOF) {
+		if stmt := p.parseStatement(); stmt != nil {
+			prog.Statements = append(prog.Statements, stmt)
+		}
+		p.next()
+	}
+	return prog
+}
+
+// ---------------------------------------------------------------------------
+// Instructions
+// ---------------------------------------------------------------------------
+
+func (p *Parser) parseStatement() ast.Statement {
+	switch p.cur.Type {
+	case token.VAR:
+		return p.parseVariableDeclaration()
+	case token.RETURN:
+		return p.parseReturnStatement()
+	case token.FUNC:
+		return p.parseFunctionDeclaration()
+	case token.IF:
+		return p.parseIfStatement()
+	case token.WHILE:
+		return p.parseWhileStatement()
+	case token.FOR:
+		return p.parseForStatement()
+	case token.TRY:
+		return p.parseTryStatement()
+	case token.SWITCH:
+		return p.parseSwitchStatement()
+	case token.STRUCT:
+		return p.parseStructDeclaration()
+	case token.ENUM:
+		return p.parseEnumDeclaration()
+	case token.IMPORT:
+		if !p.expectPeek(token.STRING) {
+			return nil
+		}
+		stmt := &ast.ImportStatement{Path: p.cur.Literal}
+		if p.peekIs(token.SEMICOLON) {
+			p.next()
+		}
+		return stmt
+	case token.BREAK:
+		if p.peekIs(token.SEMICOLON) {
+			p.next()
+		}
+		return &ast.BreakStatement{}
+	case token.CONTINUE:
+		if p.peekIs(token.SEMICOLON) {
+			p.next()
+		}
+		return &ast.ContinueStatement{}
+	default:
+		return p.parseExpressionStatement()
+	}
+}
+
+// parseEnumDeclaration lit `enum Nom { MEMBRE, MEMBRE }`.
+func (p *Parser) parseEnumDeclaration() ast.Statement {
+	if !p.expectPeek(token.IDENT) {
+		return nil
+	}
+	decl := &ast.EnumDeclaration{Name: p.cur.Literal}
+	if !p.expectPeek(token.LBRACE) {
+		return nil
+	}
+	decl.Members = p.parseNameList(false)
+	return decl
+}
+
+// parseNameList lit `a, b, c }` (cur == '{' à l'entrée, cur == '}' à la
+// sortie). Virgule finale acceptée ; si withTypes, un type optionnel peut
+// suivre chaque nom (`x int, y int,`) — il est ignoré (champs dynamiques).
+func (p *Parser) parseNameList(withTypes bool) []string {
+	var names []string
+	for !p.peekIs(token.RBRACE) {
+		if !p.expectPeek(token.IDENT) {
+			return names
+		}
+		names = append(names, p.cur.Literal)
+		if withTypes && p.peekIs(token.IDENT) {
+			p.next() // type annoté
+		}
+		if !p.peekIs(token.COMMA) {
+			break
+		}
+		p.next()
+	}
+	p.expectPeek(token.RBRACE)
+	return names
+}
+
+func (p *Parser) parseStructDeclaration() ast.Statement {
+	if !p.expectPeek(token.IDENT) {
+		return nil
+	}
+	decl := &ast.StructDeclaration{Name: p.cur.Literal}
+	p.structNames[decl.Name] = true
+	if !p.expectPeek(token.LBRACE) {
+		return nil
+	}
+	decl.Fields = p.parseNameList(true)
+	return decl
+}
+
+func (p *Parser) parseVariableDeclaration() ast.Statement {
+	line := p.cur.Pos.Line
+	if !p.expectPeek(token.IDENT) {
+		return nil
+	}
+	name := p.cur.Literal
+	if !p.expectPeek(token.ASSIGN) {
+		return nil
+	}
+	p.next()
+	value := p.parseExpression(LOWEST)
+	if p.peekIs(token.SEMICOLON) {
+		p.next()
+	}
+	return &ast.VariableDeclaration{Name: name, Value: value, Line: line}
+}
+
+// finishAssign construit une affectation une fois la cible (lvalue) parsée :
+// `x = v` (variable) ou `x.champ = v` (champ de structure).
+func (p *Parser) finishAssign(lvalue ast.Expression) ast.Statement {
+	p.next() // cur = '='
+	line := p.cur.Pos.Line
+	p.next() // début de la valeur
+	value := p.parseExpression(LOWEST)
+	if p.peekIs(token.SEMICOLON) {
+		p.next()
+	}
+	switch lv := lvalue.(type) {
+	case *ast.Identifier:
+		return &ast.AssignStatement{Name: lv.Name, Value: value, Line: lv.Line}
+	case *ast.FieldAccess:
+		return &ast.FieldAssignStatement{Target: lv.Target, Field: lv.Field, Value: value, Line: lv.Line}
+	case *ast.IndexExpression:
+		return &ast.IndexAssignStatement{Target: lv.Left, Index: lv.Index, Value: value, Line: lv.Line}
+	default:
+		p.errorf("line %d: invalid assignment target", line)
+		return nil
+	}
+}
+
+func (p *Parser) parseReturnStatement() ast.Statement {
+	stmt := &ast.ReturnStatement{}
+	if p.peekIs(token.SEMICOLON) {
+		p.next()
+		return stmt
+	}
+	p.next()
+	stmt.Value = p.parseExpression(LOWEST)
+	if p.peekIs(token.SEMICOLON) {
+		p.next()
+	}
+	return stmt
+}
+
+func (p *Parser) parseExpressionStatement() ast.Statement {
+	expr := p.parseExpression(LOWEST)
+	if p.peekIs(token.ASSIGN) {
+		return p.finishAssign(expr) // c'était en fait une affectation
+	}
+	if p.peekIs(token.SEMICOLON) {
+		p.next()
+	}
+	if expr == nil {
+		return nil
+	}
+	return &ast.ExpressionStatement{Expression: expr}
+}
+
+func (p *Parser) parseBlock() *ast.BlockStatement {
+	block := &ast.BlockStatement{}
+	if !p.expectPeek(token.LBRACE) {
+		return block
+	}
+	p.next()
+	for !p.curIs(token.RBRACE) && !p.curIs(token.EOF) {
+		if stmt := p.parseStatement(); stmt != nil {
+			block.Statements = append(block.Statements, stmt)
+		}
+		p.next()
+	}
+	if !p.curIs(token.RBRACE) {
+		p.errorf("line %d: expected '}' at end of block", p.cur.Pos.Line)
+	}
+	return block
+}
+
+func (p *Parser) parseFunctionDeclaration() ast.Statement {
+	if !p.expectPeek(token.IDENT) {
+		return nil
+	}
+	fn := &ast.FunctionDeclaration{Name: p.cur.Literal}
+	if !p.expectPeek(token.LPAREN) {
+		return nil
+	}
+	fn.Parameters = p.parseParameters()
+	// Type de retour optionnel : un IDENT entre `)` et `{`.
+	if p.peekIs(token.IDENT) {
+		p.next()
+		fn.ReturnType = p.cur.Literal
+	}
+	fn.Body = p.parseBlock()
+	return fn
+}
+
+// parseParameters lit une liste `nom Type, nom Type` (cur == '(' à l'entrée).
+func (p *Parser) parseParameters() []*ast.Param {
+	var params []*ast.Param
+	if p.peekIs(token.RPAREN) {
+		p.next()
+		return params
+	}
+	parseOne := func() *ast.Param {
+		p.next() // nom
+		pr := &ast.Param{Name: p.cur.Literal}
+		// type optionnel : [ 'ref' [ 'mut' ] ] IDENT
+		if p.peekIs(token.REF) {
+			p.next()
+			pr.Ref = true
+			if p.peekIs(token.MUT) {
+				p.next()
+				pr.Mut = true
 			}
-		default:
-			fmt.Printf("Instruction non prise en charge: %s\n", p.current.Lit)
-		}
-		p.nextToken()
-	}
-}
-
-func (p *Parser) parseFunction() {
-	p.nextToken() // Passer le mot-clé 'func'
-	if p.current.Type != lexer.IDENT {
-		fmt.Println("Erreur de syntaxe: nom de fonction attendu après 'func'")
-		return
-	}
-	functionName := p.current.Lit
-	fmt.Printf("Détection d'une fonction: %s\n", functionName)
-
-	p.nextToken()
-	if p.current.Type != lexer.LPAREN {
-		fmt.Println("Erreur de syntaxe: '(' attendu après le nom de la fonction")
-		return
-	}
-
-	p.nextToken()
-	if p.current.Type != lexer.RPAREN {
-		fmt.Println("Erreur de syntaxe: ')' attendu après les paramètres de la fonction")
-		return
-	}
-
-	p.nextToken()
-	if p.current.Type != lexer.LBRACE {
-		fmt.Println("Erreur de syntaxe: '{' attendu après la déclaration de la fonction")
-		return
-	}
-
-	p.nextToken()
-	for p.current.Type != lexer.RBRACE && p.current.Type != lexer.EOF {
-		switch p.current.Type {
-		case lexer.PRINT:
-			p.parsePrint()
-		case lexer.IDENT:
-			if p.lex.PeekToken().Type == lexer.ASSIGN {
-				p.parseAssignment()
-			} else {
-				p.parseVariableDeclaration() // Gérer la déclaration de variables ici
+			if !p.expectPeek(token.IDENT) { // un emprunt exige un type
+				return nil
 			}
-		default:
-			fmt.Printf("Instruction ignorée dans la fonction: %s\n", p.current.Lit)
+			pr.Type = p.cur.Literal
+		} else if p.peekIs(token.IDENT) { // type annoté (sinon paramètre non typé)
+			p.next()
+			pr.Type = p.cur.Literal
 		}
-		p.nextToken()
+		return pr
 	}
-
-	if p.current.Type == lexer.EOF {
-		fmt.Println("Erreur de syntaxe: '}' attendu à la fin de la fonction")
+	if pr := parseOne(); pr != nil {
+		params = append(params, pr)
 	}
-}
-
-func (p *Parser) parseVariableDeclaration() {
-	if p.current.Type != lexer.IDENT {
-		fmt.Println("Erreur de syntaxe: nom de variable attendu après la déclaration")
-		return
-	}
-	varName := p.current.Lit
-	fmt.Printf("Déclaration de la variable: %s\n", varName)
-
-	p.nextToken() // Passer au prochain token
-	if p.current.Type != lexer.SEMICOLON {
-		fmt.Println("Erreur de syntaxe: ';' attendu à la fin de l'instruction variable")
-		return
-	}
-	fmt.Printf("Variable '%s' déclarée avec succès.\n", varName)
-}
-
-func (p *Parser) parseAssignment() {
-	varName := p.current.Lit // Assurez-vous que la variable a été déclarée
-	p.nextToken() // Passer le nom de la variable
-	if p.current.Type != lexer.ASSIGN {
-		fmt.Println("Erreur de syntaxe: '=' attendu après le nom de la variable")
-		return
-	}
-
-	p.nextToken() // Passer au token de valeur
-	if p.current.Type != lexer.NUM && p.current.Type != lexer.STRING {
-		fmt.Println("Erreur de syntaxe: valeur de variable attendue après '='")
-		return
-	}
-
-	fmt.Printf("Affectation de la variable '%s' à la valeur: %s\n", varName, p.current.Lit)
-
-	p.nextToken() // Passer à l'instruction suivante
-	if p.current.Type != lexer.SEMICOLON {
-		fmt.Println("Erreur de syntaxe: ';' attendu à la fin de l'instruction d'affectation")
-		return
-	}
-}
-
-
-func (p *Parser) parsePrint() {
-	p.nextToken()
-	if p.current.Type != lexer.LPAREN {
-		fmt.Println("Erreur de syntaxe: '(' attendu après 'print'")
-		return
-	}
-
-	p.nextToken()
-	if p.current.Type == lexer.LBRACK {
-		p.parseArray()
-	} else if p.current.Type == lexer.STRING || p.current.Type == lexer.NUM || p.current.Type == lexer.IDENT {
-		if p.current.Type == lexer.STRING {
-			fmt.Printf("Impression: %s\n", p.current.Lit)
-		} else if p.current.Type == lexer.NUM {
-			fmt.Printf("Impression du nombre: %s\n", p.current.Lit)
-		} else if p.current.Type == lexer.IDENT {
-			fmt.Printf("Impression de la variable: %s\n", p.current.Lit)
+	for p.peekIs(token.COMMA) {
+		p.next()
+		if pr := parseOne(); pr != nil {
+			params = append(params, pr)
 		}
-	} else {
-		fmt.Println("Erreur de syntaxe: nombre ou chaîne attendue dans print")
-		return
 	}
-
-	p.nextToken()
-	if p.current.Type != lexer.RPAREN {
-		fmt.Println("Erreur de syntaxe: ')' attendu à la fin de l'instruction print")
-		return
-	}
-
-	p.nextToken()
-	if p.current.Type != lexer.SEMICOLON {
-		fmt.Println("Erreur de syntaxe: ';' attendu à la fin de l'instruction print")
-		return
-	}
+	p.expectPeek(token.RPAREN)
+	return params
 }
 
-
-
-func (p *Parser) parseArray() {
-	var elements []string
-	p.nextToken()
-
-	if p.current.Type == lexer.RBRACK {
-		fmt.Println("Impression du tableau: []")
-		p.nextToken()
-		return
-	}
-
-	for p.current.Type != lexer.RBRACK && p.current.Type != lexer.EOF {
-		if p.current.Type == lexer.NUM {
-			elements = append(elements, p.current.Lit)
+func (p *Parser) parseIfStatement() ast.Statement {
+	stmt := &ast.IfStatement{}
+	p.next()
+	stmt.Condition = p.parseExpression(LOWEST)
+	stmt.Consequence = p.parseBlock()
+	if p.peekIs(token.ELSE) {
+		p.next()
+		if p.peekIs(token.IF) {
+			// `else if` : la branche alternative est un bloc contenant le if suivant.
+			p.next()
+			stmt.Alternative = &ast.BlockStatement{Statements: []ast.Statement{p.parseIfStatement()}}
 		} else {
-			fmt.Println("Erreur de syntaxe: nombre attendu dans le tableau")
-			return
-		}
-
-		p.nextToken()
-		if p.current.Type == lexer.COMMA {
-			p.nextToken()
-		} else if p.current.Type != lexer.RBRACK {
-			fmt.Println("Erreur de syntaxe: ',' ou ']' attendu dans le tableau")
-			return
+			stmt.Alternative = p.parseBlock()
 		}
 	}
+	return stmt
+}
 
-	if p.current.Type == lexer.EOF {
-		fmt.Println("Erreur de syntaxe: ']' attendu à la fin du tableau")
-		return
+func (p *Parser) parseWhileStatement() ast.Statement {
+	stmt := &ast.WhileStatement{Line: p.cur.Pos.Line}
+	p.next()
+	stmt.Condition = p.parseExpression(LOWEST)
+	stmt.Body = p.parseBlock()
+	return stmt
+}
+
+// parseForStatement lit `for <var> in <iterable> { ... }`.
+func (p *Parser) parseForStatement() ast.Statement {
+	stmt := &ast.ForStatement{Line: p.cur.Pos.Line}
+	if !p.expectPeek(token.IDENT) {
+		return nil
 	}
+	stmt.Var = p.cur.Literal
+	if !p.expectPeek(token.IN) {
+		return nil
+	}
+	p.next()
+	stmt.Iterable = p.parseExpression(LOWEST)
+	stmt.Body = p.parseBlock()
+	return stmt
+}
 
-	fmt.Printf("Impression du tableau: [%s]\n", strings.Join(elements, ", "))
-	p.nextToken()
+// parseTryStatement lit `try { ... } catch [e] { ... }`.
+func (p *Parser) parseTryStatement() ast.Statement {
+	stmt := &ast.TryStatement{}
+	stmt.Body = p.parseBlock()
+	if !p.expectPeek(token.CATCH) {
+		return nil
+	}
+	if p.peekIs(token.IDENT) {
+		p.next()
+		stmt.ErrVar = p.cur.Literal
+	}
+	stmt.Handler = p.parseBlock()
+	return stmt
+}
+
+// parseSwitchStatement lit `switch <sujet> { case v, w { } default { } }`.
+func (p *Parser) parseSwitchStatement() ast.Statement {
+	stmt := &ast.SwitchStatement{Line: p.cur.Pos.Line}
+	p.next() // passe 'switch', cur == début du sujet
+	stmt.Subject = p.parseExpression(LOWEST)
+	if !p.expectPeek(token.LBRACE) {
+		return nil
+	}
+	for !p.peekIs(token.RBRACE) && !p.peekIs(token.EOF) {
+		p.next() // cur == 'case' ou 'default'
+		c := &ast.SwitchCase{}
+		switch {
+		case p.curIs(token.CASE):
+			p.next() // première valeur
+			c.Values = append(c.Values, p.parseExpression(LOWEST))
+			for p.peekIs(token.COMMA) {
+				p.next() // ','
+				p.next() // valeur suivante
+				c.Values = append(c.Values, p.parseExpression(LOWEST))
+			}
+			c.Body = p.parseBlock()
+		case p.curIs(token.DEFAULT):
+			c.Body = p.parseBlock()
+		default:
+			p.errorf("line %d: expected 'case' or 'default' in switch", p.cur.Pos.Line)
+			return nil
+		}
+		stmt.Cases = append(stmt.Cases, c)
+	}
+	if !p.expectPeek(token.RBRACE) {
+		return nil
+	}
+	return stmt
+}
+
+// ---------------------------------------------------------------------------
+// Expressions (cœur de l'algorithme de Pratt)
+// ---------------------------------------------------------------------------
+
+func (p *Parser) parseExpression(precedence int) ast.Expression {
+	left := p.parsePrefix()
+	if left == nil {
+		return nil
+	}
+	for !p.peekIs(token.SEMICOLON) && precedence < p.peekPrecedence() {
+		switch p.peek.Type {
+		case token.PLUS, token.MINUS, token.STAR, token.SLASH, token.PERCENT,
+			token.EQ, token.NEQ, token.LT, token.GT, token.LE, token.GE,
+			token.AND, token.OR:
+			p.next()
+			left = p.parseInfix(left)
+		case token.LPAREN:
+			p.next()
+			left = p.parseCall(left)
+		case token.LBRACKET:
+			p.next()
+			left = p.parseIndex(left)
+		case token.DOT:
+			p.next()
+			left = p.parseFieldAccess(left)
+		default:
+			return left
+		}
+	}
+	return left
+}
+
+func (p *Parser) parsePrefix() ast.Expression {
+	switch p.cur.Type {
+	case token.IDENT:
+		// `Nom { ... }` est un littéral de structure si Nom est un type déclaré.
+		if p.peekIs(token.LBRACE) && p.structNames[p.cur.Literal] {
+			return p.parseStructLiteral()
+		}
+		return &ast.Identifier{Name: p.cur.Literal, Line: p.cur.Pos.Line}
+	case token.INT:
+		return p.parseIntegerLiteral()
+	case token.FLOAT:
+		v, err := strconv.ParseFloat(p.cur.Literal, 64)
+		if err != nil {
+			p.errorf("ligne %d: nombre flottant invalide '%s'", p.cur.Pos.Line, p.cur.Literal)
+			return nil
+		}
+		return &ast.FloatLiteral{Value: v}
+	case token.STRING:
+		return &ast.StringLiteral{Value: p.cur.Literal}
+	case token.TRUE:
+		return &ast.BooleanLiteral{Value: true}
+	case token.FALSE:
+		return &ast.BooleanLiteral{Value: false}
+	case token.LBRACKET:
+		return p.parseArrayLiteral()
+	case token.MINUS, token.BANG:
+		op := p.cur.Literal
+		p.next()
+		return &ast.PrefixExpression{Operator: op, Right: p.parseExpression(PREFIX)}
+	case token.REF:
+		return p.parseBorrow()
+	case token.FUNC:
+		return p.parseFunctionLiteral()
+	case token.LPAREN:
+		p.next()
+		expr := p.parseExpression(LOWEST)
+		if !p.expectPeek(token.RPAREN) {
+			return nil
+		}
+		return expr
+	default:
+		p.errorf("line %d: unexpected expression near '%s'", p.cur.Pos.Line, p.cur.Literal)
+		return nil
+	}
+}
+
+// parseFunctionLiteral lit une fonction anonyme `func(params) ret { ... }`.
+func (p *Parser) parseFunctionLiteral() ast.Expression {
+	lit := &ast.FunctionLiteral{}
+	if !p.expectPeek(token.LPAREN) {
+		return nil
+	}
+	lit.Parameters = p.parseParameters()
+	if p.peekIs(token.IDENT) {
+		p.next()
+		lit.ReturnType = p.cur.Literal
+	}
+	lit.Body = p.parseBlock()
+	return lit
+}
+
+// parseBorrow lit `ref x` ou `ref mut x` (cur == 'ref' à l'entrée).
+func (p *Parser) parseBorrow() ast.Expression {
+	line := p.cur.Pos.Line
+	mutable := false
+	if p.peekIs(token.MUT) {
+		p.next()
+		mutable = true
+	}
+	if !p.expectPeek(token.IDENT) {
+		return nil
+	}
+	return &ast.BorrowExpression{Mutable: mutable, Name: p.cur.Literal, Line: line}
+}
+
+func (p *Parser) parseIntegerLiteral() ast.Expression {
+	v, err := strconv.ParseInt(p.cur.Literal, 10, 64)
+	if err != nil {
+		p.errorf("line %d: invalid integer '%s'", p.cur.Pos.Line, p.cur.Literal)
+		return nil
+	}
+	return &ast.IntegerLiteral{Value: v}
+}
+
+func (p *Parser) parseInfix(left ast.Expression) ast.Expression {
+	op := p.cur.Literal
+	prec := precedences[p.cur.Type]
+	p.next()
+	return &ast.InfixExpression{Left: left, Operator: op, Right: p.parseExpression(prec)}
+}
+
+func (p *Parser) parseArrayLiteral() ast.Expression {
+	arr := &ast.ArrayLiteral{}
+	arr.Elements = p.parseExpressionList(token.RBRACKET)
+	return arr
+}
+
+// parseCall traite `callee(args...)`. On n'autorise que l'appel d'un
+// identifiant simple (pas d'expression-fonction) pour garder la grammaire nette.
+func (p *Parser) parseCall(left ast.Expression) ast.Expression {
+	ident, ok := left.(*ast.Identifier)
+	if !ok {
+		p.errorf("line %d: only a function name can be called", p.cur.Pos.Line)
+		return nil
+	}
+	call := &ast.CallExpression{Callee: ident.Name, Line: ident.Line}
+	call.Arguments = p.parseExpressionList(token.RPAREN)
+	return call
+}
+
+// parseStructLiteral traite `Nom { champ: valeur, ... }` (cur == Nom à l'entrée).
+func (p *Parser) parseStructLiteral() ast.Expression {
+	lit := &ast.StructLiteral{Name: p.cur.Literal, Line: p.cur.Pos.Line}
+	p.expectPeek(token.LBRACE) // cur = {
+	if p.peekIs(token.RBRACE) {
+		p.next()
+		return lit
+	}
+	for {
+		if !p.expectPeek(token.IDENT) {
+			return nil
+		}
+		field := p.cur.Literal
+		if !p.expectPeek(token.COLON) {
+			return nil
+		}
+		p.next()
+		val := p.parseExpression(LOWEST)
+		lit.Fields = append(lit.Fields, &ast.StructField{Name: field, Value: val})
+		if p.peekIs(token.COMMA) {
+			p.next()
+			continue
+		}
+		break
+	}
+	if !p.expectPeek(token.RBRACE) {
+		return nil
+	}
+	return lit
+}
+
+// parseFieldAccess traite `left.champ` (cur == '.' à l'entrée).
+func (p *Parser) parseFieldAccess(left ast.Expression) ast.Expression {
+	fa := &ast.FieldAccess{Target: left, Line: p.cur.Pos.Line}
+	if !p.expectPeek(token.IDENT) {
+		return nil
+	}
+	fa.Field = p.cur.Literal
+	return fa
+}
+
+// parseIndex traite `left[index]` (cur == '[' à l'entrée).
+func (p *Parser) parseIndex(left ast.Expression) ast.Expression {
+	ix := &ast.IndexExpression{Left: left, Line: p.cur.Pos.Line}
+	p.next()
+	ix.Index = p.parseExpression(LOWEST)
+	if !p.expectPeek(token.RBRACKET) {
+		return nil
+	}
+	return ix
+}
+
+// parseExpressionList lit une liste séparée par des virgules jusqu'à `end`.
+// Le token courant est le délimiteur ouvrant à l'appel.
+func (p *Parser) parseExpressionList(end token.Type) []ast.Expression {
+	var list []ast.Expression
+	if p.peekIs(end) {
+		p.next()
+		return list
+	}
+	p.next()
+	list = append(list, p.parseExpression(LOWEST))
+	for p.peekIs(token.COMMA) {
+		p.next()
+		p.next()
+		list = append(list, p.parseExpression(LOWEST))
+	}
+	p.expectPeek(end)
+	return list
 }

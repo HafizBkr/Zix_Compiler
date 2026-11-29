@@ -1,0 +1,3 @@
+func carre(n int) int { return n * n; }
+func cube(n int) int { return n * carre(n); }
+struct Point { x, y }

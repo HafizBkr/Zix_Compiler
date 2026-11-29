@@ -1,0 +1,30 @@
+// Démonstration du langage Zix (modèle d'ownership façon Rust)
+
+var a = 12;
+var b = 11;
+var c = a + b * 2;      // précédence : 12 + (11*2) = 34
+// a et b sont des int (type Copy) : réutilisables librement.
+
+func add(x int, y int) int {
+    return x + y;
+}
+
+func fib(n int) int {
+    if n < 2 {
+        return n;
+    }
+    return add(fib(n - 1), fib(n - 2));
+}
+
+print("Bonjour, le monde !");
+print("a + b =", add(a, b));
+print("c =", c);
+print("fib(10) =", fib(10));
+
+if c > 30 {
+    print("c est grand");
+} else {
+    print("c est petit");
+}
+
+print([1, 2, 3, 4, 5]);

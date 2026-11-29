@@ -1,0 +1,39 @@
+// Exemple de SCRIPT utilitaire : compte les mots d'une phrase et les met en forme.
+//   zix examples/script.zix
+
+var phrase = "le petit chat   dort sur le mur";
+
+// Découper en mots (en ignorant les espaces multiples).
+var bruts = split(phrase, " ");
+var mots = [];
+for m in bruts {
+    if trim(m) != "" {
+        mots = push(mots, trim(m));
+    }
+}
+
+print("Phrase  :", phrase);
+print("Nb mots :", len(mots));
+
+// Compter les occurrences avec une map.
+var compte = map();
+for m in mots {
+    var bas = lower(m);
+    if has(compte, bas) {
+        put(compte, bas, int(get(compte, bas)) + 1);
+    } else {
+        put(compte, bas, 1);
+    }
+}
+
+print("Occurrences :");
+for mot in keys(compte) {
+    print("  " + mot + " x" + str(get(compte, mot)));
+}
+
+// Mettre chaque mot en Majuscule et rejoindre.
+var majuscules = [];
+for m in mots {
+    majuscules = push(majuscules, upper(m));
+}
+print("Crié    :", join(majuscules, " "));

@@ -1,204 +1,263 @@
 package lexer
 
 import (
-	"bufio"
-	"io"
-	"unicode"
+	"hafizbkrcompiler/token"
 )
 
-// Types de token
-const (
-	ILLEGAL = iota
-	EOF
-	WS
-	IDENT
-	STRING
-	NUM
-	LPAREN
-	RPAREN
-	LBRACE
-	RBRACE
-	SEMICOLON
-	FUNC
-	PRINT
-	LBRACK
-	RBRACK
-	COMMA
-	ASSIGN = iota + 13
-	PLUS
-	MINUS
-	MULTIPLY
-	DIVIDE
-	VARIABLE
-	WRITE
-)
-
-type Token struct {
-	Type int
-	Lit  string
-}
-
+// Lexer transforme un source Zix en une suite de tokens.
+//
+// Le source complet est chargé en mémoire sous forme de runes : cela rend le
+// peek trivial et évite les bugs de restauration d'état d'un bufio.Reader.
 type Lexer struct {
-	input       *bufio.Reader
-	ch          rune
-	currentLine int
+	input   []rune
+	pos     int // position du caractère courant (ch)
+	readPos int // position du prochain caractère à lire
+	ch      rune
+	line    int
+	col     int
 }
 
-// NewLexer crée un nouveau lexer à partir d'un io.Reader
-func NewLexer(input io.Reader) *Lexer {
-	l := &Lexer{
-		input: bufio.NewReader(input),
+// New crée un lexer à partir du texte source.
+func New(input string) *Lexer {
+	l := &Lexer{input: []rune(input), line: 1, col: 0}
+	l.readChar()
+	// Ligne shebang (#!/usr/bin/env zix) : ignorée, pour les scripts exécutables.
+	if l.ch == '#' && l.peekChar() == '!' {
+		for l.ch != '\n' && l.ch != 0 {
+			l.readChar()
+		}
 	}
-	l.next() // Initialiser le premier caractère
 	return l
 }
 
-// next lit le prochain caractère de l'entrée
-func (l *Lexer) next() rune {
-	ch, _, err := l.input.ReadRune() // Utiliser l.input qui est un *bufio.Reader
-	if err != nil {
-		if err == io.EOF {
-			return 0
-		}
-		panic(err)
+// readChar avance d'un caractère ; ch vaut 0 à la fin de l'entrée.
+func (l *Lexer) readChar() {
+	if l.readPos >= len(l.input) {
+		l.ch = 0
+	} else {
+		l.ch = l.input[l.readPos]
 	}
-	if ch == '\n' {
-		l.currentLine++
+	l.pos = l.readPos
+	l.readPos++
+	if l.ch == '\n' {
+		l.line++
+		l.col = 0
+	} else {
+		l.col++
 	}
-	l.ch = ch
-	return l.ch
 }
 
-// PeekToken retourne le prochain token sans avancer le lexer
-func (l *Lexer) PeekToken() Token {
-	// Conserver l'état actuel
-	currentChar := l.ch
-	currentLine := l.currentLine
-	tokens := []Token{}
-
-	// Lire le prochain token
-	token := l.NextToken()
-	tokens = append(tokens, token)
-
-	// Réinitialiser l'état
-	l.ch = currentChar
-	l.currentLine = currentLine
-
-	return token
+// peekChar regarde le prochain caractère sans avancer.
+func (l *Lexer) peekChar() rune {
+	if l.readPos >= len(l.input) {
+		return 0
+	}
+	return l.input[l.readPos]
 }
 
-// NextToken lit le prochain token de l'entrée
-func (l *Lexer) NextToken() Token {
-	for unicode.IsSpace(l.ch) {
-		l.next()
+func (l *Lexer) pos2() token.Position {
+	return token.Position{Line: l.line, Column: l.col}
+}
+
+// Next renvoie le prochain token du source.
+func (l *Lexer) Next() token.Token {
+	l.skipWhitespaceAndComments()
+
+	pos := l.pos2()
+	tok := func(t token.Type, lit string) token.Token {
+		return token.Token{Type: t, Literal: lit, Pos: pos}
 	}
 
 	switch l.ch {
 	case 0:
-		return Token{Type: EOF}
-	case '(':
-		l.next()
-		return Token{Type: LPAREN, Lit: string('(')}
+		return tok(token.EOF, "")
 	case '=':
-		l.next()
-		return Token{Type: ASSIGN, Lit: "="}
-	case '+':
-		l.next()
-		return Token{Type: PLUS, Lit: "+"}
-	case '-':
-		l.next()
-		return Token{Type: MINUS, Lit: "-"}
-	case '*':
-		l.next()
-		return Token{Type: MULTIPLY, Lit: "*"}
-	case '/':
-		l.next()
-		return Token{Type: DIVIDE, Lit: "/"}
-	case ')':
-		l.next()
-		return Token{Type: RPAREN, Lit: string(')')}
-	case '{':
-		l.next()
-		return Token{Type: LBRACE, Lit: string('{')}
-	case '}':
-		l.next()
-		return Token{Type: RBRACE, Lit: string('}')}
-	case ';':
-		l.next()
-		return Token{Type: SEMICOLON, Lit: string(';')}
-	case '[':
-		l.next()
-		return Token{Type: LBRACK, Lit: string('[')}
-	case ']':
-		l.next()
-		return Token{Type: RBRACK, Lit: string(']')}
-	case ',':
-		l.next()
-		return Token{Type: COMMA, Lit: string(',')}
-	case '"':
-		return Token{Type: STRING, Lit: l.readString()}
-	}
-
-	if unicode.IsDigit(l.ch) {
-		return l.readNumber() // Appeler readNumber si le caractère est un chiffre
-	}
-
-	if unicode.IsLetter(l.ch) {
-		return l.readIdentifier()
-	}
-
-	return Token{Type: ILLEGAL, Lit: string(l.ch)}
-}
-
-// readString lit une chaîne de caractères
-func (l *Lexer) readString() string {
-	var lit []rune
-	l.ch = l.next() // Passer le premier guillemet
-
-	for l.ch != '"' {
-		if l.ch == 0 {
-			break // Terminer si on atteint la fin de l'entrée
+		if l.peekChar() == '=' {
+			l.readChar()
+			l.readChar()
+			return tok(token.EQ, "==")
 		}
-		lit = append(lit, l.ch)
-		l.ch = l.next()
+		l.readChar()
+		return tok(token.ASSIGN, "=")
+	case '!':
+		if l.peekChar() == '=' {
+			l.readChar()
+			l.readChar()
+			return tok(token.NEQ, "!=")
+		}
+		l.readChar()
+		return tok(token.BANG, "!")
+	case '<':
+		if l.peekChar() == '=' {
+			l.readChar()
+			l.readChar()
+			return tok(token.LE, "<=")
+		}
+		l.readChar()
+		return tok(token.LT, "<")
+	case '>':
+		if l.peekChar() == '=' {
+			l.readChar()
+			l.readChar()
+			return tok(token.GE, ">=")
+		}
+		l.readChar()
+		return tok(token.GT, ">")
+	case '+':
+		l.readChar()
+		return tok(token.PLUS, "+")
+	case '-':
+		l.readChar()
+		return tok(token.MINUS, "-")
+	case '*':
+		l.readChar()
+		return tok(token.STAR, "*")
+	case '/':
+		l.readChar()
+		return tok(token.SLASH, "/")
+	case '%':
+		l.readChar()
+		return tok(token.PERCENT, "%")
+	case '(':
+		l.readChar()
+		return tok(token.LPAREN, "(")
+	case ')':
+		l.readChar()
+		return tok(token.RPAREN, ")")
+	case '{':
+		l.readChar()
+		return tok(token.LBRACE, "{")
+	case '}':
+		l.readChar()
+		return tok(token.RBRACE, "}")
+	case '[':
+		l.readChar()
+		return tok(token.LBRACKET, "[")
+	case ']':
+		l.readChar()
+		return tok(token.RBRACKET, "]")
+	case ',':
+		l.readChar()
+		return tok(token.COMMA, ",")
+	case ':':
+		l.readChar()
+		return tok(token.COLON, ":")
+	case '.':
+		l.readChar()
+		return tok(token.DOT, ".")
+	case '&':
+		if l.peekChar() == '&' {
+			l.readChar()
+			l.readChar()
+			return tok(token.AND, "&&")
+		}
+	case '|':
+		if l.peekChar() == '|' {
+			l.readChar()
+			l.readChar()
+			return tok(token.OR, "||")
+		}
+	case ';':
+		l.readChar()
+		return tok(token.SEMICOLON, ";")
+	case '"':
+		return token.Token{Type: token.STRING, Literal: l.readString(), Pos: pos}
 	}
 
-	l.ch = l.next() // Passer le guillemet de fin
-	return string(lit)
+	if isLetter(l.ch) {
+		lit := l.readIdentifier()
+		return token.Token{Type: token.LookupIdent(lit), Literal: lit, Pos: pos}
+	}
+	if isDigit(l.ch) {
+		lit, isFloat := l.readNumber()
+		if isFloat {
+			return token.Token{Type: token.FLOAT, Literal: lit, Pos: pos}
+		}
+		return token.Token{Type: token.INT, Literal: lit, Pos: pos}
+	}
+
+	ch := l.ch
+	l.readChar()
+	return tok(token.ILLEGAL, string(ch))
 }
 
-// readIdentifier lit un identifiant
-func (l *Lexer) readIdentifier() Token {
-	var ident []rune
-	for unicode.IsLetter(l.ch) || unicode.IsDigit(l.ch) {
-		ident = append(ident, l.ch)
-		l.ch = l.next()
-	}
-	literal := string(ident)
-	tokenType := lookupIdent(literal)
-	return Token{Type: tokenType, Lit: literal}
-}
-
-// lookupIdent retourne le type de token correspondant à l'identifiant
-func lookupIdent(ident string) int {
-	switch ident {
-	case "func":
-		return FUNC
-	case "print":
-		return PRINT
-	case "variable":
-		return VARIABLE
-	default:
-		return IDENT
+func (l *Lexer) skipWhitespaceAndComments() {
+	for {
+		switch {
+		case l.ch == ' ' || l.ch == '\t' || l.ch == '\n' || l.ch == '\r':
+			l.readChar()
+		case l.ch == '/' && l.peekChar() == '/':
+			for l.ch != '\n' && l.ch != 0 {
+				l.readChar()
+			}
+		default:
+			return
+		}
 	}
 }
 
-// readNumber lit un nombre
-func (l *Lexer) readNumber() Token {
-	var number []rune
-	for unicode.IsDigit(l.ch) {
-		number = append(number, l.ch)
-		l.ch = l.next()
+func (l *Lexer) readIdentifier() string {
+	start := l.pos
+	for isLetter(l.ch) || isDigit(l.ch) {
+		l.readChar()
 	}
-	return Token{Type: NUM, Lit: string(number)}
+	return string(l.input[start:l.pos])
+}
+
+// readNumber lit un entier ou un flottant (123 ou 3.14) ; renvoie le littéral et
+// s'il comporte une partie décimale.
+func (l *Lexer) readNumber() (string, bool) {
+	start := l.pos
+	for isDigit(l.ch) {
+		l.readChar()
+	}
+	isFloat := false
+	if l.ch == '.' && isDigit(l.peekChar()) {
+		isFloat = true
+		l.readChar() // consomme le point
+		for isDigit(l.ch) {
+			l.readChar()
+		}
+	}
+	return string(l.input[start:l.pos]), isFloat
+}
+
+// readString lit le contenu entre guillemets, en gérant les séquences
+// d'échappement (\" \n \t \r \\).
+func (l *Lexer) readString() string {
+	l.readChar() // consomme le guillemet ouvrant
+	var sb []rune
+	for l.ch != '"' && l.ch != 0 {
+		if l.ch == '\\' {
+			l.readChar()
+			switch l.ch {
+			case 'n':
+				sb = append(sb, '\n')
+			case 't':
+				sb = append(sb, '\t')
+			case 'r':
+				sb = append(sb, '\r')
+			case '"':
+				sb = append(sb, '"')
+			case '\\':
+				sb = append(sb, '\\')
+			default:
+				sb = append(sb, l.ch) // échappement inconnu : caractère littéral
+			}
+			l.readChar()
+			continue
+		}
+		sb = append(sb, l.ch)
+		l.readChar()
+	}
+	l.readChar() // consomme le guillemet fermant (ou EOF)
+	return string(sb)
+}
+
+func isLetter(ch rune) bool {
+	return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+}
+
+func isDigit(ch rune) bool {
+	return ch >= '0' && ch <= '9'
 }

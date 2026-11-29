@@ -1,0 +1,14 @@
+// Démonstration de l'ownership (déplacement / move).
+
+var s = "un gros buffer";   // string => type Move
+var t = s;                  // la propriété de s est DÉPLACÉE dans t
+
+print(t);   // OK : t est le propriétaire
+print(s);   // ERREUR d'ownership : s a été déplacé ligne 4
+
+// Pour corriger, il suffirait de réaffecter s avant de l'utiliser :
+//   s = "nouveau";
+//   print(s);   // OK, s est redevenu valide
+//
+// ... ou d'EMPRUNTER au lieu de déplacer :
+//   var t = ref s;   // t emprunte s ; s reste propriétaire

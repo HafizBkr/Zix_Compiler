@@ -1,0 +1,31 @@
+// Structures : regrouper des données nommées (ex. un token de compilateur).
+
+struct Token { kind, valeur }
+
+struct Point { x, y }
+
+// Construction
+var t = Token { kind: "INT", valeur: "42" };
+
+// Accès aux champs
+print("kind =", t.kind);
+print("valeur =", t.valeur);
+
+// Modification d'un champ
+t.kind = "FLOAT";
+print("apres modif:", t.kind);
+
+// Affichage d'une structure entière
+var p = Point { x: 3, y: 7 };
+print("point =", p);
+
+// Un tableau de structures (comme une liste de tokens)
+var tokens = [
+    Token { kind: "VAR", valeur: "x" },
+    Token { kind: "ASSIGN", valeur: "=" },
+    Token { kind: "INT", valeur: "10" }
+];
+
+for tok in tokens {
+    print(tok.kind, "->", tok.valeur);
+}
