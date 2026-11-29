@@ -1,0 +1,12 @@
+// lib.zix — module importé par full.zix.
+struct Vec2 { x int, y int }
+
+var PI_APPROX = 3.14;
+
+func norme2(v) int { return v.x * v.x + v.y * v.y; }
+
+func appliquer(f, arr) {
+    var out = [];
+    for x in arr { out = push(out, f(x)); }
+    return out;
+}

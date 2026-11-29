@@ -1,0 +1,39 @@
+// Boucles, indexation, len et push.
+
+// Somme des éléments d'un tableau avec une boucle while + indexation.
+var nombres = [10, 20, 30, 40];
+var i = 0;
+var somme = 0;
+while i < len(nombres) {
+    somme = somme + nombres[i];
+    i = i + 1;
+}
+print("somme =", somme);          // 100
+
+// Construire un tableau dynamiquement avec push.
+var carres = [];
+var n = 1;
+while n <= 5 {
+    carres = push(carres, n * n);
+    n = n + 1;
+}
+print("carres =", carres);        // [1, 4, 9, 16, 25]
+
+// Indexation d'une chaîne (caractère par caractère).
+var mot = "Zix";
+var k = 0;
+while k < len(mot) {
+    print("lettre:", mot[k]);
+    k = k + 1;
+}
+
+// Boucle for : parcours direct, bien plus lisible que while + indice.
+var total = 0;
+for valeur in nombres {
+    total = total + valeur;
+}
+print("total (for) =", total);          // 100
+
+for lettre in "Zix" {
+    print("for lettre:", lettre);
+}

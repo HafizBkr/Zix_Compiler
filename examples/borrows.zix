@@ -1,0 +1,21 @@
+// Démonstration des emprunts (ref et ref mut)
+
+// ref mut : la fonction peut MODIFIER la variable de l'appelant.
+func incr(n ref mut int) {
+    n = n + 1;   // écriture à travers la référence mutable
+}
+
+// ref : la fonction LIT sans prendre la propriété.
+func afficher(s ref string) {
+    print("  (emprunté) ->", s);
+}
+
+var compteur = 0;
+incr(ref mut compteur);
+incr(ref mut compteur);
+incr(ref mut compteur);
+print("compteur apres 3 incr =", compteur);   // 3 : modifié par référence
+
+var nom = "Zix";
+afficher(ref nom);
+print("nom m'appartient encore :", nom);   // PAS déplacé grâce à l'emprunt

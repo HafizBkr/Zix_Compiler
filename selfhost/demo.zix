@@ -1,0 +1,45 @@
+// Programme invité : c'est du Zix valide, exécutable par le vrai Zix
+// ET par l'interpréteur Zix écrit en Zix (selfhost/zix.zix).
+
+func fib(n int) int {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+func fact(n int) int {
+    var r = 1;
+    while n > 1 {
+        r = r * n;
+        n = n - 1;
+    }
+    return r;
+}
+
+func classe(n int) string {
+    if n % 15 == 0 { return "FizzBuzz"; }
+    else if n % 3 == 0 { return "Fizz"; }
+    else if n % 5 == 0 { return "Buzz"; }
+    return str(n);
+}
+
+var i = 0;
+while i < 10 {
+    print("fib", i, "=", fib(i));
+    i = i + 1;
+}
+print("fact(10) =", fact(10));
+
+var ligne = "";
+var k = 1;
+while k <= 15 {
+    ligne = ligne + classe(k) + " ";
+    k = k + 1;
+}
+print(ligne);
+
+var nom = "Zix";
+if len(nom) == 3 && nom == "Zix" && !(1 > 2) {
+    print("bonjour " + nom + " !");
+} else {
+    print("??");
+}

@@ -1,7 +1,13 @@
-func Salutation() {
-  variable  a= 12;
-   variable b= 11;
-   variable c= 12+12;
-    print("Bonjour, le monde!");
-    print([1, 2, 3, 4, 5]);
+// code.hz — programme d'exemple par défaut
+
+func salutation(nom string) {
+    print("Bonjour", nom);
 }
+
+var a = 12;
+var b = 12 + 12;
+
+salutation("Zix");
+print("a =", a);
+print("b =", b);
+print([1, 2, 3, 4, 5]);

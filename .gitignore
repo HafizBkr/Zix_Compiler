@@ -1,0 +1,5 @@
+# Binaires et artefacts de build
+/zix
+*.test
+*.prof
+*.out

@@ -1,0 +1,1339 @@
+// =====================================================================
+//  zix.zix — l'interpréteur de Zix, ÉCRIT EN ZIX (auto-hébergement).
+//
+//  Usage : zix selfhost/zix.zix <programme.zix> [arguments...]
+//
+//  Couvre tout le langage exécutable : var, affectations (x =, a[i] =,
+//  p.f =), if / else if / else, while, for ... in, break, continue,
+//  switch / case / default, func, lambdas et closures, return, récursion,
+//  struct, enum, maps, tableaux, ref / ref mut, try / catch, raise, import,
+//  int / float / string / bool, chaînes avec échappements, et toute la
+//  bibliothèque standard (délégué à l'hôte).
+//
+//  Ce qu'il ne fait PAS : les analyses statiques (types, ownership) — il
+//  exécute des programmes que le vrai Zix a déjà validés.
+//
+//  Architecture :
+//    1. LEXER      source -> jetons (tk_kind, tk_val, tk_line)
+//    2. PARSEUR    descente récursive -> AST en tableaux parallèles :
+//                  un nœud = un indice ; nk = genre, na/nb/nc = enfants,
+//                  ns = nom, nn = entier, nv = constante, nx = liste.
+//                  Un RÉSOLVEUR intégré transforme chaque variable en
+//                  (profondeur, emplacement) : aucune recherche par nom à
+//                  l'exécution.
+//    3. ÉVALUATEUR parcours de l'AST ; portées = tableaux [parent, v1, ...] ;
+//                  globales = tableau G ; valeurs invitées = valeurs hôtes
+//                  (sémantique identique par construction)
+// =====================================================================
+
+var NULL = get(map(), "_");        // la valeur null de l'hôte
+
+// =====================================================================
+//  1. LEXER
+// =====================================================================
+var tk_kind = [];                  // "num" "float" "str" "id" "kw" "op" "eof"
+var tk_val = [];
+var tk_line = [];
+
+var KEYWORDS = map();
+for w in ["var", "func", "return", "if", "else", "while", "for", "in",
+          "struct", "enum", "import", "break", "continue", "try", "catch",
+          "switch", "case", "default", "true", "false", "ref", "mut"] {
+    KEYWORDS[w] = true;
+}
+var TWO_CHAR = map();
+for op in ["==", "!=", "<=", ">=", "&&", "||"] { TWO_CHAR[op] = true; }
+
+func add_tok(k, v, line) {
+    tk_kind = push(tk_kind, k);
+    tk_val = push(tk_val, v);
+    tk_line = push(tk_line, line);
+}
+func is_digit(c) bool { return c >= "0" && c <= "9"; }
+func is_ident_start(c) bool {
+    return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c == "_";
+}
+
+func lex(src) {
+    var n = len(src);
+    var i = 0;
+    var line = 1;
+    if n > 1 && src[0] == "#" && src[1] == "!" {          // shebang
+        while i < n && src[i] != "\n" { i = i + 1; }
+    }
+    while i < n {
+        var c = src[i];
+        if c == "\n" {
+            line = line + 1;
+            i = i + 1;
+        } else if c == " " || c == "\t" || c == "\r" {
+            i = i + 1;
+        } else if c == "/" && i + 1 < n && src[i + 1] == "/" {
+            while i < n && src[i] != "\n" { i = i + 1; }
+        } else if is_digit(c) {
+            var start = i;
+            while i < n && is_digit(src[i]) { i = i + 1; }
+            if i + 1 < n && src[i] == "." && is_digit(src[i + 1]) {
+                i = i + 1;
+                while i < n && is_digit(src[i]) { i = i + 1; }
+                add_tok("float", slice(src, start, i), line);
+            } else {
+                add_tok("num", slice(src, start, i), line);
+            }
+        } else if is_ident_start(c) {
+            var start2 = i;
+            while i < n && (is_ident_start(src[i]) || is_digit(src[i])) { i = i + 1; }
+            var word = slice(src, start2, i);
+            if has(KEYWORDS, word) { add_tok("kw", word, line); } else { add_tok("id", word, line); }
+        } else if c == "\"" {
+            var sline = line;
+            var s = "";
+            i = i + 1;
+            while i < n && src[i] != "\"" {
+                var d = src[i];
+                if d == "\\" && i + 1 < n {
+                    i = i + 1;
+                    var esc = src[i];
+                    if esc == "n" { s = s + "\n"; }
+                    else if esc == "t" { s = s + "\t"; }
+                    else if esc == "r" { s = s + "\r"; }
+                    else { s = s + esc; }
+                } else {
+                    if d == "\n" { line = line + 1; }
+                    s = s + d;
+                }
+                i = i + 1;
+            }
+            i = i + 1;
+            add_tok("str", s, sline);
+        } else {
+            var two = "";
+            if i + 1 < n { two = c + src[i + 1]; }
+            if has(TWO_CHAR, two) {
+                add_tok("op", two, line);
+                i = i + 2;
+            } else {
+                add_tok("op", c, line);
+                i = i + 1;
+            }
+        }
+    }
+    add_tok("eof", "", line);
+}
+
+
+// =====================================================================
+//  2. PARSEUR + RÉSOLVEUR
+// =====================================================================
+//  Genres de nœuds (nk) :
+//   expressions  1 const   15 local (profondeur 0)   18 local (prof. 1)
+//                19 local (prof. n)   16 globale   17 local pouvant être une
+//                ref (auto-déréférencé)   4 &&   5 ||   6 -x   7 !x
+//                8 appel   9 index   10 champ   11 tableau   12 struct
+//                13 lambda   14 ref   41..51 opérateurs binaires :
+//                41 +  42 -  43 *  44 /  45 %  46 ==  47 !=  48 <  49 >
+//                50 <=  51 >=
+//                61..71 super-instruction « locale ⊕ constante » (op + 20)
+//                81..91 super-instruction « locale ⊕ locale » (op + 40)
+//   instructions 20 var   21 affectation   22 expr   23 return   24 if
+//                25 while   26 for   27 break   28 continue   29 func
+//                30 struct   31 enum   32 switch   33 case   34 try
+//                35 bloc   36 rien
+//
+//  Résolution statique : chaque variable devient (profondeur, emplacement).
+//  Une portée d'exécution est un tableau [parent, v1, v2, ...]. Les globales
+//  vivent dans le tableau G (un emplacement fixe par nom). Les portées sont
+//  ouvertes exactement comme dans l'hôte : fonction, for, try/catch, et tout
+//  bloc qui déclare quelque chose (var, func, struct, enum).
+var nk = [];
+var na = [];
+var nb = [];
+var nc = [];
+var ns = [];
+var nn = [];
+var nv = [];
+var nx = [];
+var nl = [];
+var nf = [];                       // taille de la portée ouverte (0 = aucune)
+var p = 0;
+var cur_dir = "";
+var STRUCT_NAMES = map();
+var SEEN = map();
+
+var OPS = map();
+var op_code = 40;
+for o in ["+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">="] {
+    op_code = op_code + 1;
+    OPS[o] = op_code;
+}
+
+var BUILTINS = map();              // nom -> code de dispatch
+var b_code = 0;
+for b in ["print", "len", "push", "str", "int", "float", "slice", "map",
+    "put", "get", "has", "keys", "upper", "lower", "trim", "split", "join",
+    "contains", "replace", "read_file", "read_lines", "write_file", "input",
+    "cli_args", "abs", "min", "max", "range", "reverse", "sort", "repeat",
+    "ord", "chr", "sqrt", "floor", "ceil", "round", "pow", "random",
+    "random_int", "now", "getenv", "exit", "format", "json_parse",
+    "json_str", "exists", "list_dir", "match", "find_all", "http_get",
+    "type_of", "raise"] {
+    b_code = b_code + 1;
+    BUILTINS[b] = b_code;
+}
+
+func node(k, a, b, c, line) int {
+    var id = len(nk);
+    nk = push(nk, k);
+    na = push(na, a);
+    nb = push(nb, b);
+    nc = push(nc, c);
+    ns = push(ns, "");
+    nn = push(nn, 0);
+    nv = push(nv, NULL);
+    nx = push(nx, NULL);
+    nl = push(nl, line);
+    nf = push(nf, 0);
+    return id;
+}
+// Opérateur binaire, avec SUPER-INSTRUCTIONS quand les opérandes sont simples
+// (un seul nœud à évaluer au lieu de trois) :
+//   locale ⊕ constante -> genre op+20 (nn = emplacement, nv = constante)
+//   locale ⊕ locale    -> genre op+40 (nn = emplacement gauche, nc = droit)
+func mk_bin(op, l, r, line) int {
+    if nk[l] == 15 && nk[r] == 1 {
+        var lc = node(op + 20, l, r, 0, line);
+        nn[lc] = nn[l];
+        nv[lc] = nv[r];
+        return lc;
+    }
+    if nk[l] == 15 && nk[r] == 15 {
+        var ll = node(op + 40, l, r, 0, line);
+        nn[ll] = nn[l];
+        nc[ll] = nn[r];
+        return ll;
+    }
+    return node(op, l, r, 0, line);
+}
+func mk_const(v, line) int {
+    var id = node(1, 0, 0, 0, line);
+    nv[id] = v;
+    return id;
+}
+
+var cur_line = 0;
+func perr(msg) {
+    cur_line = tk_line[p];
+    raise("syntax: " + msg);
+}
+func at(v) bool { return tk_val[p] == v && tk_kind[p] != "str"; }
+func eat(v) {
+    if !at(v) { perr("expected '" + v + "', got '" + tk_val[p] + "'"); }
+    p = p + 1;
+}
+func skip_semi() { if at(";") { p = p + 1; } }
+
+// --- Résolveur ----------------------------------------------------------
+var RS = [];                       // pile des portées : map nom -> 2*slot+ref
+var GSLOT = map();                 // globale -> emplacement dans G
+var GNAMES = [];
+var MAX_FRAME = 1;
+
+func global_slot(name) int {
+    if has(GSLOT, name) { return GSLOT[name]; }
+    var slot = len(GNAMES);
+    GNAMES = push(GNAMES, name);
+    GSLOT[name] = slot;
+    return slot;
+}
+func r_push() {
+    var sc = map();
+    sc["__n"] = 1;                 // emplacement 0 = portée parente
+    RS = push(RS, sc);
+}
+func r_pop() int {
+    var size = RS[len(RS) - 1]["__n"];
+    RS = slice(RS, 0, len(RS) - 1);
+    if size > MAX_FRAME { MAX_FRAME = size; }
+    return size;
+}
+// Déclare `name` dans la portée courante ; renvoie l'emplacement (-1 = globale).
+func r_declare(name, is_ref) int {
+    if len(RS) == 0 { return -1; }
+    var sc = RS[len(RS) - 1];
+    if has(sc, name) {
+        var slot0 = sc[name] / 2;
+        sc[name] = slot0 * 2 + is_ref;
+        return slot0;
+    }
+    var slot = sc["__n"];
+    sc["__n"] = slot + 1;
+    sc[name] = slot * 2 + is_ref;
+    return slot;
+}
+// Nœud identifiant résolu : genre 15/18/19/17 (local) ou 16 (globale).
+func mk_ident(name, line) int {
+    var id = node(16, 0, 0, 0, line);
+    ns[id] = name;
+    var i = len(RS) - 1;
+    while i >= 0 {
+        var sc = RS[i];
+        if has(sc, name) {
+            var code = sc[name];
+            var depth = len(RS) - 1 - i;
+            var kind = 19;
+            if code % 2 == 1 { kind = 17; }
+            else if depth == 0 { kind = 15; }
+            else if depth == 1 { kind = 18; }
+            nk[id] = kind;
+            nn[id] = code / 2;
+            nc[id] = depth;
+            return id;
+        }
+        i = i - 1;
+    }
+    var gs = global_slot(name);
+    nn[id] = gs;
+    return id;
+}
+
+// Pré-scan d'un bloc (p sur "{") : déclare-t-il quelque chose à son niveau,
+// et quelles fonctions (hissées pour permettre la récursion mutuelle) ?
+var SCAN_DECL = 0;
+var SCAN_FUNCS = [];
+func scan_block() {
+    SCAN_DECL = 0;
+    SCAN_FUNCS = [];
+    var q = p + 1;
+    var depth = 1;
+    while depth > 0 && tk_kind[q] != "eof" {
+        var k = tk_kind[q];
+        var v = tk_val[q];
+        if k == "op" {
+            if v == "{" { depth = depth + 1; } else if v == "}" { depth = depth - 1; }
+        } else if k == "kw" && depth == 1 {
+            if v == "var" || v == "struct" || v == "enum" {
+                SCAN_DECL = 1;
+            } else if v == "func" && tk_kind[q + 1] == "id" {
+                SCAN_DECL = 1;
+                SCAN_FUNCS = push(SCAN_FUNCS, tk_val[q + 1]);
+            }
+        }
+        q = q + 1;
+    }
+}
+
+// Bloc `{ ... }`. Ouvre une portée si `force` ou si le bloc déclare quelque
+// chose ; `pre` = noms à déclarer d'abord (paramètres, variable de boucle...).
+func parse_scoped(force, pre, pre_ref) int {
+    var line = tk_line[p];
+    scan_block();
+    var opens = force || SCAN_DECL == 1;
+    var funcs = SCAN_FUNCS;
+    eat("{");
+    if opens {
+        r_push();
+        var i = 0;
+        while i < len(pre) {
+            r_declare(pre[i], pre_ref[i]);
+            i = i + 1;
+        }
+        for fname in funcs { r_declare(fname, 0); }
+    }
+    var stmts = parse_stmts();
+    eat("}");
+    var b = node(35, 0, 0, 0, line);
+    nx[b] = stmts;
+    if opens {
+        var size = r_pop();
+        nf[b] = size;
+    }
+    return b;
+}
+func parse_block() int { return parse_scoped(false, [], []); }
+
+func parse_stmts() {
+    var out = [];
+    while tk_kind[p] != "eof" && !at("}") {
+        out = push(out, parse_stmt());
+    }
+    return out;
+}
+
+// `(a int, b ref mut int) type { corps }` ; un paramètre non typé ou `ref`
+// peut recevoir un emprunt : ses lectures sont auto-déréférencées.
+func parse_func_rest(kind, line) int {
+    eat("(");
+    var params = [];
+    var refs = [];
+    while !at(")") {
+        params = push(params, tk_val[p]);
+        p = p + 1;
+        var is_ref = 1;
+        if !at(",") && !at(")") { is_ref = 0; }
+        while !at(",") && !at(")") {
+            if at("ref") { is_ref = 1; }
+            p = p + 1;
+        }
+        refs = push(refs, is_ref);
+        if at(",") { p = p + 1; }
+    }
+    eat(")");
+    while !at("{") { p = p + 1; }
+    var body = parse_scoped(true, ref params, ref refs);
+    var f = node(kind, 0, body, 0, line);
+    nn[f] = len(params);
+    nx[f] = params;
+    return f;
+}
+
+func parse_names(with_types) {
+    eat("{");
+    var names = [];
+    while !at("}") {
+        names = push(names, tk_val[p]);
+        p = p + 1;
+        if with_types && tk_kind[p] == "id" { p = p + 1; }
+        if at(",") { p = p + 1; }
+    }
+    eat("}");
+    return names;
+}
+
+// Liaison d'une déclaration : emplacement local (nc = 0) ou global (nc = 1).
+func bind_decl(st, name, is_ref) {
+    var slot = r_declare(name, is_ref);
+    if slot < 0 {
+        var gs = global_slot(name);
+        nn[st] = gs;
+        nc[st] = 1;
+    } else {
+        nn[st] = slot;
+    }
+}
+
+func parse_stmt() int {
+    var line = tk_line[p];
+    if tk_kind[p] == "kw" {
+        var w = tk_val[p];
+        if w == "var" {
+            p = p + 1;
+            var vname = tk_val[p];
+            p = p + 1;
+            while !at("=") && tk_kind[p] != "eof" { p = p + 1; }
+            eat("=");
+            var init = parse_expr();          // résolu AVANT la déclaration
+            skip_semi();
+            var vd = node(20, init, 0, 0, line);
+            ns[vd] = vname;
+            var init_is_ref = 0;
+            if nk[init] == 14 { init_is_ref = 1; }
+            bind_decl(vd, vname, init_is_ref);
+            return vd;
+        }
+        if w == "func" && tk_kind[p + 1] == "id" {
+            p = p + 1;
+            var fname = tk_val[p];
+            p = p + 1;
+            var fd = node(29, 0, 0, 0, line); // nom lié avant le corps (récursion)
+            ns[fd] = fname;
+            bind_decl(fd, fname, 0);
+            var fn = parse_func_rest(13, line);
+            na[fd] = fn;
+            return fd;
+        }
+        if w == "return" {
+            p = p + 1;
+            var rv = -1;
+            if !at(";") && !at("}") { rv = parse_expr(); }
+            skip_semi();
+            return node(23, rv, 0, 0, line);
+        }
+        if w == "if" {
+            p = p + 1;
+            var cond = parse_expr();
+            var then = parse_block();
+            var els = -1;
+            if at("else") {
+                p = p + 1;
+                if at("if") {
+                    var eline = tk_line[p];
+                    var inner = parse_stmt();
+                    els = node(35, 0, 0, 0, eline);
+                    nx[els] = [inner];
+                } else {
+                    els = parse_block();
+                }
+            }
+            return node(24, cond, then, els, line);
+        }
+        if w == "while" {
+            p = p + 1;
+            var wc = parse_expr();
+            var wb = parse_block();
+            return node(25, wc, wb, 0, line);
+        }
+        if w == "for" {
+            p = p + 1;
+            var var_name = tk_val[p];
+            p = p + 1;
+            eat("in");
+            var iter = parse_expr();
+            var fb = parse_scoped(true, [var_name], [0]);
+            return node(26, iter, fb, 0, line);
+        }
+        if w == "break" { p = p + 1; skip_semi(); return node(27, 0, 0, 0, line); }
+        if w == "continue" { p = p + 1; skip_semi(); return node(28, 0, 0, 0, line); }
+        if w == "struct" || w == "enum" {
+            p = p + 1;
+            var tname = tk_val[p];
+            p = p + 1;
+            var kind = 31;
+            if w == "struct" { kind = 30; }
+            var names = parse_names(kind == 30);
+            var td = node(kind, 0, 0, 0, line);
+            ns[td] = tname;
+            nx[td] = names;
+            return td;
+        }
+        if w == "switch" {
+            p = p + 1;
+            var subj = parse_expr();
+            eat("{");
+            var cases = [];
+            while !at("}") {
+                var cline = tk_line[p];
+                var vals = [];
+                if at("case") {
+                    p = p + 1;
+                    vals = push(vals, parse_expr());
+                    while at(",") { p = p + 1; vals = push(vals, parse_expr()); }
+                } else {
+                    eat("default");
+                }
+                var cbody = parse_block();
+                var cs = node(33, 0, cbody, 0, cline);
+                nx[cs] = vals;
+                cases = push(cases, cs);
+            }
+            eat("}");
+            var sw = node(32, subj, 0, 0, line);
+            nx[sw] = cases;
+            return sw;
+        }
+        if w == "try" {
+            p = p + 1;
+            var tbody = parse_scoped(true, [], []);
+            eat("catch");
+            var evars = [];
+            if tk_kind[p] == "id" { evars = [tk_val[p]]; p = p + 1; }
+            var handler = parse_scoped(true, ref evars, [0]);
+            var tr = node(34, tbody, handler, 0, line);
+            nn[tr] = len(evars);
+            return tr;
+        }
+        if w == "import" {
+            p = p + 1;
+            var path = join_path(ref cur_dir, tk_val[p]);
+            p = p + 1;
+            skip_semi();
+            if has(SEEN, path) { return node(36, 0, 0, 0, line); }
+            var imported = parse_file(path);
+            var ib = node(35, 0, 0, 0, line);
+            nx[ib] = imported;
+            return ib;
+        }
+    }
+    var ex = parse_expr();
+    if at("=") {
+        var tk = nk[ex];
+        if tk == 1 || (tk >= 4 && tk <= 8) || tk >= 11 && tk <= 14 || tk >= 41 {
+            perr("invalid assignment target");
+        }
+        p = p + 1;
+        var value = parse_expr();
+        skip_semi();
+        return node(21, ex, value, 0, line);
+    }
+    skip_semi();
+    return node(22, ex, 0, 0, line);
+}
+
+// --- Expressions, de la plus faible à la plus forte précédence --------
+func parse_expr() int { return parse_or(); }
+
+func parse_or() int {
+    var l = parse_and();
+    while at("||") {
+        var line = tk_line[p];
+        p = p + 1;
+        l = node(5, l, parse_and(), 0, line);
+    }
+    return l;
+}
+func parse_and() int {
+    var l = parse_eq();
+    while at("&&") {
+        var line = tk_line[p];
+        p = p + 1;
+        l = node(4, l, parse_eq(), 0, line);
+    }
+    return l;
+}
+func parse_eq() int {
+    var l = parse_rel();
+    while at("==") || at("!=") {
+        var line = tk_line[p];
+        var op = OPS[tk_val[p]];
+        p = p + 1;
+        l = mk_bin(op, l, parse_rel(), line);
+    }
+    return l;
+}
+func parse_rel() int {
+    var l = parse_add();
+    while at("<") || at(">") || at("<=") || at(">=") {
+        var line = tk_line[p];
+        var op = OPS[tk_val[p]];
+        p = p + 1;
+        l = mk_bin(op, l, parse_add(), line);
+    }
+    return l;
+}
+func parse_add() int {
+    var l = parse_mul();
+    while at("+") || at("-") {
+        var line = tk_line[p];
+        var op = OPS[tk_val[p]];
+        p = p + 1;
+        l = mk_bin(op, l, parse_mul(), line);
+    }
+    return l;
+}
+func parse_mul() int {
+    var l = parse_unary();
+    while at("*") || at("/") || at("%") {
+        var line = tk_line[p];
+        var op = OPS[tk_val[p]];
+        p = p + 1;
+        l = mk_bin(op, l, parse_unary(), line);
+    }
+    return l;
+}
+func parse_unary() int {
+    var line = tk_line[p];
+    if at("-") { p = p + 1; return node(6, parse_unary(), 0, 0, line); }
+    if at("!") { p = p + 1; return node(7, parse_unary(), 0, 0, line); }
+    if at("ref") {
+        p = p + 1;
+        var is_mut = 0;
+        if at("mut") { is_mut = 1; p = p + 1; }
+        var target = parse_unary();
+        var r = node(14, target, 0, 0, line);
+        nn[r] = is_mut;
+        return r;
+    }
+    return parse_postfix();
+}
+func parse_postfix() int {
+    var e = parse_primary();
+    while at("[") || at(".") {
+        var line = tk_line[p];
+        if at("[") {
+            p = p + 1;
+            var idx = parse_expr();
+            eat("]");
+            e = node(9, e, idx, 0, line);
+        } else {
+            p = p + 1;
+            var fa = node(10, e, 0, 0, line);
+            ns[fa] = tk_val[p];
+            p = p + 1;
+            e = fa;
+        }
+    }
+    return e;
+}
+func parse_list(close) {
+    var items = [];
+    while !at(close) {
+        items = push(items, parse_expr());
+        if at(",") { p = p + 1; }
+    }
+    eat(close);
+    return items;
+}
+func parse_primary() int {
+    var line = tk_line[p];
+    var k = tk_kind[p];
+    var v = tk_val[p];
+    if k == "num" { p = p + 1; return mk_const(int(v), line); }
+    if k == "float" { p = p + 1; return mk_const(float(v), line); }
+    if k == "str" { p = p + 1; return mk_const(v, line); }
+    if k == "kw" {
+        if v == "true" { p = p + 1; return mk_const(true, line); }
+        if v == "false" { p = p + 1; return mk_const(false, line); }
+        if v == "func" { p = p + 1; return parse_func_rest(13, line); }
+    }
+    if k == "op" {
+        if v == "(" {
+            p = p + 1;
+            var inner = parse_expr();
+            eat(")");
+            return inner;
+        }
+        if v == "[" {
+            p = p + 1;
+            var elems = parse_list("]");
+            var arr = node(11, 0, 0, 0, line);
+            nx[arr] = elems;
+            return arr;
+        }
+    }
+    if k == "id" {
+        p = p + 1;
+        if at("(") {
+            p = p + 1;
+            var callee = mk_ident(v, line);
+            var args = parse_list(")");
+            var call_n = node(8, callee, len(args), 0, line);
+            ns[call_n] = v;
+            nx[call_n] = args;
+            if has(BUILTINS, v) { nn[call_n] = BUILTINS[v]; }
+            return call_n;
+        }
+        if at("{") && has(STRUCT_NAMES, v) {
+            p = p + 1;
+            var inits = [];
+            while !at("}") {
+                inits = push(inits, tk_val[p]);
+                p = p + 1;
+                eat(":");
+                inits = push(inits, parse_expr());
+                if at(",") { p = p + 1; }
+            }
+            eat("}");
+            var sl = node(12, 0, 0, 0, line);
+            ns[sl] = v;
+            nx[sl] = inits;
+            return sl;
+        }
+        return mk_ident(v, line);
+    }
+    perr("unexpected '" + v + "'");
+    return -1;
+}
+
+// --- Fichiers et imports ----------------------------------------------
+func dirname(path) {
+    var i = len(path) - 1;
+    while i >= 0 && path[i] != "/" { i = i - 1; }
+    if i < 0 { return ""; }
+    return slice(path, 0, i);
+}
+func join_path(dir, rel) {
+    if dir == "" || slice(rel, 0, 1) == "/" { return rel; }
+    return dir + "/" + rel;
+}
+func parse_file(path) {
+    SEEN[path] = true;
+    var src = read_file(path);
+    var start = len(tk_kind);
+    lex(src);
+    var i = start;
+    while i + 1 < len(tk_kind) {
+        if tk_kind[i] == "kw" && tk_val[i] == "struct" && tk_kind[i + 1] == "id" {
+            STRUCT_NAMES[tk_val[i + 1]] = true;
+        }
+        i = i + 1;
+    }
+    var saved_p = p;
+    var saved_dir = cur_dir;
+    p = start;
+    cur_dir = dirname(path);
+    var stmts = parse_stmts();
+    if tk_kind[p] != "eof" { perr("unexpected '" + tk_val[p] + "'"); }
+    p = saved_p;
+    cur_dir = saved_dir;
+    return stmts;
+}
+
+// =====================================================================
+//  3. ÉVALUATEUR
+// =====================================================================
+var UNDEF = map();                 // marque « pas encore définie »
+var FN_TAG = map();                // marque des closures [FN_TAG, nœud, portée]
+func filled(n) {
+    var out = [];
+    var i = 0;
+    while i < n { out = push(out, UNDEF); i = i + 1; }
+    return out;
+}
+var G = filled(0);                 // globales (dimensionné après le parsing)
+var PROTO = filled(0);             // gabarit pour les grandes portées
+var STRUCTS = map();
+var STRUCT_SET = map();
+var ENUMS = map();
+var GUEST_ARGS = [];
+var ctl = 0;                       // 0 normal, 1 return, 2 break, 3 continue
+var ret_val = NULL;
+
+// Nouvelle portée [parent, UNDEF, ...] de `size` emplacements.
+func new_frame(size, parent) {
+    switch size {
+        case 1 { return [parent]; }
+        case 2 { return [parent, UNDEF]; }
+        case 3 { return [parent, UNDEF, UNDEF]; }
+        case 4 { return [parent, UNDEF, UNDEF, UNDEF]; }
+        case 5 { return [parent, UNDEF, UNDEF, UNDEF, UNDEF]; }
+    }
+    var f = slice(PROTO, 0, size);
+    f[0] = parent;
+    return f;
+}
+func walk(env, depth) {
+    var f = env;
+    var d = depth;
+    while d > 0 { f = f[0]; d = d - 1; }
+    return f;
+}
+
+func is_ref(v) bool { return type_of(v) == "map" && has(v, "__ref"); }
+func deref(r) { return r["__f"][r["__s"]]; }
+func is_closure(v) bool { return type_of(v) == "array" && len(v) == 3 && v[0] == FN_TAG; }
+
+func guest_type(v) {
+    var t = type_of(v);
+    if t == "map" {
+        if has(v, "__struct") { return "struct"; }
+        if has(v, "__ref") { return guest_type(deref(v)); }
+    }
+    if t == "array" && is_closure(v) { return "func"; }
+    return t;
+}
+
+func show(v) {
+    var t = type_of(v);
+    if t == "string" { return v; }
+    if t == "array" {
+        if is_closure(v) { return "func(" + join(nx[v[1]], ", ") + ") { ... }"; }
+        var items = [];
+        for x in v { items = push(items, show(x)); }
+        return "[" + join(items, ", ") + "]";
+    }
+    if t == "map" {
+        if has(v, "__struct") {
+            var parts = [];
+            for f in STRUCTS[v["__struct"]] { parts = push(parts, f + ": " + show(v[f])); }
+            return v["__struct"] + "{" + join(parts, ", ") + "}";
+        }
+        if has(v, "__ref") { return show(deref(v)); }
+        var pairs = [];
+        for key in keys(v) { pairs = push(pairs, key + ": " + show(v[key])); }
+        return "{" + join(pairs, ", ") + "}";
+    }
+    return str(v);
+}
+
+func to_plain(v) {
+    var t = type_of(v);
+    if t == "array" {
+        var out = [];
+        for x in v { out = push(out, to_plain(x)); }
+        return out;
+    }
+    if t == "map" {
+        if has(v, "__ref") { return to_plain(deref(v)); }
+        var m = map();
+        if has(v, "__struct") {
+            for f in STRUCTS[v["__struct"]] { m[f] = to_plain(v[f]); }
+            return m;
+        }
+        for key in keys(v) { m[key] = to_plain(v[key]); }
+        return m;
+    }
+    return v;
+}
+
+func fix_msg(m) {
+    var pre = find_all("^line [0-9]+: ", m);
+    var body = m;
+    if len(pre) > 0 { body = slice(m, len(pre[0]), len(m)); }
+    return "line " + str(cur_line) + ": " + body;
+}
+
+// --- Expressions -------------------------------------------------------
+func eval(e, env) {
+    switch nk[e] {
+        case 15 { return env[nn[e]]; }
+        case 1 { return nv[e]; }
+        case 18 { return env[0][nn[e]]; }
+        case 16 {
+            var gv = G[nn[e]];
+            if gv == UNDEF { raise("undefined variable: " + ns[e]); }
+            return gv;
+        }
+        case 19 { return walk(env, nc[e])[nn[e]]; }
+        case 17 {
+            var rv = walk(env, nc[e])[nn[e]];
+            if is_ref(rv) { return deref(rv); }
+            return rv;
+        }
+        case 61 { return env[nn[e]] + nv[e]; }
+        case 62 { return env[nn[e]] - nv[e]; }
+        case 63 { return env[nn[e]] * nv[e]; }
+        case 64 { return env[nn[e]] / nv[e]; }
+        case 65 { return env[nn[e]] % nv[e]; }
+        case 66 { return env[nn[e]] == nv[e]; }
+        case 67 { return env[nn[e]] != nv[e]; }
+        case 68 { return env[nn[e]] < nv[e]; }
+        case 69 { return env[nn[e]] > nv[e]; }
+        case 70 { return env[nn[e]] <= nv[e]; }
+        case 71 { return env[nn[e]] >= nv[e]; }
+        case 81 { return env[nn[e]] + env[nc[e]]; }
+        case 82 { return env[nn[e]] - env[nc[e]]; }
+        case 83 { return env[nn[e]] * env[nc[e]]; }
+        case 84 { return env[nn[e]] / env[nc[e]]; }
+        case 85 { return env[nn[e]] % env[nc[e]]; }
+        case 86 { return env[nn[e]] == env[nc[e]]; }
+        case 87 { return env[nn[e]] != env[nc[e]]; }
+        case 88 { return env[nn[e]] < env[nc[e]]; }
+        case 89 { return env[nn[e]] > env[nc[e]]; }
+        case 90 { return env[nn[e]] <= env[nc[e]]; }
+        case 91 { return env[nn[e]] >= env[nc[e]]; }
+        case 41 { return eval(na[e], env) + eval(nb[e], env); }
+        case 42 { return eval(na[e], env) - eval(nb[e], env); }
+        case 43 { return eval(na[e], env) * eval(nb[e], env); }
+        case 44 { return eval(na[e], env) / eval(nb[e], env); }
+        case 45 { return eval(na[e], env) % eval(nb[e], env); }
+        case 46 { return eval(na[e], env) == eval(nb[e], env); }
+        case 47 { return eval(na[e], env) != eval(nb[e], env); }
+        case 48 { return eval(na[e], env) < eval(nb[e], env); }
+        case 49 { return eval(na[e], env) > eval(nb[e], env); }
+        case 50 { return eval(na[e], env) <= eval(nb[e], env); }
+        case 51 { return eval(na[e], env) >= eval(nb[e], env); }
+        case 8 { return call(e, env); }
+        case 9 {
+            cur_line = nl[e];
+            var target = eval(na[e], env);
+            return target[eval(nb[e], env)];
+        }
+        case 10 { return field(e, env); }
+        case 4 {
+            if !eval(na[e], env) { return false; }
+            if eval(nb[e], env) { return true; }
+            return false;
+        }
+        case 5 {
+            if eval(na[e], env) { return true; }
+            if eval(nb[e], env) { return true; }
+            return false;
+        }
+        case 6 { return -eval(na[e], env); }
+        case 7 { return !eval(na[e], env); }
+        case 11 {
+            var out = [];
+            for x in nx[e] { out = push(out, eval(x, env)); }
+            return out;
+        }
+        case 12 { return struct_lit(e, env); }
+        case 13 { return [FN_TAG, e, env]; }
+        case 14 { return make_ref(e, env); }
+    }
+    raise("unsupported expression kind " + str(nk[e]));
+}
+
+func field(e, env) {
+    var tn = na[e];
+    var fname = ns[e];
+    if nk[tn] == 16 && has(ENUMS, ns[tn]) {          // Enum.MEMBRE
+        if !has(ENUMS[ns[tn]], fname) { raise("unknown member: " + ns[tn] + "." + fname); }
+        return fname;
+    }
+    var obj = eval(tn, env);
+    if type_of(obj) != "map" || !has(obj, "__struct") {
+        raise("field access '." + fname + "' on " + upper(guest_type(obj)) + " (struct expected)");
+    }
+    if !has(obj, fname) { raise("unknown field: " + obj["__struct"] + "." + fname); }
+    return obj[fname];
+}
+
+func struct_lit(e, env) {
+    var name = ns[e];
+    if !has(STRUCTS, name) { raise("unknown struct: " + name); }
+    var known = STRUCT_SET[name];
+    var given = map();
+    var inits = nx[e];
+    var i = 0;
+    while i < len(inits) {
+        if !has(known, inits[i]) { raise("unknown field '" + inits[i] + "' for struct " + name); }
+        given[inits[i]] = eval(inits[i + 1], env);
+        i = i + 2;
+    }
+    var obj = map();
+    obj["__struct"] = name;
+    for f in STRUCTS[name] {
+        if !has(given, f) { raise("missing field '" + f + "' for struct " + name); }
+        obj[f] = given[f];
+    }
+    return obj;
+}
+
+// Portée (tableau) qui contient la variable désignée par l'identifiant `tn`.
+func frame_of(tn, env) {
+    if nk[tn] == 16 { return G; }
+    return walk(env, nc[tn]);
+}
+
+func make_ref(e, env) {
+    var tn = na[e];
+    var k = nk[tn];
+    if k != 15 && k != 16 && k != 17 && k != 18 && k != 19 { return eval(tn, env); }
+    var frame = frame_of(tn, env);
+    var current = frame[nn[tn]];
+    if k == 16 && current == UNDEF { raise("emprunt d'une undefined variable: " + ns[tn]); }
+    if is_ref(current) { return current; }
+    var r = map();
+    r["__ref"] = true;
+    r["__mut"] = nn[e] == 1;
+    r["__f"] = frame;
+    r["__s"] = nn[tn];
+    return r;
+}
+
+func call(e, env) {
+    cur_line = nl[e];
+    var callee = na[e];
+    var fv = NULL;
+    if nk[callee] == 16 {
+        fv = G[nn[callee]];
+        if fv == UNDEF {                           // pas de fonction invitée
+            if nn[e] == 0 { raise("undefined function: " + ns[e]); }
+            return call_builtin(e, env);
+        }
+    } else {
+        fv = eval(callee, env);
+    }
+    if fv[0] != FN_TAG { raise(ns[e] + " is not a function"); }
+    var fnode = fv[1];
+    var argc = nb[e];
+    if argc != nn[fnode] {
+        raise(format("{} expects {} argument(s), got {}", ns[e], nn[fnode], argc));
+    }
+    var body = nb[fnode];
+    var size = nf[body];
+    var frame = NULL;
+    if size == 2 { frame = [fv[2], UNDEF]; } else { frame = new_frame(size, fv[2]); }
+    var args = nx[e];
+    if argc == 1 {
+        frame[1] = eval(args[0], env);
+    } else {
+        var i = 0;
+        while i < argc {
+            frame[i + 1] = eval(args[i], env);
+            i = i + 1;
+        }
+    }
+    exec_list(nx[body], frame);
+    if ctl == 1 {
+        ctl = 0;
+        var result = ret_val;
+        ret_val = NULL;
+        return result;
+    }
+    ctl = 0;
+    return NULL;
+}
+
+func show_all(av) {
+    var parts = [];
+    for v in av { parts = push(parts, show(v)); }
+    return join(parts, " ");
+}
+
+func guest_format(av) {
+    var pieces = split(av[0], "{}");
+    var out = pieces[0];
+    var k = 1;
+    var j = 1;
+    while j < len(pieces) {
+        if k < len(av) {
+            out = out + show(av[k]);
+            k = k + 1;
+        } else {
+            out = out + "{}";
+        }
+        out = out + pieces[j];
+        j = j + 1;
+    }
+    return out;
+}
+
+func fold(av, is_min) {
+    if len(av) == 1 {
+        if is_min { return min(av[0]); }
+        return max(av[0]);
+    }
+    var acc = av[0];
+    var i = 1;
+    while i < len(av) {
+        if is_min { acc = min(acc, av[i]); } else { acc = max(acc, av[i]); }
+        i = i + 1;
+    }
+    return acc;
+}
+
+// Bibliothèque standard : délégation à l'hôte (même sémantique, mêmes erreurs).
+func call_builtin(e, env) {
+    var av = [];
+    for a in nx[e] { av = push(av, eval(a, env)); }
+    var n = len(av);
+    switch nn[e] {
+        case 1 { print(show_all(av)); return NULL; }
+        case 2 { return len(av[0]); }
+        case 3 { return push(av[0], av[1]); }
+        case 4 { return show(av[0]); }
+        case 5 { return int(av[0]); }
+        case 6 { return float(av[0]); }
+        case 7 { return slice(av[0], av[1], av[2]); }
+        case 8 { return map(); }
+        case 9 { return put(av[0], av[1], av[2]); }
+        case 10 { return get(av[0], av[1]); }
+        case 11 { return has(av[0], av[1]); }
+        case 12 { return keys(av[0]); }
+        case 13 { return upper(av[0]); }
+        case 14 { return lower(av[0]); }
+        case 15 { return trim(av[0]); }
+        case 16 { return split(av[0], av[1]); }
+        case 17 { return join(av[0], av[1]); }
+        case 18 { return contains(av[0], av[1]); }
+        case 19 { return replace(av[0], av[1], av[2]); }
+        case 20 { return read_file(av[0]); }
+        case 21 { return read_lines(av[0]); }
+        case 22 { return write_file(av[0], av[1]); }
+        case 23 { return input(); }
+        case 24 { return GUEST_ARGS; }
+        case 25 { return abs(av[0]); }
+        case 26 { return fold(av, true); }
+        case 27 { return fold(av, false); }
+        case 28 {
+            if n == 1 { return range(av[0]); }
+            if n == 2 { return range(av[0], av[1]); }
+            return range(av[0], av[1], av[2]);
+        }
+        case 29 { return reverse(av[0]); }
+        case 30 { return sort(av[0]); }
+        case 31 { return repeat(av[0], av[1]); }
+        case 32 { return ord(av[0]); }
+        case 33 { return chr(av[0]); }
+        case 34 { return sqrt(av[0]); }
+        case 35 { return floor(av[0]); }
+        case 36 { return ceil(av[0]); }
+        case 37 { return round(av[0]); }
+        case 38 { return pow(av[0], av[1]); }
+        case 39 { return random(); }
+        case 40 { return random_int(av[0]); }
+        case 41 { return now(); }
+        case 42 { return getenv(av[0]); }
+        case 43 {
+            if n == 0 { exit(); }
+            exit(av[0]);
+        }
+        case 44 { return guest_format(av); }
+        case 45 { return json_parse(av[0]); }
+        case 46 { return json_str(to_plain(av[0])); }
+        case 47 { return exists(av[0]); }
+        case 48 { return list_dir(av[0]); }
+        case 49 { return match(av[0], av[1]); }
+        case 50 { return find_all(av[0], av[1]); }
+        case 51 { return http_get(av[0]); }
+        case 52 { return guest_type(av[0]); }
+        case 53 { raise(show(av[0])); }
+    }
+    return NULL;
+}
+
+// --- Instructions -----------------------------------------------------
+// Exécute une suite d'instructions (le dispatch des instructions est ici,
+// en ligne : un appel hôte de moins par instruction).
+func exec_list(stmts, env) {
+    for st in stmts {
+        switch nk[st] {
+            case 22 { eval(na[st], env); }
+            case 21 { assign(st, env); }
+            case 24 {
+                var blk = nc[st];
+                if eval(na[st], env) { blk = nb[st]; }
+                if blk >= 0 {
+                    if nf[blk] > 0 {
+                        exec_list(nx[blk], new_frame(nf[blk], env));
+                    } else {
+                        exec_list(nx[blk], env);
+                    }
+                }
+            }
+            case 23 {
+                var rv = NULL;
+                if na[st] >= 0 { rv = eval(na[st], env); }
+                ret_val = rv;
+                ctl = 1;
+            }
+            case 20 {
+                cur_line = nl[st];
+                var v = eval(na[st], env);
+                if nc[st] == 1 { G[nn[st]] = v; } else { env[nn[st]] = v; }
+            }
+            case 25 { exec_while(st, env); }
+            case 26 { exec_for(st, env); }
+            case 27 { ctl = 2; }
+            case 28 { ctl = 3; }
+            case 29 {
+                var clo = [FN_TAG, na[st], env];
+                if nc[st] == 1 { G[nn[st]] = clo; } else { env[nn[st]] = clo; }
+            }
+            case 30 {
+                STRUCTS[ns[st]] = nx[st];
+                var set = map();
+                for f in nx[st] { set[f] = true; }
+                STRUCT_SET[ns[st]] = set;
+            }
+            case 31 {
+                var members = map();
+                for m in nx[st] { members[m] = true; }
+                ENUMS[ns[st]] = members;
+            }
+            case 32 { exec_switch(st, env); }
+            case 34 { exec_try(st, env); }
+            case 35 { exec_block(st, env); }
+        }
+        if ctl != 0 { return; }
+    }
+}
+func exec_block(b, env) {
+    if nf[b] > 0 { exec_list(nx[b], new_frame(nf[b], env)); } else { exec_list(nx[b], env); }
+}
+
+func assign(st, env) {
+    cur_line = nl[st];
+    var t = na[st];
+    var tk = nk[t];
+    if tk == 15 {                                   // cas le plus fréquent
+        env[nn[t]] = eval(nb[st], env);
+        return;
+    }
+    if tk == 16 || tk == 17 || tk == 18 || tk == 19 {
+        var v = eval(nb[st], env);
+        var frame = frame_of(t, env);
+        var current = frame[nn[t]];
+        if tk == 16 && current == UNDEF { raise("undefined variable: " + ns[t]); }
+        if tk == 17 && is_ref(current) {            // écriture à travers ref mut
+            if !current["__mut"] { raise("write through a non-mutable reference: " + ns[t]); }
+            var dest = current["__f"];
+            dest[current["__s"]] = v;
+            return;
+        }
+        frame[nn[t]] = v;
+        return;
+    }
+    if tk == 9 {
+        var container = eval(na[t], env);
+        var idx = eval(nb[t], env);
+        var v2 = eval(nb[st], env);
+        container[idx] = v2;
+        return;
+    }
+    var obj = eval(na[t], env);
+    var v3 = eval(nb[st], env);
+    if type_of(obj) != "map" || !has(obj, "__struct") {
+        raise("field assignment '." + ns[t] + "' on " + upper(guest_type(obj)) + " (struct expected)");
+    }
+    if !has(obj, ns[t]) { raise("unknown field: " + obj["__struct"] + "." + ns[t]); }
+    obj[ns[t]] = v3;
+}
+
+func exec_while(st, env) {
+    cur_line = nl[st];
+    var cond = na[st];
+    var body = nb[st];
+    var size = nf[body];
+    var stmts = nx[body];
+    while eval(cond, env) {
+        if size > 0 { exec_list(stmts, new_frame(size, env)); } else { exec_list(stmts, env); }
+        if ctl != 0 {
+            if ctl == 2 { ctl = 0; return; }
+            if ctl == 1 { return; }
+            ctl = 0;                                // continue
+        }
+    }
+}
+
+func exec_for(st, env) {
+    cur_line = nl[st];
+    var it = eval(na[st], env);
+    var t = type_of(it);
+    if t != "array" && t != "string" {
+        raise("for: " + upper(guest_type(it)) + " is not iterable (array or string expected)");
+    }
+    var body = nb[st];
+    var size = nf[body];
+    var stmts = nx[body];
+    for x in it {
+        var frame = new_frame(size, env);
+        frame[1] = x;
+        exec_list(stmts, frame);
+        if ctl != 0 {
+            if ctl == 2 { ctl = 0; return; }
+            if ctl == 1 { return; }
+            ctl = 0;
+        }
+    }
+}
+
+func exec_switch(st, env) {
+    var subject = eval(na[st], env);
+    var fallback = -1;
+    for c in nx[st] {
+        if len(nx[c]) == 0 {
+            fallback = c;
+        } else {
+            for ve in nx[c] {
+                if subject == eval(ve, env) {
+                    exec_block(nb[c], env);
+                    return;
+                }
+            }
+        }
+    }
+    if fallback >= 0 { exec_block(nb[fallback], env); }
+}
+
+func exec_try(st, env) {
+    var body = na[st];
+    var handler = nb[st];
+    try {
+        exec_list(nx[body], new_frame(nf[body], env));
+    } catch err {
+        var msg = fix_msg(err);
+        var frame = new_frame(nf[handler], env);
+        if nn[st] == 1 { frame[1] = msg; }
+        exec_list(nx[handler], frame);
+    }
+}
+
+// =====================================================================
+//  4. PROGRAMME PRINCIPAL
+// =====================================================================
+var argv = cli_args();
+if len(argv) == 0 {
+    print("usage: zix selfhost/zix.zix <programme.zix> [arguments...]");
+    exit(1);
+}
+GUEST_ARGS = slice(argv, 1, len(argv));
+try {
+    var programme = parse_file(argv[0]);
+    G = filled(len(GNAMES));
+    PROTO = filled(MAX_FRAME);
+    exec_list(programme, NULL);
+} catch err {
+    print(fix_msg(err));
+    exit(1);
+}
