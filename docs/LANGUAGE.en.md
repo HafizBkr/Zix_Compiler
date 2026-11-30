@@ -311,9 +311,10 @@ on reassignment, or when a temporary is not used; a moved variable is cleared
 shared values (strings, closures, captured variables). Checked with
 AddressSanitizer (no invalid access, no leak) on 20 programs, including when
 errors are caught (the values of the functions unwound are then freed); on a
-stress test, 1.6 MB of memory instead of 13 MB, twice as fast. Limits: a
-closure capturing itself (cycle) is not
-freed; `spawn`, channels and `parallel_map` are not available without GC yet.
+stress test, 1.6 MB of memory instead of 13 MB, twice as fast. Tasks,
+channels, `select` and `parallel_map` also work without GC (concurrent stress
+test: 2.2 MB instead of 14 MB, 3× faster). Limit: a closure capturing itself
+(cycle) is not freed.
 
 ## 10. Error handling
 
