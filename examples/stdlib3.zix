@@ -1,0 +1,21 @@
+// Bibliothèque standard (3) : préfixes/suffixes, matches, is_dir, json_pretty.
+
+struct Point { y, x }
+
+var nom = "rapport_2026.txt";
+print(starts_with(nom, "rapport"), starts_with(nom, "bilan"), nom.starts_with(""));
+print(ends_with(nom, ".txt"), nom.ends_with(".csv"), ends_with("a", "abc"));
+print(matches("2026-11-30", "^\\d{4}-\\d{2}-\\d{2}$"), "abc".matches("\\d"));
+print(is_dir("examples"), is_dir("examples/stdlib3.zix"), is_dir("nexiste/pas"));
+
+var p = Point {y: 2, x: 1};
+print(json_str(p));
+print(json_pretty(p));
+var m = map();
+m["zeta"] = [1, 2.5, "trois", true, json_parse("null")];
+m["alpha"] = map();
+m["vide"] = [];
+m["point"] = Point {y: -4, x: 3};
+print(json_str(m));
+print(json_pretty(m));
+print(json_pretty([]), json_pretty(42), json_pretty("<a&b>"));

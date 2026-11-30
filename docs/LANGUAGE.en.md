@@ -319,7 +319,7 @@ Native functions available in the interpreter:
 **Basics** — `print`, `len`, `str`, `int`, `float`, `range`, `input`, `cli_args`, `exit`
 
 **Strings** — `upper`, `lower`, `trim`, `split`, `join`, `contains`, `replace`,
-`repeat`, `ord`, `chr`, `format`
+`repeat`, `ord`, `chr`, `format`, `starts_with(s, prefix)`, `ends_with(s, suffix)`
 
 **Arrays / maps** — `push`, `slice`, `reverse`, `sort`, `map`, `put`, `get`,
 `has`, `keys`
@@ -327,12 +327,17 @@ Native functions available in the interpreter:
 **Math** — `abs`, `min`, `max`, `sqrt`, `pow`, `floor`, `ceil`, `round`,
 `random`, `random_int`
 
-**JSON** — `json_parse`, `json_str`
+**JSON** — `json_parse`, `json_str`, `json_pretty` (like `json_str`, indented with
+2 spaces). Maps and structs become JSON objects whose keys are sorted
+alphabetically (not insertion or declaration order).
 
 **System / files** — `read_file`, `read_lines`, `write_file`, `exists`,
-`list_dir`, `getenv`, `now`
+`is_dir` (false if the path does not exist), `list_dir`, `getenv`, `now`
 
-**Regular expressions** — `match`, `find_all`
+**Regular expressions** — `matches(s, pattern)`, `match(pattern, s)`,
+`find_all(pattern, s)`. Beware: `match` and `find_all` take the **pattern
+first**; prefer `matches`, which takes the string first like the other string
+builtins (`s.matches("^\\d+$")`).
 
 **Network** — `http_get`
 

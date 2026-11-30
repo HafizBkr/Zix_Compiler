@@ -175,6 +175,11 @@ func New() *Interpreter {
 		"date_format": {Name: "date_format", Fn: builtinDateFormat},
 		"parse_flags": {Name: "parse_flags", Fn: builtinParseFlags},
 		"type_name":   {Name: "type_name", Fn: builtinTypeName},
+		"starts_with": {Name: "starts_with", Fn: builtinStartsWith},
+		"ends_with":   {Name: "ends_with", Fn: builtinEndsWith},
+		"is_dir":      {Name: "is_dir", Fn: builtinIsDir},
+		"matches":     {Name: "matches", Fn: builtinMatches},
+		"json_pretty": {Name: "json_pretty", Fn: builtinJSONPretty},
 	}
 	return i
 }
@@ -946,6 +951,75 @@ func builtinJSONStr(args ...object.Object) object.Object {
 		return newError("json_str: %v", err)
 	}
 	return &object.String{Value: string(data)}
+}
+
+// builtinJSONPretty : comme json_str, indenté de 2 espaces.
+func builtinJSONPretty(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("json_pretty expects 1 argument")
+	}
+	v, err := objectToJSON(args[0])
+	if err != nil {
+		return newError("%v", err)
+	}
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return newError("json_pretty: %v", err)
+	}
+	return &object.String{Value: string(data)}
+}
+
+func twoStrings(name, what string, args []object.Object) (string, string, *object.Error) {
+	if len(args) != 2 {
+		return "", "", newError("%s expects 2 arguments (%s)", name, what)
+	}
+	a, ok1 := args[0].(*object.String)
+	b, ok2 := args[1].(*object.String)
+	if !ok1 || !ok2 {
+		return "", "", newError("%s expects two strings", name)
+	}
+	return a.Value, b.Value, nil
+}
+
+func builtinStartsWith(args ...object.Object) object.Object {
+	s, p, e := twoStrings("starts_with", "string, prefix", args)
+	if e != nil {
+		return e
+	}
+	return boolToObj(strings.HasPrefix(s, p))
+}
+
+func builtinEndsWith(args ...object.Object) object.Object {
+	s, p, e := twoStrings("ends_with", "string, suffix", args)
+	if e != nil {
+		return e
+	}
+	return boolToObj(strings.HasSuffix(s, p))
+}
+
+// builtinMatches : comme match, mais la chaîne d'abord (s.matches(motif)).
+func builtinMatches(args ...object.Object) object.Object {
+	s, pat, e := twoStrings("matches", "string, pattern", args)
+	if e != nil {
+		return e
+	}
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return newError("matches: invalid pattern: %v", err)
+	}
+	return boolToObj(re.MatchString(s))
+}
+
+func builtinIsDir(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("is_dir expects 1 argument")
+	}
+	path, ok := args[0].(*object.String)
+	if !ok {
+		return newError("is_dir expects a string")
+	}
+	st, err := os.Stat(path.Value)
+	return boolToObj(err == nil && st.IsDir())
 }
 
 // --- Réflexion & erreurs ----------------------------------------------------
