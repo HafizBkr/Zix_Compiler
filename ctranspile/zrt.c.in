@@ -66,6 +66,7 @@ static char *zstack_base;                 /* base de la pile courante (débordem
 typedef struct { int64_t rc; int64_t kind; } ZHdr;
 #define ZHDR(p) ((ZHdr *)((char *)(p) - sizeof(ZHdr)))
 static int64_t znogc_live;                /* objets vivants (contrôle de fuites) */
+static int64_t znogc_immortal;            /* dont immortels (constantes, fonctions, leurs caches) */
 static void zfree_raw(void *p) {          /* tampon interne remplacé ou objet libéré */
     if (p) { znogc_live--; free(ZHDR(p)); }
 }
@@ -224,6 +225,7 @@ static void zstr_runes(ZStr *z) {
     for (int64_t i = 0; i < z->len; i += adv) { off[k++] = i; zutf8_decode((unsigned char *)z->s + i, z->len - i, &adv); }
     off[n] = z->len;
     z->off = off; z->nr = n;
+    if (ZHDR(z)->rc >= ((int64_t)1 << 59)) znogc_immortal++;   /* cache d'une constante */
 }
 static int64_t zstr_len(ZStr *z) { if (zstr_is_ascii(z)) return z->len; zstr_runes(z); return z->nr; }
 static int32_t zstr_rune(ZStr *z, int64_t k) {
@@ -400,7 +402,10 @@ static inline void zretain(V v) {
     if (zheap(v)) ZHDR(v.u.p)->rc++;
 }
 static inline void zimmortal(V v) {
-    if (zheap(v)) ZHDR(v.u.p)->rc = (int64_t)1 << 60;
+    if (zheap(v)) {
+        if (ZHDR(v.u.p)->rc < ((int64_t)1 << 59)) znogc_immortal++;
+        ZHDR(v.u.p)->rc = (int64_t)1 << 60;
+    }
 }
 static void zchan_free(void *c);
 static void zdrop_heap(V v);
@@ -594,6 +599,17 @@ static void zcc_collect(void) {
     if (zcc_wn * 8 < zcc_work) zcc_limit *= 2;
     else if (zcc_limit > ZCC_MIN && zcc_wn * 2 > zcc_work) zcc_limit /= 2;
     zcc_running = 0;
+}
+/* Fin du programme : dernier passage du collecteur (cycles créés depuis le
+ * précédent) ; ZIX_LEAKS=1 affiche les objets encore vivants sur stderr. */
+static int64_t ztasks_release(void);
+static void zrt_finish(void) {
+    int64_t pending = ztasks_release();
+    zdrop(zerr_msg); zerr_msg = ZNIL;
+    if (zcc_n) zcc_collect();
+    if (getenv("ZIX_LEAKS"))
+        fprintf(stderr, "zix: %lld objet(s) vivant(s), %lld tâche(s) interrompue(s)\n",
+                (long long)(znogc_live - znogc_immortal), (long long)pending);
 }
 /* Copie partagée d'éléments (le nouveau conteneur en devient copropriétaire). */
 static V zr_array_shared(int64_t n, const V *items) {
@@ -1971,6 +1987,7 @@ typedef struct ZTask {
     char *limit;                       /* limite de débordement */
     V fn, args;                        /* fonction lancée et ses arguments */
     int wake;                          /* 0, 1 = blocage, 2 = échec d'une tâche */
+    int started;                       /* la fonction a commencé */
     int line, stk_n; ZHandler *zh;     /* état propre à la tâche */
     ZFrame *frames;
     const char **stk_name; int *stk_line;
@@ -2053,6 +2070,7 @@ static void ztask_finish(ZTask *t, int failed) {
 static void ztask_entry(void) {
     ZTask *t = zcur;
     zfree_dead();
+    t->started = 1;
     ZHandler h; h.prev = NULL; h.frame = NULL; h.fn = 0; zh_top = &h; zframe_top = NULL;
     int failed = 0;
     if (setjmp(h.jb) == 0) {
@@ -2064,6 +2082,21 @@ static void ztask_entry(void) {
     zfree_raw(ZA(t->args)->items); zfree_raw(t->args.u.p);   /* conteneur seul */
     zdrop(t->fn);
     ztask_finish(t, failed);
+}
+/* Fin du programme : les tâches restantes ne reprendront pas. Une tâche pas
+ * encore lancée rend sa fonction et ses arguments ; une tâche suspendue rend
+ * sa fonction et le conteneur des arguments (ses variables locales restent sur
+ * sa pile, rendue au système avec le processus). Renvoie ce dernier nombre. */
+static int64_t ztasks_release(void) {
+    int64_t suspended = 0;
+    for (ZTask *t = zall; t; t = t->next_all) {
+        if (t == &zmain_task) continue;
+        if (!t->started) zdrop(t->args);
+        else { zfree_raw(ZA(t->args)->items); zfree_raw(t->args.u.p); suspended++; }
+        zdrop(t->fn);
+        t->fn = t->args = ZNIL;
+    }
+    return suspended;
 }
 ZB(spawn) {
     zno_parallel("spawn");

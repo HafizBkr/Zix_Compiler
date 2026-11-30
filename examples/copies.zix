@@ -44,3 +44,24 @@ func remplit(acc, n int) {
 }
 var carres = remplit([], 6);
 print(carres);
+
+// Extraction depuis une globale : sans copie tant qu'aucun appel ne peut la
+// modifier pendant la vie de la variable ; copiée sinon.
+var registre = [[1, 2], [3, 4, 5]];
+func somme_registre() int {
+    var s = 0;
+    for i in range(len(registre)) {
+        var ligne = registre[i];          // lue seulement, pas d'appel : sans copie
+        s = s + len(ligne);
+    }
+    return s;
+}
+func vide_registre() { registre[0] = []; }
+func garde_premiere() array {
+    var ligne = registre[0];              // vide_registre() suit : copie
+    vide_registre();
+    return ligne;
+}
+print("registre:", somme_registre(), garde_premiere(), registre);
+var premiere = registre[1];               // premier niveau, sans appel ensuite
+print("premiere:", len(premiere));

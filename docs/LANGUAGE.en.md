@@ -307,7 +307,9 @@ var first = accounts[0];    // taking from a container gives a copy
 of unknown type is **moved at its last use** (not copied), including in
 `acc = push(acc, x)`; `s.f = push(s.f, x)` and `t[i] = push(t[i], x)` append
 **in place**; `var p = t[i]` is not copied if `p` is only read afterwards and
-the local container `t` no longer changes.
+the container `t` no longer changes — for a global container (or in top-level
+code), no call (function, method, closure, `recv`, `send`, `yield`…) may
+modify it while `p` exists.
 
 **Migration.** `zix -migrate prog.zix` checks a program written before strict
 mode: if it relies on sharing, a `// zix:shared` line is added at the top and
@@ -329,7 +331,9 @@ for all values. **Cycles** (a closure capturing itself, structures referencing
 each other) are freed by a synchronous cycle detector (trial deletion,
 Bacon-Rajan): it only examines containers whose counter dropped without
 reaching 0, never the whole heap; test with 100,000 cycles: 4.5 MB instead of
-276 MB. Checked with
+276 MB; a last pass runs when the program ends. `ZIX_LEAKS=1 ./prog` prints
+the number of objects still alive at exit (0 expected; only a task cut short
+by the end of `main` keeps the variables on its stack). Checked with
 AddressSanitizer (no invalid access, no leak) on 24 programs. Compared to the
 former GC: 1.6 to 3.5 MB of memory instead of 13 to 15 MB on the stress tests,
 2 to 3× faster; `zix.zix` compiled to C checks itself in 0.05 s / 11 MB

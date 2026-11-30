@@ -305,7 +305,10 @@ var premier = comptes[0];   // extraire d'un conteneur donne une copie
 une variable de type inconnu est **déplacée à sa dernière utilisation** (pas
 copiée), y compris dans `acc = push(acc, x)` ; `s.f = push(s.f, x)` et
 `t[i] = push(t[i], x)` ajoutent **en place** ; `var p = t[i]` n'est pas copié
-si `p` est seulement lu ensuite et que le conteneur local `t` ne change plus.
+si `p` est seulement lu ensuite et que le conteneur `t` ne change plus — pour
+un conteneur global (ou dans le code de premier niveau), il faut en plus
+qu'aucun appel (fonction, méthode, closure, `recv`, `send`, `yield`…) ne
+puisse le modifier tant que `p` existe.
 
 **Migration.** `zix -migrate prog.zix` vérifie un programme écrit avant le mode
 strict : s'il dépend du partage, la ligne `// zix:shared` est ajoutée en tête
@@ -328,8 +331,10 @@ valeurs. Les **cycles** (closure qui se capture, structures qui se
 référencent) sont libérés par un détecteur de cycles synchrone (suppression
 d'essai, Bacon-Rajan) : il n'examine que les conteneurs dont le compteur a
 baissé sans atteindre 0, jamais tout le tas ; test de 100 000 cycles : 4,5 Mo
-au lieu de 276 Mo.
-Vérifié par AddressSanitizer (aucun accès invalide, aucune fuite) sur 24
+au lieu de 276 Mo ; un dernier passage a lieu à la fin du programme.
+`ZIX_LEAKS=1 ./prog` affiche le nombre d'objets encore vivants à la sortie
+(0 attendu ; seule une tâche interrompue par la fin de `main` garde les
+variables de sa pile). Vérifié par AddressSanitizer (aucun accès invalide, aucune fuite) sur 24
 programmes. Comparé à l'ancien GC : mémoire de 1,6 à 3,5 Mo au lieu de 13 à
 15 Mo sur les tests de charge, 2 à 3× plus rapide ; `zix.zix` compilé en C se
 vérifie lui-même en 0,05 s / 11 Mo (au lieu de 0,09 s / 41 Mo). Les autres

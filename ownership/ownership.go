@@ -71,7 +71,7 @@ type sig struct {
 type Checker struct {
 	Strict    bool                              // mode strict (voir strict.go)
 	lastUse   map[*ast.Identifier]bool          // strict : lectures « dernière utilisation »
-	roDecl    map[*ast.VariableDeclaration]bool // strict : extractions en lecture seule
+	roDecl    map[*ast.VariableDeclaration]int // strict : extractions en lecture seule
 	funcScope *scope                            // portée des paramètres de la fonction en cours (nil : programme)
 	cur       *scope
 	funcs     map[string]sig
@@ -123,6 +123,7 @@ func (c *Checker) Check(prog *ast.Program) bool {
 			}
 		}
 		c.lastUse = lastUses(nil, top)
+		c.roDecl = c.readOnlyDecls(top)
 	}
 	for _, stmt := range prog.Statements {
 		c.stmt(stmt)
@@ -173,7 +174,7 @@ func (c *Checker) errorf(format string, args ...any) {
 func (c *Checker) stmt(s ast.Statement) {
 	switch n := s.(type) {
 	case *ast.VariableDeclaration:
-		if c.Strict && c.roDecl[n] && c.localRoot(n.Value) {
+		if c.Strict && (c.roDecl[n] == roAny || c.roDecl[n] == roLocal && c.localRoot(n.Value)) {
 			c.read(n.Value) // lue seulement, conteneur inchangé : partage invisible
 			c.define(n.Name, types.Unknown)
 			c.cur.vars[n.Name].borrowed = true

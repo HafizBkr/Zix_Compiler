@@ -556,7 +556,8 @@ func oc_check(stmts) bool {
     if STRICT {
         var main_stmts = [];
         for st in top { if nk[st] != 29 { main_stmts = push(main_stmts, st); } }
-        OC_LAST = last_uses([], main_stmts);
+        OC_LAST = last_uses([], clone(main_stmts));
+        OC_RO = read_only_decls(main_stmts);
     }
     oc_push();
     for st in top { oc_stmt(st); }
@@ -628,7 +629,7 @@ func oc_func_body(fnode) {
 func oc_stmt(st) {
     switch nk[st] {
         case 20 {
-            if STRICT && has(OC_RO, str(st)) && oc_local_root(na[st]) {
+            if STRICT && has(OC_RO, str(st)) && (OC_RO[str(st)] == 2 || oc_local_root(na[st])) {
                 oc_read(na[st]);             // lue seulement : partage invisible
                 oc_define(ns[st], "unknown");
                 OC_SC[len(OC_SC) - 1][ns[st]]["borrowed"] = true;
@@ -1554,7 +1555,7 @@ func cap_stmts(list, acc) {
 var RO_OCCS = map();               // nom -> [modes] (0 lu, 1 pris, 2 modifié, 3 déclaré)
 var RO_CAPT = map();
 var RO_ALIAS = map();              // variable de boucle -> conteneur parcouru
-var RO_CANDS = [];                 // [déclaration, p, r, posP, posR]
+var RO_CANDS = [];                 // [déclaration, p, r, posP, posR, sans appel opaque]
 func read_only_decls(body) {
     RO_OCCS = map();
     RO_CAPT = map();
@@ -1567,7 +1568,10 @@ func read_only_decls(body) {
             var good = true;
             if ro_bad_after(cd[1], cd[3]) { good = false; }
             if ro_bad_after(cd[2], cd[4]) { good = false; }
-            if good { ok[str(cd[0])] = true; }
+            if good {
+                ok[str(cd[0])] = 1;          // conteneur local seulement
+                if cd[5] { ok[str(cd[0])] = 2; }   // quel qu'il soit
+            }
         }
     }
     return ok;
@@ -1642,8 +1646,98 @@ func ro_expr(e, mode) {
         case 13 { cap_stmts(nx[nb[e]], RO_CAPT); }
     }
 }
+// Appel opaque : peut exécuter du code absent du texte (fonction utilisateur,
+// méthode, closure, autre tâche) et donc modifier une globale.
+var SCHEDULING = map();
+for nom in ["yield", "recv", "send", "select", "spawn", "parallel_map", "sleep"] { SCHEDULING[nom] = true; }
+var OPQ = false;
+func opq_expr(e) {
+    if OPQ { return; }
+    var k = nk[e];
+    if is_ident_kind(k) || k == 13 || k == 14 { return; }
+    if op_of(k) > 0 || k == 4 || k == 5 || k == 9 {
+        opq_expr(na[e]);
+        opq_expr(nb[e]);
+        return;
+    }
+    switch k {
+        case 6 { opq_expr(na[e]); }
+        case 7 { opq_expr(na[e]); }
+        case 10 { opq_expr(na[e]); }
+        case 8 {
+            var name = ns[e];
+            if has(OC_FUNCS, name) || !has(BUILTINS, name) || nc[e] == 1 || has(SCHEDULING, name) {
+                OPQ = true;
+                return;
+            }
+            for a in nx[e] { opq_expr(a); }
+        }
+        case 11 { for x in nx[e] { opq_expr(x); } }
+        case 12 {
+            var inits = nx[e];
+            var i = 1;
+            while i < len(inits) {
+                opq_expr(inits[i]);
+                i = i + 2;
+            }
+        }
+    }
+}
+func opq_stmts(list, from) {
+    var i = from;
+    while i < len(list) && !OPQ {
+        var st = list[i];
+        switch nk[st] {
+            case 20 { opq_expr(na[st]); }
+            case 21 {
+                var target = na[st];
+                if nk[target] == 9 {
+                    opq_expr(na[target]);
+                    opq_expr(nb[target]);
+                } else if !is_ident_kind(nk[target]) {
+                    opq_expr(na[target]);
+                }
+                opq_expr(nb[st]);
+            }
+            case 22 { opq_expr(na[st]); }
+            case 23 { if na[st] >= 0 { opq_expr(na[st]); } }
+            case 24 {
+                opq_expr(na[st]);
+                opq_stmts(nx[nb[st]], 0);
+                if nc[st] >= 0 { opq_stmts(nx[nc[st]], 0); }
+            }
+            case 25 {
+                opq_expr(na[st]);
+                opq_stmts(nx[nb[st]], 0);
+            }
+            case 26 {
+                opq_expr(na[st]);
+                opq_stmts(nx[nb[st]], 0);
+            }
+            case 34 {
+                opq_stmts(nx[na[st]], 0);
+                opq_stmts(nx[nb[st]], 0);
+            }
+            case 32 {
+                opq_expr(na[st]);
+                for cs in nx[st] {
+                    for cv in nx[cs] { opq_expr(cv); }
+                    opq_stmts(nx[nb[cs]], 0);
+                }
+            }
+        }
+        i = i + 1;
+    }
+}
+func opaque_from(list, from) bool {
+    OPQ = false;
+    opq_stmts(list, from);
+    return OPQ;
+}
 func ro_stmts(list) {
+    var idx = 0;
     for st in list {
+        idx = idx + 1;
         switch nk[st] {
             case 20 {
                 var v = na[st];
@@ -1653,7 +1747,8 @@ func ro_stmts(list) {
                 else if nk[v] == 8 && ns[v] == "get" && has(BUILTINS, "get") && len(nx[v]) == 2 { root = root_var(nx[v][0]); }
                 ro_add(ns[st], 3);
                 if root >= 0 && ns[root] != ns[st] {
-                    RO_CANDS = push(RO_CANDS, [st, ns[st], ns[root], ro_len(ns[st]), ro_len(ns[root])]);
+                    RO_CANDS = push(RO_CANDS, [st, ns[st], ns[root], ro_len(ns[st]), ro_len(ns[root]),
+                                               !opaque_from(list, idx)]);
                 }
             }
             case 21 {

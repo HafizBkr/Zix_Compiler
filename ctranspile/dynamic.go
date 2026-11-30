@@ -189,6 +189,7 @@ func generateDynamicMode(prog *ast.Program, nogc bool) (string, []string) {
 		for k := g.nglobals - 1; k >= 0; k-- {
 			fmt.Fprintf(&out, "\tzdrop(zg[%d]);\n", k)
 		}
+		out.WriteString("\tzrt_finish();\n")
 	}
 	out.WriteString("\tfflush(stdout);\n\treturn 0;\n}\n")
 	return out.String(), g.errs

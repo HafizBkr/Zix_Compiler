@@ -1074,5 +1074,7 @@ Changement majeur de sémantique : **propriété unique par défaut**.
 
 - Cycles libérés dans le binaire C : détecteur synchrone (suppression d'essai, Bacon-Rajan), limité aux conteneurs dont le compteur baisse ; 100 000 cycles : 4,5 Mo au lieu de 276 Mo, ASan propre.
 - Moins de copies implicites en mode strict : déplacement à la dernière utilisation, `s.f = push(s.f, x)` en place (20 000 ajouts : 1,71 s → 0 s), extraction lue seulement sans copie.
+- Passage final du détecteur de cycles à la sortie ; `ZIX_LEAKS=1` affiche les objets encore vivants (contrôlé par `TestNoGC` : 0 sur les 27 programmes, sauf variables d'une tâche interrompue). Les tâches jamais lancées rendent leur fonction et leurs arguments ; le dernier message d'erreur est libéré.
+- Extraction sans copie depuis une globale ou dans le code de premier niveau, quand aucun appel opaque (fonction, méthode, closure, ordonnanceur) ne suit tant que la variable existe ; identique dans `check.zix`.
 - `zix -migrate` et indications dans les erreurs d'ownership strictes.
 - La référence de test `examples/strict_errors/partage.out` est versionnée (elle était exclue par `*.out`).
