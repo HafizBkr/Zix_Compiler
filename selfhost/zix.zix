@@ -851,6 +851,7 @@ func mk_method(v, target, line) int {
     var call_n = node(8, callee, len(args), 0, line);
     ns[call_n] = v;
     nx[call_n] = args;
+    nc[call_n] = 1;                    // écrit x.f(...) : appel de méthode
     if has(BUILTINS, v) { nn[call_n] = BUILTINS[v]; }
     return call_n;
 }
@@ -1999,6 +2000,10 @@ func report(title, errs) {
 var argv = cli_args();
 var check_only = false;
 var emit_go = false;
+if len(argv) > 0 && argv[0] == "-strict" {      // propriété unique (comme zix -strict)
+    STRICT = true;
+    argv = slice(argv, 1, len(argv));
+}
 if len(argv) > 0 && argv[0] == "-check" {
     check_only = true;
     argv = slice(argv, 1, len(argv));
@@ -2007,7 +2012,7 @@ if len(argv) > 0 && argv[0] == "-check" {
     argv = slice(argv, 1, len(argv));
 }
 if len(argv) == 0 {
-    print("usage: zix selfhost/zix.zix [-check | -go] <programme.zix> [arguments...]");
+    print("usage: zix selfhost/zix.zix [-strict] [-check | -go] <programme.zix> [arguments...]");
     exit(1);
 }
 GUEST_ARGS = slice(argv, 1, len(argv));

@@ -845,6 +845,13 @@ func (g *cdyn) stmt1(s ast.Statement, mark tmark) tmark {
 		return g.tmark()
 	case *ast.AssignStatement:
 		g.setLine(n.Line)
+		// t = push(t, x) : t est remplacé aussitôt, push peut donc prendre le
+		// tableau (ajout en place, sans copie) même si t n'est pas déplacé.
+		if call, ok := n.Value.(*ast.CallExpression); ok && g.nogc && call.Callee == "push" && len(call.Arguments) == 2 {
+			if id, ok := call.Arguments[0].(*ast.Identifier); ok && id.Name == n.Name {
+				id.Moved = true
+			}
+		}
 		val := g.own(n.Value)
 		v := g.lookup(n.Name)
 		if v == nil {

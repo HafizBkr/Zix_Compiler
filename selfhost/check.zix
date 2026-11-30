@@ -500,6 +500,8 @@ func tc_struct_lit(e) {
 //  Une liaison est une map {t: type, st: 0 vivante / 1 déplacée, ml: ligne du
 //  move, ref: emprunt, mut: emprunt mutable}. Les maps étant partagées, un
 //  instantané (snapshot) garde la liaison elle-même et son état à restaurer.
+var STRICT = false;                // mode strict (propriété unique), voir plus bas
+var OC_FN_BASE = -1;               // portée des paramètres de la fonction en cours
 var OC_ERR = [];
 var OC_SC = [];                    // pile de portées : nom -> liaison
 var OC_FUNCS = map();              // nom -> [paramètres [[type, ref, mut]], retour]
@@ -514,6 +516,8 @@ func new_binding(t, is_ref, is_mut) {
     b["ml"] = 0;
     b["ref"] = is_ref;
     b["mut"] = is_mut;
+    b["borrowed"] = false;         // strict : variable de boucle (emprunte un élément)
+    b["frozen"] = 0;               // strict : lue par une closure (ligne)
     return b;
 }
 func oc_define(name, t) {
@@ -586,7 +590,9 @@ func oc_block(b) {
 
 // Corps d'une fonction ou d'une lambda : paramètres possédés ou empruntés.
 func oc_func_body(fnode) {
+    var saved_base = OC_FN_BASE;
     oc_push();
+    OC_FN_BASE = len(OC_SC) - 1;
     var sig = nv[fnode];
     var i = 0;
     while i < len(nx[fnode]) {
@@ -600,19 +606,21 @@ func oc_func_body(fnode) {
     }
     for st in nx[nb[fnode]] { oc_stmt(st); }
     oc_pop();
+    OC_FN_BASE = saved_base;
 }
 
 func oc_stmt(st) {
     switch nk[st] {
         case 20 {
-            var t = oc_consume(na[st]);
+            var t = oc_own(na[st]);
             oc_define(ns[st], t);
         }
         case 21 {
             var target = na[st];
             var tk = nk[target];
             if is_ident_kind(tk) {
-                oc_consume(nb[st]);
+                oc_check_modify(ns[target], nl[st]);
+                oc_own(nb[st]);
                 var b = oc_resolve(ns[target]);
                 if b != NULL {
                     if b["ref"] && !b["mut"] {
@@ -621,16 +629,20 @@ func oc_stmt(st) {
                     b["st"] = 0;                    // la réaffectation réactive
                 }
             } else if tk == 9 {
+                var r9 = root_var(na[target]);
+                if r9 >= 0 { oc_check_modify(ns[r9], nl[st]); }
                 oc_read(na[target]);
                 oc_read(nb[target]);
-                oc_consume(nb[st]);
+                oc_own(nb[st]);
             } else {
+                var r10 = root_var(na[target]);
+                if r10 >= 0 { oc_check_modify(ns[r10], nl[st]); }
                 oc_read(na[target]);
-                oc_read(nb[st]);
+                if STRICT { oc_own(nb[st]); } else { oc_read(nb[st]); }
             }
         }
-        case 23 { if na[st] >= 0 { oc_consume(na[st]); } }
-        case 22 { oc_consume(na[st]); }
+        case 23 { if na[st] >= 0 { oc_own(na[st]); } }
+        case 22 { oc_own(na[st]); }
         case 29 {
             if !has(OC_FUNCS, ns[st]) { oc_register(st); }
             oc_func_body(na[st]);
@@ -651,6 +663,7 @@ func oc_stmt(st) {
             var fsnap = snapshot();
             oc_push();
             oc_define(ns[st], "unknown");
+            OC_SC[len(OC_SC) - 1][ns[st]]["borrowed"] = STRICT;
             for inner in nx[nb[st]] { oc_stmt(inner); }
             oc_pop();
             loop_check(fsnap, nl[st]);
@@ -773,7 +786,7 @@ func oc_read(e) {
         case 6 { oc_read(na[e]); }
         case 7 { oc_read(na[e]); }
         case 10 { oc_read(na[e]); }
-        case 13 { oc_func_body(e); }
+        case 13 { oc_lambda(e); }
         case 12 {
             var inits = nx[e];
             var i = 1;
@@ -830,6 +843,302 @@ func oc_consume(e) {
     return oc_typeof(e);
 }
 
+// =====================================================================
+//  Mode strict (comme ownership/strict.go) : propriété unique pour toute
+//  valeur non copiable ; copies implicites insérées dans l'arbre.
+// =====================================================================
+
+func copy_type(t) bool { return t == "int" || t == "float" || t == "bool" || starts_with(t, "chan"); }
+
+// Liaison et « extérieure à la fonction en cours » (globale, capture).
+func oc_resolve_outer(name) {
+    var i = len(OC_SC) - 1;
+    while i >= 0 {
+        if has(OC_SC[i], name) { return [OC_SC[i][name], OC_FN_BASE >= 0 && i < OC_FN_BASE]; }
+        i = i - 1;
+    }
+    return [NULL, false];
+}
+
+// Le nœud e devient clone(e) (sur place : son parent n'a pas à changer).
+func clone_node(e) {
+    var c = node(nk[e], na[e], nb[e], nc[e], nl[e]);
+    ns[c] = ns[e];
+    nn[c] = nn[e];
+    nv[c] = nv[e];
+    nx[c] = nx[e];
+    nf[c] = nf[e];
+    var callee = node(16, 0, 0, 0, nl[e]);
+    ns[callee] = "clone";
+    nn[callee] = global_slot("clone");
+    nk[e] = 8;
+    na[e] = callee;
+    nb[e] = 1;
+    nc[e] = 0;
+    ns[e] = "clone";
+    nn[e] = BUILTINS["clone"];
+    nv[e] = NULL;
+    nx[e] = [c];
+    nf[e] = 0;
+}
+
+// Variable racine d'une cible t[i] / s.f (ou -1).
+func root_var(e) {
+    while true {
+        if is_ident_kind(nk[e]) { return e; }
+        if nk[e] == 9 || nk[e] == 10 { e = na[e]; } else { return -1; }
+    }
+    return -1;
+}
+
+func oc_check_modify(name, line) {
+    if !STRICT { return; }
+    var b = oc_resolve(name);
+    if b != NULL && b["frozen"] > 0 {
+        oc_err(format("line {}: cannot modify '{}': it is captured by a closure (line {})", line, name, b["frozen"]));
+    }
+}
+
+var ALIAS_B = map();
+for ab in ["get", "reverse", "slice", "sort"] { ALIAS_B[ab] = true; }
+
+func owned_arg(name, k) bool {
+    if name == "send" { return k == 1; }
+    if name == "spawn" { return k >= 1; }
+    if name == "push" { return k <= 1; }
+    if name == "put" { return k == 2; }
+    return false;
+}
+
+var BTYPE = map();
+var bt_list = ["len", "int", "int", "int", "ord", "int", "now", "int", "random_int", "int",
+    "floor", "int", "ceil", "int", "round", "int", "float", "float", "sqrt", "float",
+    "pow", "float", "random", "float", "contains", "bool", "has", "bool",
+    "exists", "bool", "match", "bool", "matches", "bool", "starts_with", "bool",
+    "ends_with", "bool", "is_dir", "bool", "str", "string", "upper", "string",
+    "lower", "string", "trim", "string", "join", "string", "replace", "string",
+    "repeat", "string", "chr", "string", "format", "string", "read_file", "string",
+    "json_str", "string", "json_pretty", "string", "date", "string", "exec", "string",
+    "type_of", "string", "type_name", "string", "split", "array", "keys", "array",
+    "range", "array", "read_lines", "array", "list_dir", "array", "cli_args", "array",
+    "find_all", "array", "parallel_map", "array", "push", "array", "map", "map",
+    "channel", "chan", "select", "array"];
+var bti = 0;
+while bti < len(bt_list) {
+    BTYPE[bt_list[bti]] = bt_list[bti + 1];
+    bti = bti + 2;
+}
+
+// e change de propriétaire : déplacement (type connu non copiable) ou copie.
+func oc_own(e) {
+    if !STRICT { return oc_consume(e); }
+    var k = nk[e];
+    if is_ident_kind(k) {
+        var ro = oc_resolve_outer(ns[e]);
+        var b = ro[0];
+        if b == NULL { return "unknown"; }
+        oc_use(ns[e], nl[e]);
+        if copy_type(b["t"]) { return b["t"]; }
+        if b["borrowed"] || b["ref"] || ro[1] || b["t"] == "unknown" {
+            clone_node(e);                       // copie : on ne sort rien d'un emprunt
+            return b["t"];
+        }
+        if b["frozen"] > 0 {
+            oc_err(format("line {}: cannot move '{}': it is captured by a closure (line {})", nl[e], ns[e], b["frozen"]));
+            return b["t"];
+        }
+        b["st"] = 1;
+        b["ml"] = nl[e];
+        return b["t"];
+    }
+    switch k {
+        case 9 {
+            oc_read(e);
+            clone_node(e);
+            return "unknown";
+        }
+        case 10 {
+            oc_read(e);
+            clone_node(e);
+            return "unknown";
+        }
+        case 14 {
+            oc_use(ns[na[e]], nl[e]);
+            oc_err(format("line {}: a borrow cannot be stored or returned (ref {})", nl[e], ns[na[e]]));
+            return "unknown";
+        }
+        case 8 {
+            oc_call(e);
+            var t = oc_typeof(e);
+            if has(ALIAS_B, ns[e]) && has(BUILTINS, ns[e]) { clone_node(e); }
+            return t;
+        }
+        case 11 {
+            for el in nx[e] { oc_own(el); }
+            return "array";
+        }
+        case 12 {
+            var inits = nx[e];
+            var i = 1;
+            while i < len(inits) {
+                oc_own(inits[i]);
+                i = i + 2;
+            }
+            return ns[e];
+        }
+        case 13 {
+            oc_lambda(e);
+            return "func";
+        }
+    }
+    oc_read(e);
+    return oc_typeof(e);
+}
+
+// Lambda : corps comme une fonction, puis effets des captures (strict).
+func oc_lambda(e) {
+    var used = map();
+    var assigned = map();
+    if STRICT {
+        var fv = free_vars(e);
+        used = fv[0];
+        assigned = fv[1];
+    }
+    oc_func_body(e);
+    for name in sort(keys(assigned)) {
+        var b = oc_resolve(name);
+        if b != NULL && !b["ref"] {
+            if b["frozen"] > 0 {
+                oc_err(format("line {}: cannot modify '{}': it is captured by a closure (line {})", nl[e], name, b["frozen"]));
+            }
+            b["st"] = 1;
+            b["ml"] = nl[e];
+        }
+    }
+    for name in sort(keys(used)) {
+        if !has(assigned, name) {
+            var b2 = oc_resolve(name);
+            if b2 != NULL && b2["frozen"] == 0 { b2["frozen"] = nl[e]; }
+        }
+    }
+}
+
+// Variables extérieures utilisées / modifiées par une closure.
+var FV_USED = map();
+var FV_ASSIGNED = map();
+var FV_LOCAL = map();
+func free_vars(fnode) {
+    FV_USED = map();
+    FV_ASSIGNED = map();
+    FV_LOCAL = map();
+    for pname in nx[fnode] { FV_LOCAL[pname] = true; }
+    fv_stmts(nx[nb[fnode]]);
+    return [FV_USED, FV_ASSIGNED];
+}
+func fv_note(name, line, assigned) {
+    if !has(FV_LOCAL, name) && oc_resolve(name) != NULL {
+        if assigned {
+            if !has(FV_ASSIGNED, name) { FV_ASSIGNED[name] = line; }
+        } else if !has(FV_USED, name) { FV_USED[name] = line; }
+    }
+}
+func fv_expr(e) {
+    var k = nk[e];
+    if is_ident_kind(k) {
+        fv_note(ns[e], nl[e], false);
+        return;
+    }
+    if op_of(k) > 0 || k == 4 || k == 5 || k == 9 {
+        fv_expr(na[e]);
+        fv_expr(nb[e]);
+        return;
+    }
+    switch k {
+        case 14 {
+            fv_note(ns[na[e]], nl[e], false);
+            if nn[e] == 1 { fv_note(ns[na[e]], nl[e], true); }
+        }
+        case 6 { fv_expr(na[e]); }
+        case 7 { fv_expr(na[e]); }
+        case 10 { fv_expr(na[e]); }
+        case 8 { for a in nx[e] { fv_expr(a); } }
+        case 11 { for x in nx[e] { fv_expr(x); } }
+        case 12 {
+            var inits = nx[e];
+            var i = 1;
+            while i < len(inits) {
+                fv_expr(inits[i]);
+                i = i + 2;
+            }
+        }
+        case 13 { fv_stmts(nx[nb[e]]); }
+    }
+}
+func fv_stmts(list) {
+    for st in list {
+        switch nk[st] {
+            case 20 {
+                fv_expr(na[st]);
+                FV_LOCAL[ns[st]] = true;
+            }
+            case 21 {
+                var target = na[st];
+                if is_ident_kind(nk[target]) {
+                    fv_expr(nb[st]);
+                    fv_note(ns[target], nl[st], false);
+                    fv_note(ns[target], nl[st], true);
+                } else {
+                    fv_expr(target);
+                    fv_expr(nb[st]);
+                    var r = root_var(target);
+                    if r >= 0 { fv_note(ns[r], nl[st], true); }
+                }
+            }
+            case 22 { fv_expr(na[st]); }
+            case 23 { if na[st] >= 0 { fv_expr(na[st]); } }
+            case 24 {
+                fv_expr(na[st]);
+                fv_stmts(nx[nb[st]]);
+                if nc[st] >= 0 { fv_stmts(nx[nc[st]]); }
+            }
+            case 25 {
+                fv_expr(na[st]);
+                fv_stmts(nx[nb[st]]);
+            }
+            case 26 {
+                fv_expr(na[st]);
+                FV_LOCAL[ns[st]] = true;
+                fv_stmts(nx[nb[st]]);
+            }
+            case 34 {
+                fv_stmts(nx[na[st]]);
+                fv_stmts(nx[nb[st]]);
+            }
+            case 32 {
+                fv_expr(na[st]);
+                for cs in nx[st] { fv_stmts(nx[nb[cs]]); }
+            }
+            case 29 {
+                FV_LOCAL[ns[st]] = true;
+                fv_stmts(nx[nb[na[st]]]);
+            }
+        }
+    }
+}
+
+// Mode du récepteur des méthodes `name` : [ref, mut].
+func receiver_mode(name) {
+    if has(OC_FUNCS, name) {
+        var ps = OC_FUNCS[name][0];
+        if len(ps) > 0 && ps[0][1] { return [true, ps[0][2]]; }
+    }
+    for fname in keys(OC_FUNCS) {
+        var ps2 = OC_FUNCS[fname][0];
+        if ends_with(fname, "__" + name) && len(ps2) > 0 && ps2[0][1] { return [true, ps2[0][2]]; }
+    }
+    return [false, false];
+}
+
 // Typage léger (juste assez pour distinguer Copy / Move), comme l'hôte.
 func oc_typeof(e) {
     var k = nk[e];
@@ -848,15 +1157,19 @@ func oc_typeof(e) {
     switch k {
         case 1 {
             var t = type_of(nv[e]);
-            if t == "float" { return "unknown"; }   // l'hôte ne type pas les flottants ici
+            if t == "float" && STRICT { return "float"; }
+            if t == "float" || t == "null" { return "unknown"; }   // l'hôte ne type pas les flottants ici
             return t;
         }
         case 11 { return "array"; }
         case 7 { return "bool"; }
         case 8 {
             if has(OC_FUNCS, ns[e]) { return OC_FUNCS[ns[e]][1]; }
+            if STRICT && has(BTYPE, ns[e]) && has(BUILTINS, ns[e]) { return BTYPE[ns[e]]; }
             return "unknown";
         }
+        case 12 { if STRICT { return ns[e]; } }
+        case 13 { if STRICT { return "func"; } }
     }
     return "unknown";
 }
@@ -878,6 +1191,19 @@ func oc_call(e) {
             any_b[bname] = true;
         }
     }
+    if (has(BUILTINS, name) || name == "implements") && STRICT {
+        var sk = 0;
+        for a in args {
+            if owned_arg(name, sk) { oc_own(a); }
+            else if name == "put" && sk == 0 {
+                var rp = root_var(a);
+                if rp >= 0 { oc_check_modify(ns[rp], nl[e]); }
+                oc_read(a);
+            } else { oc_read(a); }
+            sk = sk + 1;
+        }
+        return;
+    }
     if has(BUILTINS, name) {                     // emprunt implicite
         var bk = 0;
         for a in args {
@@ -891,7 +1217,26 @@ func oc_call(e) {
     var i = 0;
     while i < len(args) {
         var a2 = args[i];
+        if STRICT && nc[e] == 1 && i == 0 {
+            // x.m(...) : le récepteur est emprunté si la méthode le prend par ref
+            var rm = receiver_mode(name);
+            if rm[0] {
+                if is_ident_kind(nk[a2]) {
+                    var br = node(14, a2, 0, 0, nl[a2]);
+                    if rm[1] { nn[br] = 1; }
+                    var nargs = nx[e];
+                    nargs[0] = br;
+                    oc_use(ns[a2], nl[a2]);
+                    if rm[1] { oc_check_modify(ns[a2], nl[a2]); }
+                } else {
+                    oc_own(a2);              // temporaire : passé par valeur
+                }
+                i = i + 1;
+                continue;
+            }
+        }
         if nk[a2] == 14 {
+            if nn[a2] == 1 { oc_check_modify(ns[na[a2]], nl[a2]); }
             oc_use(ns[na[a2]], nl[a2]);
             if has_sig && i < len(OC_FUNCS[name][0]) {
                 var pp = OC_FUNCS[name][0][i];
@@ -906,7 +1251,7 @@ func oc_call(e) {
                 if OC_FUNCS[name][0][i][2] { kw = "ref mut"; }
                 oc_err(format("line {}: '{}' expects a reference as argument {} (use {})", nl[e], name, i + 1, kw));
             }
-            oc_consume(a2);                       // par valeur : prend la propriété
+            oc_own(a2);                           // par valeur : prend la propriété
         }
         i = i + 1;
     }

@@ -21,6 +21,7 @@ package ownership
 //   - x.m(...) emprunte x quand la méthode a un récepteur ref / ref mut.
 
 import (
+	"sort"
 	"strings"
 
 	"hafizbkrcompiler/ast"
@@ -317,4 +318,13 @@ func (c *Checker) freeVars(fn *ast.FunctionLiteral) (used, assigned map[string]i
 	}
 	stmts(fn.Body.Statements)
 	return used, assigned
+}
+
+func sortedKeys(m map[string]int) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

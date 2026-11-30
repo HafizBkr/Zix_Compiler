@@ -394,7 +394,7 @@ func (c *Checker) checkLambda(n *ast.FunctionLiteral) {
 	c.funcScope = savedFn
 	// Captures (strict) : ce que la closure modifie lui est transféré ; ce
 	// qu'elle lit ne peut plus être modifié à l'extérieur.
-	for name := range assigned {
+	for _, name := range sortedKeys(assigned) { // ordre fixe (messages identiques à check.zix)
 		if b := c.resolve(name); b != nil && !b.ref {
 			if b.frozenLine > 0 {
 				c.errorf("line %d: cannot modify '%s': it is captured by a closure (line %d)", n.Line, name, b.frozenLine)
@@ -402,7 +402,7 @@ func (c *Checker) checkLambda(n *ast.FunctionLiteral) {
 			b.st, b.movedLine = moved, n.Line
 		}
 	}
-	for name := range used {
+	for _, name := range sortedKeys(used) {
 		if _, ok := assigned[name]; ok {
 			continue
 		}
