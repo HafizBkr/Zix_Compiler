@@ -6,7 +6,7 @@
 	const output = $("output"), status = $("status"), timing = $("timing");
 	const runBtn = $("run"), stopBtn = $("stop"), fmtBtn = $("fmt"), modeSel = $("mode");
 
-	const DEFAULT = `// Bienvenue dans Zix : la syntaxe de Go, la mémoire de Rust.
+	const DEFAULT = `// Bienvenue dans Zix : une valeur, un propriétaire, zéro garde alternée.
 struct Personne { nom string, age int }
 
 func presente(p Personne) {          // ne fait que lire p : il est emprunté

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Zix — la syntaxe de Go, la mémoire de Rust</title>
-<meta name="description" content="Zix : un langage simple à lire comme Go, avec la propriété unique de Rust, sans ramasse-miettes dans son binaire C.">
+<title>Zix — une valeur, un propriétaire</title>
+<meta name="description" content="Zix : un petit langage qui se lit comme une recette et range sa mémoire tout seul. Garanti sans ramasse-miettes.">
 <link rel="icon" href="favicon.svg">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -22,10 +22,11 @@
 </header>
 
 <main class="page">
-	<h1>La syntaxe de Go,<br>la mémoire de Rust.</h1>
-	<p class="lead">Zix est un petit langage lisible : chaque valeur a un seul propriétaire,
-	les erreurs de mémoire sont refusées à la compilation, et le binaire C n'a pas de
-	ramasse-miettes.</p>
+	<h1>Une valeur, un propriétaire.<br>Fini la garde alternée.</h1>
+	<p class="lead">Zix est un petit langage qui se lit comme une recette et range sa
+	mémoire tout seul. Il refuse tes bêtises à la compilation, pour que tu puisses
+	en faire ailleurs.</p>
+	<p class="muted">Garanti sans ramasse-miettes : chez nous, on ne mange pas au-dessus du clavier.</p>
 	<div class="cta">
 		<a class="btn primary" href="play/">Essayer dans le navigateur</a>
 		<a class="btn" href="#installer">Installer Zix</a>
@@ -49,10 +50,10 @@ var copie = noms;                    // la liste change de propriétaire
 print(noms);                         // erreur à la compilation : noms a été déplacé</code></pre>
 
 	<div class="cols">
-		<div class="card"><h3>Lisible</h3><p>Structs, méthodes, interfaces, génériques simples, closures, <code>try</code>/<code>catch</code>, modules.</p></div>
-		<div class="card"><h3>Sûr</h3><p>Propriété unique et emprunts (<code>ref</code>, <code>ref mut</code>) vérifiés à la compilation, sans lifetimes.</p></div>
-		<div class="card"><h3>Rapide</h3><p>Compilé en C sans ramasse-miettes : les boucles numériques tournent en C natif.</p></div>
-		<div class="card"><h3>Concurrent</h3><p><code>spawn</code>, canaux typés, <code>select</code>, et <code>parallel_map</code> sur plusieurs cœurs.</p></div>
+		<div class="card"><h3>Lisible</h3><p>Si tu sais lire une recette, tu sais lire du Zix. Structs, méthodes, interfaces, closures, <code>try</code>/<code>catch</code>.</p></div>
+		<div class="card"><h3>Sûr</h3><p>Le compilateur dit « non » avant que ta prod dise « aïe ». Propriété unique, emprunts <code>ref</code> et <code>ref mut</code>.</p></div>
+		<div class="card"><h3>Rapide</h3><p>Compilé en C, il finit ses boucles avant que ton café refroidisse.</p></div>
+		<div class="card"><h3>Concurrent</h3><p><code>spawn</code>, canaux, <code>select</code> : des tâches qui avancent en parallèle. Contrairement à certaines réunions.</p></div>
 	</div>
 
 	<h2 id="installer">Installer</h2>

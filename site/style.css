@@ -44,6 +44,7 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.muted { color: var(--muted); }
 html, body { margin: 0; }
 body {
 	background: var(--bg);
