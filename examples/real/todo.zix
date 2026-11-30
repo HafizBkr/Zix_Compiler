@@ -1,0 +1,103 @@
+// todo.zix - todo list persisted in todo.json
+//   zix todo.zix add <text...> | list | done <n> | remove <n>
+
+struct Task {
+    text string,
+    done bool,
+}
+
+var FILE = "todo.json";
+
+func load() array {
+    var tasks = [];
+    if !exists(FILE) { return tasks; }
+    var raw = json_parse(read_file(FILE));
+    for m in raw {
+        tasks = push(tasks, Task{text: m["text"], done: m["done"]});
+    }
+    return tasks;
+}
+
+func save(tasks array) {
+    var out = [];
+    for t in tasks {
+        var m = map();
+        m["text"] = t.text;
+        m["done"] = t.done;
+        out = push(out, m);
+    }
+    write_file(FILE, json_str(out));
+}
+
+func parse_index(s string, n int) int {
+    var i = 0;
+    try {
+        i = int(s);
+    } catch e {
+        raise("not a number: " + s);
+    }
+    if i < 1 || i > n { raise(format("no task #{} (have {})", i, n)); }
+    return i - 1;
+}
+
+func list(tasks ref array) {
+    if len(tasks) == 0 { print("(no tasks)"); return; }
+    var i = 1;
+    for t in tasks {
+        var mark = " ";
+        if t.done { mark = "x"; }
+        print(format("{}. [{}] {}", i, mark, t.text));
+        i = i + 1;
+    }
+}
+
+func main() {
+    var args = cli_args();
+    if len(args) == 0 {
+        print("usage: todo.zix add <text> | list | done <n> | remove <n>");
+        exit(1);
+    }
+    var cmd = args[0];
+    var tasks = load();
+    try {
+        switch cmd {
+            case "add" {
+                if len(args) < 2 { raise("add needs a text"); }
+                var text = join(slice(args, 1, len(args)), " ");
+                tasks = push(tasks, Task{text: text, done: false});
+                print(format("added #{}", len(tasks)));
+                save(tasks);
+            }
+            case "list" {
+                list(ref tasks);
+            }
+            case "done" {
+                if len(args) < 2 { raise("done needs a number"); }
+                var i = parse_index(args[1], len(tasks));
+                tasks[i].done = true;
+                print("done: " + tasks[i].text);
+                save(tasks);
+            }
+            case "remove" {
+                if len(args) < 2 { raise("remove needs a number"); }
+                var i = parse_index(args[1], len(tasks));
+                var kept = [];
+                var j = 0;
+                for t in tasks {
+                    if j != i { kept = push(kept, t); }
+                    j = j + 1;
+                }
+                save(kept);
+                print("removed #" + str(i + 1));
+            }
+            default {
+                raise("unknown command: " + cmd);
+            }
+        }
+    } catch err {
+        print("error: " + err);
+        exit(1);
+    }
+}
+
+main();
