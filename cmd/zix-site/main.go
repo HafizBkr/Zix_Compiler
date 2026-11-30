@@ -55,7 +55,14 @@ func main() {
 	*url = strings.TrimSuffix(*url, "/")
 	subst := strings.NewReplacer("@SITE_URL@", *url, "@FEEDBACK_URL@", *feedback, "@VERSION@", *version)
 
-	check(os.RemoveAll(*out))
+	// Vide le dossier de sortie, sauf .git (dépôt de publication, voir make deploy).
+	if entries, err := os.ReadDir(*out); err == nil {
+		for _, e := range entries {
+			if e.Name() != ".git" {
+				check(os.RemoveAll(filepath.Join(*out, e.Name())))
+			}
+		}
+	}
 	// Fichiers statiques du site (avec les adresses et la version).
 	check(filepath.WalkDir("site", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || strings.HasSuffix(p, "test.js") {
