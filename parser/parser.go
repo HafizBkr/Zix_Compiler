@@ -601,6 +601,104 @@ func (p *Parser) finishAssign(lvalue ast.Expression) ast.Statement {
 	}
 }
 
+// compoundOps : x op= v, x++ et x-- sont réécrits en x = x op v.
+var compoundOps = map[token.Type]string{
+	token.PLUS_ASSIGN: "+", token.MINUS_ASSIGN: "-", token.STAR_ASSIGN: "*",
+	token.SLASH_ASSIGN: "/", token.PERCENT_ASSIGN: "%", token.INC: "+", token.DEC: "-",
+}
+
+// finishCompound : `x += v`, `t[i] -= v`, `p.f *= v`, `x++`, `x--`.
+func (p *Parser) finishCompound(lvalue ast.Expression, op string) ast.Statement {
+	p.next() // cur = opérateur
+	line := p.cur.Pos.Line
+	var value ast.Expression
+	if p.curIs(token.INC) || p.curIs(token.DEC) {
+		value = &ast.IntegerLiteral{Value: 1}
+	} else {
+		p.next()
+		value = p.parseExpression(LOWEST)
+	}
+	if p.peekIs(token.SEMICOLON) {
+		p.next()
+	}
+	switch lvalue.(type) {
+	case *ast.Identifier, *ast.FieldAccess, *ast.IndexExpression:
+	default:
+		p.errorf("line %d: invalid assignment target", line)
+		return nil
+	}
+	cp := copyPlace(lvalue)
+	if cp == nil {
+		p.errorf("line %d: compound assignment needs a simple target (write t[i] = t[i] %s v)", line, op)
+		return nil
+	}
+	sum := &ast.InfixExpression{Left: cp, Operator: op, Right: value}
+	switch lv := lvalue.(type) {
+	case *ast.Identifier:
+		return &ast.AssignStatement{Name: lv.Name, Value: sum, Line: lv.Line}
+	case *ast.FieldAccess:
+		return &ast.FieldAssignStatement{Target: lv.Target, Field: lv.Field, Value: sum, Line: lv.Line}
+	default:
+		lv2 := lvalue.(*ast.IndexExpression)
+		return &ast.IndexAssignStatement{Target: lv2.Left, Index: lv2.Index, Value: sum, Line: lv2.Line}
+	}
+}
+
+// copyPlace copie une place sans effet de bord (variables, champs, indices,
+// littéraux, opérateurs) ; nil si elle contient un appel (évalué deux fois).
+func copyPlace(e ast.Expression) ast.Expression {
+	switch n := e.(type) {
+	case *ast.Identifier:
+		c := *n
+		return &c
+	case *ast.IntegerLiteral:
+		c := *n
+		return &c
+	case *ast.FloatLiteral:
+		c := *n
+		return &c
+	case *ast.StringLiteral:
+		c := *n
+		return &c
+	case *ast.BooleanLiteral:
+		c := *n
+		return &c
+	case *ast.FieldAccess:
+		t := copyPlace(n.Target)
+		if t == nil {
+			return nil
+		}
+		c := *n
+		c.Target = t
+		return &c
+	case *ast.IndexExpression:
+		l, i := copyPlace(n.Left), copyPlace(n.Index)
+		if l == nil || i == nil {
+			return nil
+		}
+		c := *n
+		c.Left, c.Index = l, i
+		return &c
+	case *ast.InfixExpression:
+		l, r := copyPlace(n.Left), copyPlace(n.Right)
+		if l == nil || r == nil {
+			return nil
+		}
+		c := *n
+		c.Left, c.Right = l, r
+		return &c
+	case *ast.PrefixExpression:
+		r := copyPlace(n.Right)
+		if r == nil {
+			return nil
+		}
+		c := *n
+		c.Right = r
+		return &c
+	}
+	return nil
+}
+
 func (p *Parser) parseReturnStatement() ast.Statement {
 	stmt := &ast.ReturnStatement{Line: p.cur.Pos.Line}
 	if p.peekIs(token.SEMICOLON) {
@@ -619,6 +717,9 @@ func (p *Parser) parseExpressionStatement() ast.Statement {
 	expr := p.parseExpression(LOWEST)
 	if p.peekIs(token.ASSIGN) {
 		return p.finishAssign(expr) // c'était en fait une affectation
+	}
+	if op, ok := compoundOps[p.peek.Type]; ok {
+		return p.finishCompound(expr, op)
 	}
 	if p.peekIs(token.SEMICOLON) {
 		p.next()

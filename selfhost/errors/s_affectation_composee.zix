@@ -1,0 +1,4 @@
+// Syntaxe : affectation composée dont la cible contient un appel
+var t = [1];
+func k() int { return 0; }
+t[k()] += 1;

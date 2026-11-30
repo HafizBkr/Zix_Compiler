@@ -636,10 +636,241 @@ func oc_register(fd) {
     var params = [];
     var i = 0;
     while i < len(nx[fnode]) {
-        params = push(params, [param_type(sig[0][i]), sig[1][i], sig[2][i]]);
+        // [type, ref, mut, emprunté (seulement lu)]
+        params = push(params, [param_type(sig[0][i]), sig[1][i], sig[2][i], false]);
         i = i + 1;
     }
     OC_FUNCS[ns[fd]] = [params, param_type(sig[3])];
+}
+
+// --- paramètres empruntés par défaut (comme ownership/borrow.go) -------
+// Un paramètre non ref seulement lu est emprunté : l'appelant garde sa
+// variable. Point fixe sur toutes les fonctions (appels mutuels, récursion).
+var OC_PB = map();                 // nœud de fonction -> [emprunté ?] par paramètre
+func infer_borrows(fds) {
+    for fd in fds {
+        var ps = OC_FUNCS[ns[fd]][0];
+        for pe in ps { pe[3] = !pe[1]; }
+    }
+    var changed = true;
+    while changed {
+        changed = false;
+        for fd in fds {
+            var cons = consumed_params(na[fd]);
+            var ps2 = OC_FUNCS[ns[fd]][0];
+            var k = 0;
+            while k < len(ps2) {
+                if ps2[k][3] && has(cons, nx[na[fd]][k]) {
+                    ps2[k][3] = false;
+                    changed = true;
+                }
+                k = k + 1;
+            }
+        }
+    }
+    for fd in fds {
+        var flags = [];
+        for pe in OC_FUNCS[ns[fd]][0] { flags = push(flags, pe[3]); }
+        OC_PB[str(na[fd])] = flags;
+    }
+}
+var CP_PS = map();
+var CP_CONS = map();
+func consumed_params(fnode) {
+    CP_PS = map();
+    CP_CONS = map();
+    var sig = nv[fnode];
+    var i = 0;
+    while i < len(nx[fnode]) {
+        if !sig[1][i] { CP_PS[nx[fnode][i]] = true; }
+        i = i + 1;
+    }
+    cp_stmts(nx[nb[fnode]]);
+    return CP_CONS;
+}
+func cp_param(e) bool { return is_ident_kind(nk[e]) && has(CP_PS, ns[e]); }
+func cp_mark(name) { if has(CP_PS, name) { CP_CONS[name] = true; } }
+func cp_root(e) {
+    var r = root_var(e);
+    if r >= 0 { cp_mark(ns[r]); }
+}
+// Toute mention dans une closure ou une fonction imbriquée : capturé.
+func cp_cap_expr(e) {
+    var k = nk[e];
+    if is_ident_kind(k) { cp_mark(ns[e]); return; }
+    if op_of(k) > 0 || k == 4 || k == 5 || k == 9 {
+        cp_cap_expr(na[e]);
+        cp_cap_expr(nb[e]);
+        return;
+    }
+    switch k {
+        case 14 { cp_mark(ns[na[e]]); }
+        case 6 { cp_cap_expr(na[e]); }
+        case 7 { cp_cap_expr(na[e]); }
+        case 10 { cp_cap_expr(na[e]); }
+        case 8 { for a in nx[e] { cp_cap_expr(a); } }
+        case 11 { for x in nx[e] { cp_cap_expr(x); } }
+        case 12 {
+            var inits = nx[e];
+            var j = 1;
+            while j < len(inits) {
+                cp_cap_expr(inits[j]);
+                j = j + 2;
+            }
+        }
+        case 13 { cp_cap_stmts(nx[nb[e]]); }
+    }
+}
+func cp_cap_stmts(list) {
+    for st in list {
+        switch nk[st] {
+            case 20 {
+                cp_cap_expr(na[st]);
+                cp_mark(ns[st]);
+            }
+            case 21 {
+                var target = na[st];
+                if is_ident_kind(nk[target]) {
+                    cp_mark(ns[target]);
+                } else if nk[target] == 9 {
+                    cp_cap_expr(na[target]);
+                    cp_cap_expr(nb[target]);
+                } else {
+                    cp_cap_expr(na[target]);
+                }
+                cp_cap_expr(nb[st]);
+            }
+            case 22 { cp_cap_expr(na[st]); }
+            case 23 { if na[st] >= 0 { cp_cap_expr(na[st]); } }
+            case 24 {
+                cp_cap_expr(na[st]);
+                cp_cap_stmts(nx[nb[st]]);
+                if nc[st] >= 0 { cp_cap_stmts(nx[nc[st]]); }
+            }
+            case 25 {
+                cp_cap_expr(na[st]);
+                cp_cap_stmts(nx[nb[st]]);
+            }
+            case 26 {
+                cp_cap_expr(na[st]);
+                cp_cap_stmts(nx[nb[st]]);
+            }
+            case 34 {
+                cp_cap_stmts(nx[na[st]]);
+                cp_cap_stmts(nx[nb[st]]);
+            }
+            case 32 {
+                cp_cap_expr(na[st]);
+                for cs in nx[st] {
+                    for cv in nx[cs] { cp_cap_expr(cv); }
+                    cp_cap_stmts(nx[nb[cs]]);
+                }
+            }
+            case 29 { cp_cap_stmts(nx[nb[na[st]]]); }
+        }
+    }
+}
+func cp_expr(e) {
+    var k = nk[e];
+    if op_of(k) > 0 || k == 4 || k == 5 || k == 9 {
+        cp_expr(na[e]);
+        cp_expr(nb[e]);
+        return;
+    }
+    switch k {
+        case 8 {
+            var name = ns[e];
+            var builtin = has(BUILTINS, name) || name == "implements";
+            var i = 0;
+            for a in nx[e] {
+                if !cp_param(a) {
+                    if builtin && name == "put" && i == 0 { cp_root(a); }
+                    cp_expr(a);
+                } else if builtin {
+                    if owned_arg(name, i) || (name == "put" && i == 0) { cp_mark(ns[a]); }
+                } else if nc[e] == 1 && i == 0 && receiver_mode(name)[0] {
+                    if receiver_mode(name)[1] { cp_mark(ns[a]); }
+                } else {
+                    var ok = has(OC_FUNCS, name) && i < len(OC_FUNCS[name][0]) && OC_FUNCS[name][0][i][3];
+                    if !ok { cp_mark(ns[a]); }
+                }
+                i = i + 1;
+            }
+        }
+        case 14 { if nn[e] == 1 { cp_mark(ns[na[e]]); } }
+        case 6 { cp_expr(na[e]); }
+        case 7 { cp_expr(na[e]); }
+        case 10 { cp_expr(na[e]); }
+        case 11 { for x in nx[e] { cp_expr(x); } }
+        case 12 {
+            var inits = nx[e];
+            var j = 1;
+            while j < len(inits) {
+                cp_expr(inits[j]);
+                j = j + 2;
+            }
+        }
+        case 13 { cp_cap_stmts(nx[nb[e]]); }
+    }
+}
+func cp_stmts(list) {
+    for st in list {
+        switch nk[st] {
+            case 20 {
+                cp_expr(na[st]);
+                cp_mark(ns[st]);                 // masqué : on reste prudent
+            }
+            case 21 {
+                var target = na[st];
+                if is_ident_kind(nk[target]) {
+                    cp_mark(ns[target]);
+                    cp_expr(nb[st]);
+                } else if nk[target] == 9 {
+                    cp_root(na[target]);
+                    cp_expr(na[target]);
+                    cp_expr(nb[target]);
+                    cp_expr(nb[st]);
+                } else {
+                    cp_root(na[target]);
+                    cp_expr(na[target]);
+                    cp_expr(nb[st]);
+                }
+            }
+            case 23 {
+                if na[st] >= 0 {
+                    if cp_param(na[st]) { cp_mark(ns[na[st]]); } else { cp_expr(na[st]); }
+                }
+            }
+            case 22 { cp_expr(na[st]); }
+            case 24 {
+                cp_expr(na[st]);
+                cp_stmts(nx[nb[st]]);
+                if nc[st] >= 0 { cp_stmts(nx[nc[st]]); }
+            }
+            case 25 {
+                cp_expr(na[st]);
+                cp_stmts(nx[nb[st]]);
+            }
+            case 26 {
+                cp_expr(na[st]);
+                cp_mark(ns[st]);
+                cp_stmts(nx[nb[st]]);
+            }
+            case 34 {
+                cp_stmts(nx[na[st]]);
+                if ns[st] != "" { cp_mark(ns[st]); }
+                cp_stmts(nx[nb[st]]);
+            }
+            case 32 {
+                cp_expr(na[st]);
+                for cs in nx[st] {
+                    for cv in nx[cs] { cp_expr(cv); }
+                    cp_stmts(nx[nb[cs]]);
+                }
+            }
+            case 29 { cp_cap_stmts(nx[nb[na[st]]]); }
+        }
+    }
 }
 
 func oc_check(stmts) bool {
@@ -656,6 +887,11 @@ func oc_check(stmts) bool {
             }
             OC_FTYPES[ns[st]] = ft;
         }
+    }
+    if STRICT {
+        var fds = [];
+        for st in top { if nk[st] == 29 { fds = push(fds, st); } }
+        infer_borrows(fds);
     }
     if STRICT {
         var main_stmts = [];
@@ -720,6 +956,9 @@ func oc_func_body(fnode) {
             top[nx[fnode][i]] = new_binding("unknown", true, sig[2][i]);
         } else {
             top[nx[fnode][i]] = new_binding(param_type(sig[0][i]), false, false);
+            if STRICT && has(OC_PB, str(fnode)) && OC_PB[str(fnode)][i] {
+                top[nx[fnode][i]]["borrowed"] = true;   // seulement lu : emprunté
+            }
         }
         i = i + 1;
     }
@@ -784,7 +1023,10 @@ func oc_stmt(st) {
         case 23 { if na[st] >= 0 { oc_own(na[st]); } }
         case 22 { oc_own(na[st]); }
         case 29 {
-            if !has(OC_FUNCS, ns[st]) { oc_register(st); }
+            if !has(OC_FUNCS, ns[st]) {
+                oc_register(st);
+                if STRICT { infer_borrows([st]); }
+            }
             oc_func_body(na[st]);
         }
         case 24 {
@@ -990,7 +1232,8 @@ func oc_consume(e) {
 //  valeur non copiable ; copies implicites insérées dans l'arbre.
 // =====================================================================
 
-func copy_type(t) bool { return t == "int" || t == "float" || t == "bool" || starts_with(t, "chan"); }
+// Chaînes comprises : immuables, leur copie partage le même texte.
+func copy_type(t) bool { return t == "int" || t == "float" || t == "bool" || t == "string" || starts_with(t, "chan"); }
 
 // Liaison et « extérieure à la fonction en cours » (globale, capture).
 func oc_resolve_outer(name) {
@@ -1415,6 +1658,11 @@ func oc_call(e) {
                 var kw = "ref";
                 if OC_FUNCS[name][0][i][2] { kw = "ref mut"; }
                 oc_err(format("line {}: '{}' expects a reference as argument {} (use {})", nl[e], name, i + 1, kw));
+            }
+            if STRICT && is_ident_kind(nk[a2]) && has_sig && i < len(OC_FUNCS[name][0]) && OC_FUNCS[name][0][i][3] {
+                oc_use(ns[a2], nl[a2]);           // paramètre seulement lu : emprunt implicite
+                i = i + 1;
+                continue;
             }
             oc_own(a2);                           // par valeur : prend la propriété
         }

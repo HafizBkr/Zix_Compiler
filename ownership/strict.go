@@ -73,8 +73,10 @@ var builtinType = map[string]types.Type{
 
 // copyType : valeur copiée (jamais déplacée) — scalaires, et canaux (poignées
 // partagées par conception entre tâches).
+// copyType : types copiés librement en mode strict. Les chaînes en font
+// partie : immuables, leur « copie » partage le même texte (compteur).
 func copyType(t types.Type) bool {
-	return types.IsCopy(t) || strings.HasPrefix(string(t), "chan")
+	return types.IsCopy(t) || t == types.String || strings.HasPrefix(string(t), "chan")
 }
 
 // elemType : type des éléments d'un tableau typé array[T].

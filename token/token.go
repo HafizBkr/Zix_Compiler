@@ -35,6 +35,15 @@ const (
 	PERCENT = "%"
 	BANG    = "!"
 
+	// Affectations composées (réécrites en x = x op v par le parseur)
+	PLUS_ASSIGN    = "+="
+	MINUS_ASSIGN   = "-="
+	STAR_ASSIGN    = "*="
+	SLASH_ASSIGN   = "/="
+	PERCENT_ASSIGN = "%="
+	INC            = "++"
+	DEC            = "--"
+
 	EQ  = "=="
 	NEQ = "!="
 	LT  = "<"

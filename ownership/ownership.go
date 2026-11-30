@@ -56,9 +56,10 @@ type scope struct {
 
 // paramInfo décrit un paramètre pour les contrôles d'emprunt.
 type paramInfo struct {
-	typ types.Type
-	ref bool
-	mut bool
+	typ    types.Type
+	ref    bool
+	mut    bool
+	borrow bool // strict : seulement lu, emprunté à l'appel (voir borrow.go)
 }
 
 // sig est la signature d'une fonction : paramètres et type de retour.
@@ -111,10 +112,12 @@ func (c *Checker) Errors() []string { return c.errors }
 func (c *Checker) Check(prog *ast.Program) bool {
 	// Pré-passe : enregistrer les signatures des fonctions top-level
 	// (permet d'appeler une fonction définie plus bas).
+	var fns []*ast.FunctionDeclaration
 	for _, stmt := range prog.Statements {
 		switch s := stmt.(type) {
 		case *ast.FunctionDeclaration:
 			c.registerFunc(s)
+			fns = append(fns, s)
 		case *ast.StructDeclaration:
 			ft := map[string]types.Type{}
 			for k, f := range s.Fields {
@@ -124,6 +127,9 @@ func (c *Checker) Check(prog *ast.Program) bool {
 			}
 			c.fieldTyps[s.Name] = ft
 		}
+	}
+	if c.Strict {
+		c.inferBorrows(fns)
 	}
 	c.push()
 	if c.Strict {
@@ -316,6 +322,9 @@ func (c *Checker) checkWhile(n *ast.WhileStatement) {
 func (c *Checker) checkFunctionBody(fn *ast.FunctionDeclaration) {
 	if _, ok := c.funcs[fn.Name]; !ok {
 		c.registerFunc(fn)
+		if c.Strict {
+			c.inferBorrows([]*ast.FunctionDeclaration{fn})
+		}
 	}
 	savedFn, savedLast, savedRO := c.funcScope, c.lastUse, c.roDecl
 	defer func() { c.funcScope, c.lastUse, c.roDecl = savedFn, savedLast, savedRO }()
@@ -325,13 +334,16 @@ func (c *Checker) checkFunctionBody(fn *ast.FunctionDeclaration) {
 	}
 	c.push()
 	c.funcScope = c.cur
-	for _, p := range fn.Parameters {
+	for k, p := range fn.Parameters {
 		if p.Ref {
 			// Une référence est Copy (jamais déplacée) ; on note sa mutabilité.
 			b := &binding{typ: types.Unknown, st: live, ref: true, refMut: p.Mut}
 			c.cur.vars[p.Name] = b
 		} else {
 			c.define(p.Name, types.ParamType(p.Type)) // paramètre possédé
+			if s := c.funcs[fn.Name]; c.Strict && k < len(s.params) && s.params[k].borrow {
+				c.cur.vars[p.Name].borrowed = true // seulement lu : emprunté à l'appelant
+			}
 		}
 	}
 	for _, s := range fn.Body.Statements {
@@ -657,6 +669,10 @@ func (c *Checker) analyzeCall(call *ast.CallExpression) {
 					kw = "ref mut"
 				}
 				c.errorf("line %d: '%s' expects a reference as argument %d (use %s)", call.Line, call.Callee, idx+1, kw)
+			}
+			if id, ok := a.(*ast.Identifier); ok && c.Strict && hasSig && idx < len(s.params) && s.params[idx].borrow {
+				c.useVar(id.Name, id.Line) // paramètre seulement lu : emprunt implicite
+				continue
 			}
 			call.Arguments[idx], _ = c.own(a) // argument par valeur : prend la propriété
 		}
