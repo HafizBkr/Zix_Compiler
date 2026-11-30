@@ -1,0 +1,7 @@
+Ownership errors:
+  - line 5: use of 'a' after it was moved (moved at line 4)
+  - line 9: use of 'd' after it was moved (moved at line 8)
+  - line 13: use of 'm' after it was moved (moved at line 11)
+  - line 16: cannot modify 'e': it is captured by a closure (line 15)
+  - line 19: use of 'n' after it was moved (moved at line 18)
+  - line 21: a borrow cannot be stored or returned (ref r)

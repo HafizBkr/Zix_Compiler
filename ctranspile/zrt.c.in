@@ -406,9 +406,54 @@ static void zchan_free(void *c);
 static void zdrop_heap(V v);
 /* Libère une valeur : rien pour un scalaire (chemin rapide, en ligne). */
 static inline void zdrop(V v) { if (zheap(v)) zdrop_heap(v); }
+/* ------------------------------------------------- collecteur de cycles
+ * Suppression d'essai synchrone (Bacon & Rajan 2001). Un conteneur dont le
+ * compteur baisse sans atteindre 0 est une racine possible d'un cycle : il
+ * est mis en tampon (violet). Quand le tampon est plein :
+ *   MarkRoots    : chaque racine violette est grisée ; pour chaque arête
+ *                  interne, le compteur de la cible baisse (MarkGray) ;
+ *   ScanRoots    : un gris au compteur > 0 a une référence externe (pile C,
+ *                  globale, constante) : lui et ses descendants redeviennent
+ *                  noirs, compteurs rétablis (ScanBlack) ; les autres blancs ;
+ *   CollectRoots : les blancs ne sont référencés que par des blancs : libérés.
+ * Seuls les conteneurs (tableau, map, struct, fonction, cellule, canal) non
+ * immortels sont parcourus : chaînes et boîtes ZPTR n'ont pas d'arête sortante
+ * possédée, elles sont rendues normalement par leur propriétaire blanc.
+ * Un objet libéré normalement pendant qu'il est en tampon y est remplacé par
+ * une entrée vide (ou retiré s'il est le dernier) : sa mémoire est rendue tout
+ * de suite. Dans ZHdr.kind : couleur (bits 8-9), drapeau « en tampon »
+ * (bit 10), position dans le tampon (bits 16 et suivants). */
+enum { ZCC_BLACK = 0, ZCC_GRAY = 1, ZCC_WHITE = 2, ZCC_PURPLE = 3 };
+#define ZCC_COLOR(h) ((int)(((h)->kind >> 8) & 3))
+#define ZCC_SETCOLOR(h, c) ((h)->kind = ((h)->kind & ~(int64_t)0x300) | ((int64_t)(c) << 8))
+#define ZCC_BUF ((int64_t)1 << 10)
+#define ZCC_UNBUF(h) ((h)->kind &= (int64_t)0xFFFF & ~ZCC_BUF)
+#define ZCC_IMMORTAL ((int64_t)1 << 59)
+#define ZCC_MIN 10000
+static V *zcc_roots; static int64_t zcc_n, zcc_cap, zcc_limit = ZCC_MIN;
+static V *zcc_stk; static int64_t zcc_sn, zcc_scap;     /* pile de parcours */
+static V *zcc_stk2; static int64_t zcc_sn2, zcc_scap2;  /* pile de ScanBlack */
+static int zcc_release;                    /* > 0 : libération en cours (pas de passage) */
+static int zcc_running;
+static int64_t zcc_work;                   /* objets parcourus pendant le passage */
+static inline int zcc_container(ZTag t) { return t >= ZARR && t <= ZCHAN && t != ZPTR; }
+static inline int zcc_trav(V t) { return zcc_container(t.t) && ZHDR(t.u.p)->rc < ZCC_IMMORTAL; }
+static void zcc_collect(void);
+static void zcc_possible_root(V v, ZHdr *h) {
+    ZCC_SETCOLOR(h, ZCC_PURPLE);
+    if (h->kind & ZCC_BUF) return;
+    h->kind = (h->kind & 0xFFFF) | ZCC_BUF | (zcc_n << 16);
+    if (zcc_n == zcc_cap) { zcc_cap = zcc_cap ? zcc_cap * 2 : 1024; zcc_roots = realloc(zcc_roots, (size_t)zcc_cap * sizeof(V)); }
+    zcc_roots[zcc_n++] = v;
+    if (zcc_n >= zcc_limit && !zcc_release && !zcc_running) zcc_collect();
+}
 static void zdrop_heap(V v) {
     ZHdr *h = ZHDR(v.u.p);
-    if (--h->rc > 0) return;
+    if (--h->rc > 0) {
+        if (zcc_container(v.t) && h->rc < ZCC_IMMORTAL) zcc_possible_root(v, h);
+        return;
+    }
+    zcc_release++;
     switch (v.t) {
     case ZSTR: zfree_raw(ZS(v)->off); break;
     case ZARR: { ZArr *a = ZA(v); for (int64_t i = 0; i < a->len; i++) zdrop(a->items[i]); zfree_raw(a->items); break; }
@@ -427,7 +472,128 @@ static void zdrop_heap(V v) {
     case ZCHAN: zchan_free(v.u.p); break;
     default: break;                        /* ZPTR : la boîte seule */
     }
+    zcc_release--;
+    if (h->kind & ZCC_BUF) {               /* retiré du tampon des racines */
+        int64_t i = h->kind >> 16;
+        if (i == zcc_n - 1) zcc_n--; else zcc_roots[i].t = ZNULL;
+    }
     zfree_raw(v.u.p);
+}
+static void zchan_cc_each(void *c, void (*fn)(V));
+static void zchan_cc_free(void *c);
+/* Applique fn à chaque enfant possédé de v (chaînes comprises). */
+static void zcc_each(V v, void (*fn)(V)) {
+    switch (v.t) {
+    case ZARR: { ZArr *a = ZA(v); for (int64_t i = 0; i < a->len; i++) fn(a->items[i]); break; }
+    case ZMAP: {
+        ZMap *m = ZM(v);
+        for (int64_t i = 0; i < m->n; i++) { V k; k.t = ZSTR; k.u.p = m->keys[i]; fn(k); fn(m->vals[i]); }
+        break;
+    }
+    case ZSTRUCT: { ZStruct *st = v.u.p; for (int64_t i = 0; i < st->n; i++) fn(st->vals[i]); break; }
+    case ZFUNC: {
+        ZFunc *f = v.u.p;
+        for (int64_t i = 0; i < f->nfree; i++) { V c; c.t = ZCELL; c.u.p = f->free[i]; fn(c); }
+        break;
+    }
+    case ZCELL: fn(((ZCell *)v.u.p)->v); break;
+    case ZCHAN: zchan_cc_each(v.u.p, fn); break;
+    default: break;
+    }
+}
+static inline void zcc_push(V v) {
+    if (zcc_sn == zcc_scap) { zcc_scap = zcc_scap ? zcc_scap * 2 : 1024; zcc_stk = realloc(zcc_stk, (size_t)zcc_scap * sizeof(V)); }
+    zcc_stk[zcc_sn++] = v;
+}
+static inline void zcc_push2(V v) {
+    if (zcc_sn2 == zcc_scap2) { zcc_scap2 = zcc_scap2 ? zcc_scap2 * 2 : 1024; zcc_stk2 = realloc(zcc_stk2, (size_t)zcc_scap2 * sizeof(V)); }
+    zcc_stk2[zcc_sn2++] = v;
+}
+/* MarkGray : chaque arête interne est décomptée une fois (source grisée). */
+static void zcc_gray_child(V t) {
+    if (!zcc_trav(t)) return;
+    ZHdr *h = ZHDR(t.u.p); h->rc--;
+    if (ZCC_COLOR(h) != ZCC_GRAY) { ZCC_SETCOLOR(h, ZCC_GRAY); zcc_push(t); }
+}
+static void zcc_mark_gray(V s) {
+    ZHdr *h = ZHDR(s.u.p);
+    if (ZCC_COLOR(h) == ZCC_GRAY) return;
+    ZCC_SETCOLOR(h, ZCC_GRAY); zcc_push(s);
+    while (zcc_sn) { V n = zcc_stk[--zcc_sn]; zcc_work++; zcc_each(n, zcc_gray_child); }
+}
+/* ScanBlack : chaque arête d'un objet re-noirci est recomptée une fois. */
+static void zcc_black_child(V t) {
+    if (!zcc_trav(t)) return;
+    ZHdr *h = ZHDR(t.u.p); h->rc++;
+    if (ZCC_COLOR(h) != ZCC_BLACK) { ZCC_SETCOLOR(h, ZCC_BLACK); zcc_push2(t); }
+}
+static void zcc_scan_black(V s) {
+    ZCC_SETCOLOR(ZHDR(s.u.p), ZCC_BLACK); zcc_push2(s);
+    while (zcc_sn2) { V n = zcc_stk2[--zcc_sn2]; zcc_each(n, zcc_black_child); }
+}
+static void zcc_scan_child(V t) { if (zcc_trav(t)) zcc_push(t); }
+static void zcc_scan(V s) {
+    zcc_push(s);
+    while (zcc_sn) {
+        V n = zcc_stk[--zcc_sn]; ZHdr *h = ZHDR(n.u.p);
+        if (ZCC_COLOR(h) != ZCC_GRAY) continue;
+        if (h->rc > 0) zcc_scan_black(n);
+        else { ZCC_SETCOLOR(h, ZCC_WHITE); zcc_each(n, zcc_scan_child); }
+    }
+}
+/* Blancs à libérer : rassemblés d'abord (marqués noirs : une seule fois),
+ * libérés ensuite, pour ne jamais lire l'en-tête d'un objet déjà rendu. */
+static V *zcc_white; static int64_t zcc_wn, zcc_wcap;
+static void zcc_white_child(V t) {
+    if (!zcc_trav(t)) return;
+    ZHdr *h = ZHDR(t.u.p);
+    if (ZCC_COLOR(h) != ZCC_WHITE) return;
+    ZCC_SETCOLOR(h, ZCC_BLACK); zcc_push(t);
+}
+static void zcc_collect_white(V s) {
+    zcc_white_child(s);
+    while (zcc_sn) {
+        V n = zcc_stk[--zcc_sn];
+        if (zcc_wn == zcc_wcap) { zcc_wcap = zcc_wcap ? zcc_wcap * 2 : 1024; zcc_white = realloc(zcc_white, (size_t)zcc_wcap * sizeof(V)); }
+        zcc_white[zcc_wn++] = n;
+        zcc_each(n, zcc_white_child);
+    }
+}
+/* Enfant d'un blanc : un conteneur parcouru est blanc (libéré ici) ou noir
+ * (l'arête est déjà décomptée par MarkGray) ; le reste est rendu normalement. */
+static void zcc_drop_untraced(V t) { if (!zcc_trav(t)) zdrop(t); }
+static void zcc_free_node(V v) {           /* mémoire propre, sans les enfants */
+    switch (v.t) {
+    case ZARR: zfree_raw(ZA(v)->items); break;
+    case ZMAP: zfree_raw(ZM(v)->keys); zfree_raw(ZM(v)->vals); zfree_raw(ZM(v)->idx); break;
+    case ZSTRUCT: zfree_raw(((ZStruct *)v.u.p)->vals); break;
+    case ZFUNC: zfree_raw(((ZFunc *)v.u.p)->free); break;
+    case ZCHAN: zchan_cc_free(v.u.p); break;
+    default: break;
+    }
+    zfree_raw(v.u.p);
+}
+static void zcc_collect(void) {
+    zcc_running = 1; zcc_work = 0;
+    int64_t n = 0;
+    for (int64_t i = 0; i < zcc_n; i++) {                  /* MarkRoots */
+        V s = zcc_roots[i];
+        if (s.t == ZNULL) continue;                         /* libéré entre-temps */
+        ZHdr *h = ZHDR(s.u.p);
+        if (ZCC_COLOR(h) == ZCC_PURPLE) { zcc_mark_gray(s); zcc_roots[n++] = s; }
+        else ZCC_UNBUF(h);
+    }
+    for (int64_t i = 0; i < n; i++) zcc_scan(zcc_roots[i]);   /* ScanRoots */
+    for (int64_t i = 0; i < n; i++) ZCC_UNBUF(ZHDR(zcc_roots[i].u.p));
+    zcc_wn = 0;                                             /* CollectRoots */
+    for (int64_t i = 0; i < n; i++) zcc_collect_white(zcc_roots[i]);
+    zcc_n = 0;
+    for (int64_t i = 0; i < zcc_wn; i++) zcc_each(zcc_white[i], zcc_drop_untraced);
+    for (int64_t i = 0; i < zcc_wn; i++) zcc_free_node(zcc_white[i]);
+    /* Seuil adaptatif : un passage peu productif double le seuil. */
+    if (zcc_wn * 8 < zcc_work) zcc_limit *= 2;
+    else if (zcc_limit > ZCC_MIN && zcc_wn * 2 > zcc_work) zcc_limit /= 2;
+    zcc_running = 0;
 }
 /* Copie partagée d'éléments (le nouveau conteneur en devient copropriétaire). */
 static V zr_array_shared(int64_t n, const V *items) {
@@ -1960,6 +2126,17 @@ static void zchan_free(void *p) {
     ZChan *c = p;
     for (int64_t i = 0; i < c->n; i++) zdrop(c->buf[i]);
     zfree_raw(c->buf); zdrop(c->elem);
+    for (ZWaiter *w; (w = zq_take(&c->rq, &c->rq_tail));) if (w->sel) zwaiter_release(w);
+}
+/* Collecteur de cycles : enfants possédés d'un canal, puis sa mémoire propre. */
+static void zchan_cc_each(void *p, void (*fn)(V)) {
+    ZChan *c = p;
+    for (int64_t i = 0; i < c->n; i++) fn(c->buf[i]);
+    fn(c->elem);
+}
+static void zchan_cc_free(void *p) {
+    ZChan *c = p;
+    zfree_raw(c->buf);
     for (ZWaiter *w; (w = zq_take(&c->rq, &c->rq_tail));) if (w->sel) zwaiter_release(w);
 }
 ZB(channel) {

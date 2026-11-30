@@ -324,7 +324,11 @@ variable déplacée est vidée (pas de double libération) ; si une erreur est
 rattrapée par `try`, les valeurs des fonctions traversées sont libérées. Un
 compteur n'intervient que pour les valeurs immuables ou partagées par nature
 (chaînes, closures, variables capturées) — et, en mode partagé, pour toutes les
-valeurs (comptage de références : seuls les cycles ne sont pas libérés).
+valeurs. Les **cycles** (closure qui se capture, structures qui se
+référencent) sont libérés par un détecteur de cycles synchrone (suppression
+d'essai, Bacon-Rajan) : il n'examine que les conteneurs dont le compteur a
+baissé sans atteindre 0, jamais tout le tas ; test de 100 000 cycles : 4,5 Mo
+au lieu de 276 Mo.
 Vérifié par AddressSanitizer (aucun accès invalide, aucune fuite) sur 24
 programmes. Comparé à l'ancien GC : mémoire de 1,6 à 3,5 Mo au lieu de 13 à
 15 Mo sur les tests de charge, 2 à 3× plus rapide ; `zix.zix` compilé en C se

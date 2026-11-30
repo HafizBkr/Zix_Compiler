@@ -325,7 +325,11 @@ on reassignment, or when a temporary is not used; a moved variable is cleared
 (no double free); if an error is caught by `try`, the values of the functions
 unwound are freed. A counter is only involved for immutable or inherently
 shared values (strings, closures, captured variables) — and, in shared mode,
-for all values (reference counting: only cycles are not freed). Checked with
+for all values. **Cycles** (a closure capturing itself, structures referencing
+each other) are freed by a synchronous cycle detector (trial deletion,
+Bacon-Rajan): it only examines containers whose counter dropped without
+reaching 0, never the whole heap; test with 100,000 cycles: 4.5 MB instead of
+276 MB. Checked with
 AddressSanitizer (no invalid access, no leak) on 24 programs. Compared to the
 former GC: 1.6 to 3.5 MB of memory instead of 13 to 15 MB on the stress tests,
 2 to 3× faster; `zix.zix` compiled to C checks itself in 0.05 s / 11 MB

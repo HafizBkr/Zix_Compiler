@@ -1069,3 +1069,10 @@ Changement majeur de sémantique : **propriété unique par défaut**.
 - Mesures (C, ancien GC → sans GC) : test de charge 0,16 s / 13 Mo → 0,08 s / 1,7 Mo ; concurrence 0,21 s / 14 Mo → 0,06 s / 2,2 Mo ; zix.zix -check zix.zix 0,09 s / 41 Mo → 0,05 s / 11 Mo ; fib(34) 0,06 s → 0,07 s.
 - AddressSanitizer : 24 programmes sans accès invalide ni fuite (`TestNoGC`).
 - Exemples portés (récepteurs `ref`/`ref mut`, `clone`).
+
+## v2.1.0 (en cours)
+
+- Cycles libérés dans le binaire C : détecteur synchrone (suppression d'essai, Bacon-Rajan), limité aux conteneurs dont le compteur baisse ; 100 000 cycles : 4,5 Mo au lieu de 276 Mo, ASan propre.
+- Moins de copies implicites en mode strict : déplacement à la dernière utilisation, `s.f = push(s.f, x)` en place (20 000 ajouts : 1,71 s → 0 s), extraction lue seulement sans copie.
+- `zix -migrate` et indications dans les erreurs d'ownership strictes.
+- La référence de test `examples/strict_errors/partage.out` est versionnée (elle était exclue par `*.out`).
