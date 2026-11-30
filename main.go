@@ -31,6 +31,7 @@ import (
 	"hafizbkrcompiler/object"
 	"hafizbkrcompiler/ownership"
 	"hafizbkrcompiler/parser"
+	"hafizbkrcompiler/pkg"
 	"hafizbkrcompiler/token"
 	"hafizbkrcompiler/transpile"
 	"hafizbkrcompiler/vm"
@@ -43,6 +44,13 @@ import (
 var runtimeFS embed.FS
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "get" { // zix get <git-url> [nom]
+		if err := pkg.Get(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "zix get: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	showTokens := flag.Bool("tokens", false, "print tokens and exit")
 	showAST := flag.Bool("ast", false, "print the AST and exit")
 	checkOnly := flag.Bool("check", false, "stop after semantic analysis")
@@ -371,6 +379,15 @@ func collectStructNames(path string, scanned, names map[string]bool) {
 	}
 }
 
+// resolveImport : `import "x.zix"` est relatif au fichier importateur ;
+// `import "nom"` (sans .zix) désigne un paquet installé par `zix get`.
+func resolveImport(dir, path string) (string, error) {
+	if pkg.IsPackageImport(path) {
+		return pkg.Resolve(path)
+	}
+	return filepath.Join(dir, path), nil
+}
+
 // loadModule charge un module importé ; avec un alias, ses noms de premier
 // niveau (fonctions, variables) sont préfixés (m__nom) : `m.nom` y accède, et
 // ils n'entrent jamais en collision avec ceux du programme.
@@ -400,7 +417,11 @@ func loadModule(path, alias string, seen, structNames map[string]bool) ([]ast.St
 	var out []ast.Statement
 	for _, s := range prog.Statements {
 		if imp, ok := s.(*ast.ImportStatement); ok {
-			sub, errs := loadModule(filepath.Join(filepath.Dir(path), imp.Path), imp.Alias, seen, structNames)
+			ipath, err := resolveImport(filepath.Dir(path), imp.Path)
+			if err != nil {
+				return nil, []string{err.Error()}
+			}
+			sub, errs := loadModule(ipath, imp.Alias, seen, structNames)
 			if len(errs) > 0 {
 				return nil, errs
 			}
@@ -463,7 +484,11 @@ func loadFile(path string, seen, structNames map[string]bool) ([]ast.Statement, 
 	var out []ast.Statement
 	for _, s := range prog.Statements {
 		if imp, ok := s.(*ast.ImportStatement); ok {
-			sub, errs := loadModule(filepath.Join(dir, imp.Path), imp.Alias, seen, structNames)
+			ipath, err := resolveImport(dir, imp.Path)
+			if err != nil {
+				return nil, []string{err.Error()}
+			}
+			sub, errs := loadModule(ipath, imp.Alias, seen, structNames)
 			if len(errs) > 0 {
 				return nil, errs
 			}

@@ -306,6 +306,21 @@ print(geo.aire(2.0), geo.PI);
 
 Les structs et énums d'un module restent globales.
 
+**Paquets.** `zix get <url-git> [nom]` clone le dépôt (`git clone --depth 1`)
+dans `~/.zix/pkg/<nom>` (la variable `ZIX_PATH` remplace `~/.zix` ; le nom
+par défaut est celui du dépôt sans `.git`) et l'ajoute au fichier `zix.mod`
+du répertoire courant (une ligne `nom url` par dépendance). `zix get` sans
+argument installe tout ce que liste `zix.mod`. Un import sans `.zix` désigne
+un paquet et charge son `main.zix` :
+
+```zix
+import "mathx" as m;      // ~/.zix/pkg/mathx/main.zix
+print(m.carre(4));
+```
+
+Si le paquet est absent : `package mathx not installed (run: zix get <url>)`.
+L'interpréteur auto-hébergé (`selfhost/zix.zix`) ne gère pas les paquets.
+
 ---
 
 ## 12. Bibliothèque standard

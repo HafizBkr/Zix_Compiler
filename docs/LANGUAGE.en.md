@@ -310,6 +310,21 @@ print(geo.area(2.0), geo.PI);
 
 A module's structs and enums remain global.
 
+**Packages.** `zix get <git-url> [name]` clones the repository
+(`git clone --depth 1`) into `~/.zix/pkg/<name>` (the `ZIX_PATH` variable
+replaces `~/.zix`; the name defaults to the repo name without `.git`) and
+records it in `zix.mod` in the current directory (one `name url` line per
+dependency). `zix get` with no argument installs everything listed in
+`zix.mod`. An import without `.zix` names a package and loads its `main.zix`:
+
+```zix
+import "mathx" as m;      // ~/.zix/pkg/mathx/main.zix
+print(m.square(4));
+```
+
+If the package is missing: `package mathx not installed (run: zix get <url>)`.
+The self-hosted interpreter (`selfhost/zix.zix`) does not support packages.
+
 ---
 
 ## 12. Standard library
