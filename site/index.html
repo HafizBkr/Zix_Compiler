@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zix — une valeur, un propriétaire</title>
+<meta name="description" content="Zix : un petit langage qui se lit comme une recette et range sa mémoire tout seul. Garanti sans ramasse-miettes.">
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+<style>
+	/* Terminal de démonstration (toujours sombre, comme un vrai terminal). */
+	.term { --hl-k: #c792ea; --hl-s: #a5e075; --hl-n: #ffb454; --hl-c: #5f6f66; --hl-t: #6cb8ff; --hl-b: #ff8fc7; --hl-f: #82aaff;
+		border: 1px solid #1f2723; border-radius: 8px; background: #111513; color: #cfdad3; margin: 24px 0;
+		box-shadow: 0 14px 40px rgba(0, 0, 0, 0.18); overflow: hidden; }
+	.term-bar { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-bottom: 1px solid #1f2723; color: #6f7f76; font: 13px var(--mono); }
+	.term-bar i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+	.term-bar i:nth-child(1) { background: #ff5f57; } .term-bar i:nth-child(2) { background: #febc2e; } .term-bar i:nth-child(3) { background: #28c840; }
+	.term-bar span { margin-left: 8px; }
+	.term-bar button { margin-left: auto; background: none; border: 1px solid #1f2723; color: #6f7f76; font: 12px var(--mono); padding: 2px 8px; border-radius: 3px; cursor: pointer; }
+	.term-bar button:hover { color: #cfdad3; }
+	.term-body { margin: 0; border: 0; border-radius: 0; background: none; color: #cfdad3; padding: 14px 18px; height: 430px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow: auto; }
+	.term .ps1 { color: #4ff0a8; } .term .ps1 b { color: #6cb8ff; font-weight: 400; }
+	.term .err { color: #ff6b6b; } .term .hint { color: #6f7f76; }
+	.term .typing::after { content: "▋"; color: #4ff0a8; animation: blink 1s steps(1) infinite; }
+	@keyframes blink { 50% { opacity: 0; } }
+	@media (prefers-reduced-motion: reduce) { .term .typing::after { animation: none; } }
+	@media (max-width: 700px) { .term-body { height: 360px; font-size: 12px; padding: 12px 14px; } }
+</style>
+</head>
+<body>
+<header class="top">
+	<a class="brand" href="./">Zi<span>x</span></a>
+	<nav>
+		<a class="on" href="./">Accueil</a>
+		<a href="play/">Playground</a>
+		<a id="nav-docs" href="docs/">Documentation</a>
+		<a href="#installer">Installer</a>
+	</nav>
+	<div class="spacer"></div>
+	<a class="btn" id="feedback" href="@FEEDBACK_URL@">Donner un retour</a>
+</header>
+
+<main class="page">
+	<h1>Une valeur, un propriétaire.<br>Fini la garde alternée.</h1>
+	<p class="lead">Zix est un petit langage qui se lit comme une recette et range sa
+	mémoire tout seul. Il refuse tes bêtises à la compilation, pour que tu puisses
+	en faire ailleurs.</p>
+	<p class="muted">Garanti sans ramasse-miettes : chez nous, on ne mange pas au-dessus du clavier.</p>
+	<div class="cta">
+		<a class="btn primary" id="cta-play" href="play/">Essayer dans le navigateur</a>
+		<a class="btn" href="#installer">Installer Zix</a>
+		<a class="btn" href="docs/">Lire le guide</a>
+	</div>
+	<p class="muted" style="font-size:14px">Version @VERSION@</p>
+
+	<div class="term" aria-label="Démonstration dans un terminal">
+		<div class="term-bar"><i></i><i></i><i></i><span>~/chats — zsh</span><button id="replay" type="button">↻ rejouer</button></div>
+		<pre class="term-body" id="term"></pre>
+	</div>
+
+	<div class="cols">
+		<div class="card"><h3>Lisible</h3><p>Si tu sais lire une recette, tu sais lire du Zix. Structs, méthodes, interfaces, closures, <code>try</code>/<code>catch</code>.</p></div>
+		<div class="card"><h3>Sûr</h3><p>Le compilateur dit « non » avant que ta prod dise « aïe ». Propriété unique, emprunts <code>ref</code> et <code>ref mut</code>.</p></div>
+		<div class="card"><h3>Rapide</h3><p>Compilé en C, il finit ses boucles avant que ton café refroidisse.</p></div>
+		<div class="card"><h3>Concurrent</h3><p><code>spawn</code>, canaux, <code>select</code> : des tâches qui avancent en parallèle. Contrairement à certaines réunions.</p></div>
+	</div>
+
+	<h2 id="installer">Installer</h2>
+	<p>Un seul fichier, <code>zix</code>, contient le langage entier et ses quatre modes d'exécution.</p>
+	<div class="tabs" role="tablist">
+		<button class="on" data-tab="unix">Linux / macOS</button>
+		<button data-tab="win">Windows (PowerShell)</button>
+	</div>
+<pre data-pane="unix" id="install-cmd"><code>curl -fsSL @SITE_URL@/install.sh | sh</code></pre>
+<pre data-pane="win" hidden><code>irm @SITE_URL@/install.ps1 | iex</code></pre>
+	<p>Le script installe <code>zix</code> dans <code>~/.local/bin</code> (Windows :
+	<code>%LOCALAPPDATA%\zix</code>, ajouté au PATH) et vérifie son empreinte SHA-256.
+	Ensuite :</p>
+<pre><code>zix -version
+zix bonjour.zix          # exécute un programme
+zix                      # REPL interactif (Ctrl-D pour quitter)</code></pre>
+
+	<h3>Téléchargement manuel</h3>
+	<table>
+		<thead><tr><th>Système</th><th>Fichier</th></tr></thead>
+		<tbody>
+			<tr><td>Linux x86-64</td><td><a href="dl/zix-linux-amd64">zix-linux-amd64</a></td></tr>
+			<tr><td>Linux ARM64</td><td><a href="dl/zix-linux-arm64">zix-linux-arm64</a></td></tr>
+			<tr><td>macOS Apple Silicon</td><td><a href="dl/zix-darwin-arm64">zix-darwin-arm64</a></td></tr>
+			<tr><td>macOS Intel</td><td><a href="dl/zix-darwin-amd64">zix-darwin-amd64</a></td></tr>
+			<tr><td>Windows x86-64</td><td><a href="dl/zix-windows-amd64.exe">zix-windows-amd64.exe</a></td></tr>
+		</tbody>
+	</table>
+	<p class="muted">Empreintes : <a href="dl/SHA256SUMS">SHA256SUMS</a>. Sous Linux et macOS :
+	<code>chmod +x zix-* &amp;&amp; mv zix-* ~/.local/bin/zix</code>.</p>
+
+	<h2>Quatre façons d'exécuter</h2>
+	<table id="modes">
+		<thead><tr><th>Commande</th><th>Mode</th><th>Il faut</th></tr></thead>
+		<tbody>
+			<tr><td><code>zix prog.zix</code></td><td>Interpréteur</td><td>rien</td></tr>
+			<tr><td><code>zix -vm prog.zix</code></td><td>Machine virtuelle (bytecode), plus rapide</td><td>rien</td></tr>
+			<tr><td><code>zix -build prog.zix -o prog</code></td><td>Exécutable natif via Go</td><td><a href="https://go.dev/dl/">Go 1.23+</a></td></tr>
+			<tr><td><code>zix -build -c prog.zix -o prog</code></td><td>Exécutable natif via C, sans ramasse-miettes</td><td>gcc ou clang (Linux, macOS)</td></tr>
+		</tbody>
+	</table>
+	<p>Les quatre modes donnent la même sortie. Autres outils : <code>zix -check</code>
+	(vérifier sans exécuter), <code>zix -fmt</code> (reformater), <code>zix -c</code> /
+	<code>zix -go</code> (voir le code généré).</p>
+
+	<h2>Pour aller plus loin</h2>
+	<div class="cols">
+		<a class="card" href="docs/?doc=LANGUAGE" style="text-decoration:none;color:inherit"><h3>Guide du langage</h3><p>Toute la syntaxe, la mémoire, la concurrence, la bibliothèque.</p></a>
+		<a class="card" href="docs/?doc=TESTER" style="text-decoration:none;color:inherit"><h3>Tester Zix</h3><p>Quoi essayer en 30 minutes et comment signaler un problème.</p></a>
+		<a class="card" href="@FEEDBACK_URL@" style="text-decoration:none;color:inherit"><h3>Donner un retour</h3><p>Un bug, un message obscur, une idée : dis-le nous.</p></a>
+	</div>
+</main>
+<footer class="foot">Zix @VERSION@</footer>
+<script src="zixhl.js"></script>
+<script src="tour.js"></script>
+<script>
+(() => {
+	// ------------------------------------------------ terminal de démonstration
+	const CHAT = `struct Chat { nom string, vies int }
+func miaule(c Chat) { print(c.nom, "a encore", c.vies, "vies"); }
+
+var felix = Chat{nom: "Félix", vies: 9};
+miaule(felix);
+felix.vies -= 1;     // il a croisé un aspirateur
+miaule(felix);`;
+	const OUPS = `var croquettes = ["poulet", "thon"];
+var gamelle = croquettes;
+print(croquettes);`;
+	const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+	// [commande tapée, sortie (HTML), pause après]
+	const SCRIPT = [
+		["cat chat.zix", zixHighlight(CHAT), 700],
+		["zix chat.zix", "Félix a encore 9 vies\nFélix a encore 8 vies", 900],
+		["zix -build -c chat.zix -o chat && ./chat", "Félix a encore 9 vies\nFélix a encore 8 vies", 900],
+		["cat oups.zix", zixHighlight(OUPS), 600],
+		["zix oups.zix", '<span class="err">Ownership errors:\n  - line 3: use of \'croquettes\' after it was moved (moved at line 2)</span>\n' +
+			'<span class="hint">hint: an array, map, struct or closure has a single owner. Keep a copy with\n      clone(a), or lend it: declare the parameter `p ref T` and call f(ref a).</span>', 1100],
+		['echo "le compilateur a raison, comme d\'hab"', "le compilateur a raison, comme d'hab", 400],
+	];
+	const term = document.getElementById("term");
+	const PS1 = '<span class="ps1">felix@chats <b>~</b> $</span> ';
+	const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+	let run = 0;
+	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+	async function play() {
+		const me = ++run;
+		let html = "";
+		for (const [cmd, out, pause] of SCRIPT) {
+			if (reduce) { html += PS1 + esc(cmd) + "\n" + out + "\n"; continue; }
+			let typed = "";
+			for (const ch of cmd) {
+				if (me !== run) return;
+				typed += ch;
+				term.innerHTML = html + PS1 + '<span class="typing">' + esc(typed) + "</span>";
+				await sleep(28 + Math.random() * 45);
+			}
+			await sleep(280);
+			html += PS1 + esc(cmd) + "\n" + out + "\n";
+			term.innerHTML = html + PS1 + '<span class="typing"></span>';
+			term.scrollTop = term.scrollHeight;
+			await sleep(pause);
+		}
+		if (me === run) term.innerHTML = html + PS1 + '<span class="typing"></span>';
+	}
+	document.getElementById("replay").onclick = play;
+	// démarre quand le terminal devient visible
+	new IntersectionObserver((es, obs) => { if (es[0].isIntersecting) { obs.disconnect(); play(); } }, { threshold: 0.3 }).observe(term);
+
+})();
+	document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+		document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+		document.querySelectorAll("[data-pane]").forEach((p) => p.hidden = p.dataset.pane !== b.dataset.tab);
+	});
+</script>
+<script>
+ZixTour.setup("accueil", [
+	{ title: "Bienvenue sur Zix", text: "Une visite de 30 secondes pour savoir où cliquer. Les flèches du clavier marchent aussi ; Échap pour quitter." },
+	{ el: ".term", side: "top", title: "Zix en action", text: "Ce terminal montre un vrai programme : il s'exécute, se compile en C, puis une erreur que le compilateur attrape avant qu'elle ne fasse de dégâts." },
+	{ el: "#cta-play", side: "bottom", title: "Essayer sans rien installer", text: "Le plus rapide pour commencer : le playground exécute Zix directement dans ton navigateur." },
+	{ el: "#install-cmd", side: "bottom", title: "L'installer en une commande", text: "Copie cette ligne dans un terminal. Sous Windows, prends l'onglet « Windows (PowerShell) » juste au-dessus." },
+	{ el: "#modes", side: "top", title: "Quatre façons d'exécuter", text: "Le même programme tourne avec l'interpréteur, la machine virtuelle, ou compilé en exécutable (via Go ou en C)." },
+	{ el: "#nav-docs", side: "bottom", title: "Le guide du langage", text: "Toute la syntaxe, la mémoire (propriété, emprunts), la concurrence et la bibliothèque." },
+	{ el: "#feedback", side: "bottom", title: "Ton avis compte", text: "Un bug, un message d'erreur obscur, une idée : clique ici. C'est le but du test." },
+	{ title: "Prêt ?", text: "Direction le playground : une autre petite visite t'y attend. Le bouton « ? » en bas à droite relance cette visite." },
+], { auto: true, done: { label: "Ouvrir le playground →", href: "play/" } });
+</script>
+</body>
+</html>

@@ -1,0 +1,152 @@
+// Commande zix-site : assemble le site public de Zix (accueil, playground,
+// documentation, scripts d'installation) dans un dossier prêt à publier
+// (GitHub Pages ou tout hébergement statique). Appelée par `make site`, qui
+// construit avant zix.wasm et les binaires (dist/).
+//
+//	go run ./cmd/zix-site -out public -url https://exemple.org/zix \
+//	    -feedback https://exemple.org/retours -version 2.1.0 -wasm build/zix.wasm -dist dist
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// Exemples proposés dans le playground (fichier, titre, fichiers importés).
+var examples = []struct {
+	file, title string
+	extra       []string
+}{
+	{"emprunts.zix", "Propriété et emprunts", nil},
+	{"structs.zix", "Structures", nil},
+	{"methods.zix", "Méthodes", nil},
+	{"interfaces.zix", "Interfaces", []string{"formes.zix"}},
+	{"tableaux_types.zix", "Tableaux typés", nil},
+	{"affectations.zix", "Affectations composées (+=, ++)", nil},
+	{"features.zix", "Énumérations, maps, logique", nil},
+	{"loops.zix", "Boucles", nil},
+	{"concurrence.zix", "Concurrence : tâches et canaux", nil},
+	{"parallele.zix", "Parallélisme (parallel_map)", nil},
+	{"boucles_natives.zix", "Boucles numériques", nil},
+	{"copies.zix", "Moins de copies", nil},
+	{"mini_lexer.zix", "Un lexer écrit en Zix", nil},
+	{"showcase.zix", "Vitrine", nil},
+}
+
+func main() {
+	out := flag.String("out", "public", "dossier de sortie")
+	url := flag.String("url", "", "adresse publique du site (scripts d'installation)")
+	feedback := flag.String("feedback", "", "adresse où les testeurs donnent leur retour")
+	version := flag.String("version", "dev", "version affichée")
+	wasm := flag.String("wasm", "", "zix.wasm construit (GOOS=js GOARCH=wasm)")
+	dist := flag.String("dist", "dist", "dossier des binaires (make dist)")
+	flag.Parse()
+	if *url == "" || *feedback == "" || *wasm == "" {
+		fail(fmt.Errorf("-url, -feedback et -wasm sont obligatoires"))
+	}
+	*url = strings.TrimSuffix(*url, "/")
+	subst := strings.NewReplacer("@SITE_URL@", *url, "@FEEDBACK_URL@", *feedback, "@VERSION@", *version)
+
+	check(os.RemoveAll(*out))
+	// Fichiers statiques du site (avec les adresses et la version).
+	check(filepath.WalkDir("site", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.HasSuffix(p, "test.js") {
+			return err
+		}
+		rel, _ := filepath.Rel("site", p)
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if ext := filepath.Ext(p); ext == ".html" || ext == ".sh" || ext == ".ps1" || ext == ".js" {
+			data = []byte(subst.Replace(string(data)))
+		}
+		return write(filepath.Join(*out, rel), data, d.Name() == "install.sh")
+	}))
+	// Documentation (Markdown, rendue dans le navigateur).
+	for _, d := range []string{"docs/LANGUAGE.md", "docs/LANGUAGE.en.md", "TESTER.md"} {
+		data, err := os.ReadFile(d)
+		check(err)
+		check(write(filepath.Join(*out, "docs", filepath.Base(d)), []byte(subst.Replace(string(data))), false))
+	}
+	// Playground : moteur et exemples.
+	data, err := os.ReadFile(*wasm)
+	check(err)
+	check(write(filepath.Join(*out, "play", "zix.wasm"), data, false))
+	type ex struct {
+		File  string            `json:"file"`
+		Title string            `json:"title"`
+		Code  string            `json:"code"`
+		Files map[string]string `json:"files,omitempty"`
+	}
+	var list []ex
+	for _, e := range examples {
+		code, err := os.ReadFile(filepath.Join("examples", e.file))
+		check(err)
+		item := ex{File: e.file, Title: e.title, Code: string(code)}
+		for _, x := range e.extra {
+			extra, err := os.ReadFile(filepath.Join("examples", x))
+			check(err)
+			if item.Files == nil {
+				item.Files = map[string]string{}
+			}
+			item.Files["/play/"+x] = string(extra)
+		}
+		list = append(list, item)
+	}
+	js, err := json.Marshal(list)
+	check(err)
+	ver, _ := json.Marshal(*version)
+	check(write(filepath.Join(*out, "play", "examples.js"),
+		[]byte("// Généré par cmd/zix-site.\nwindow.ZIX_VERSION = "+string(ver)+";\nwindow.ZIX_EXAMPLES = "+string(js)+";\n"), false))
+	// Binaires et empreintes.
+	bins, _ := filepath.Glob(filepath.Join(*dist, "zix-*"))
+	sort.Strings(bins)
+	if len(bins) == 0 {
+		fmt.Fprintln(os.Stderr, "zix-site: aucun binaire dans", *dist, "(lancer make dist) : téléchargements absents")
+	}
+	var sums strings.Builder
+	for _, b := range bins {
+		data, err := os.ReadFile(b)
+		check(err)
+		h := sha256.Sum256(data)
+		fmt.Fprintf(&sums, "%s %s\n", hex.EncodeToString(h[:]), filepath.Base(b))
+		check(write(filepath.Join(*out, "dl", filepath.Base(b)), data, true))
+	}
+	if len(bins) > 0 {
+		check(write(filepath.Join(*out, "dl", "SHA256SUMS"), []byte(sums.String()), false))
+	}
+	// GitHub Pages : ne pas passer par Jekyll.
+	check(write(filepath.Join(*out, ".nojekyll"), nil, false))
+	fmt.Printf("site prêt dans %s/ (%d exemples, %d binaires) — adresse : %s\n", *out, len(list), len(bins), *url)
+}
+
+func write(path string, data []byte, exe bool) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	mode := os.FileMode(0o644)
+	if exe {
+		mode = 0o755
+	}
+	return os.WriteFile(path, data, mode)
+}
+
+func check(err error) {
+	if err != nil {
+		fail(err)
+	}
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "zix-site:", err)
+	os.Exit(1)
+}

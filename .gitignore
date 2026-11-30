@@ -10,3 +10,5 @@
 # références de tests (sorties attendues) : versionnées
 !examples/strict_errors/*.out
 /dist/
+/build/
+/public/

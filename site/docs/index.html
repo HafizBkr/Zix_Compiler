@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Documentation — Zix</title>
+<link rel="icon" href="../favicon.svg">
+<link rel="stylesheet" href="../style.css">
+<style>
+	.docs { display: grid; grid-template-columns: 250px minmax(0, 1fr); max-width: 1180px; margin: 0 auto; }
+	.side { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow: auto; padding: 28px 18px; font-size: 14px; border-right: 1px solid var(--line); }
+	.side h4 { margin: 0 0 8px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+	.side a { display: block; color: var(--muted); text-decoration: none; padding: 3px 0; }
+	.side a:hover, .side a.on { color: var(--text); }
+	.side a.l3 { padding-left: 12px; font-size: 13px; }
+	.side .docs-list { margin-bottom: 22px; }
+	.content { padding: 28px 40px 80px; min-width: 0; }
+	.content h1 { font-size: 34px; letter-spacing: -0.02em; }
+	.content h2 { margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+	.content pre { font-size: 14px; }
+	#toc-box summary { list-style: none; cursor: default; }
+	#toc-box summary::-webkit-details-marker { display: none; }
+	@media (max-width: 860px) {
+		.docs { grid-template-columns: 1fr; }
+		.side { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--line); padding: 14px 16px; }
+		.side .docs-list { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 10px; }
+		.side .docs-list h4 { width: 100%; margin: 0; }
+		#toc-box summary { cursor: pointer; }
+		#toc-box summary h4 { display: inline; }
+		#toc-box summary::after { content: " ▾"; color: var(--muted); font-size: 12px; }
+		#toc-box[open] summary::after { content: " ▴"; }
+		#toc { padding-top: 6px; }
+		.content { padding: 20px 16px 60px; }
+		.content h1 { font-size: 27px; }
+		.content table { display: block; overflow-x: auto; }
+		.content pre { font-size: 13px; }
+	}
+</style>
+</head>
+<body>
+<header class="top">
+	<a class="brand" href="../">Zi<span>x</span></a>
+	<nav>
+		<a href="../">Accueil</a>
+		<a href="../play/">Playground</a>
+		<a class="on" href="./">Documentation</a>
+		<a href="../#installer">Installer</a>
+	</nav>
+</header>
+<div class="docs">
+	<aside class="side">
+		<div class="docs-list">
+			<h4>Documents</h4>
+			<a href="?doc=LANGUAGE" data-doc="LANGUAGE">Guide du langage</a>
+			<a href="?doc=LANGUAGE.en" data-doc="LANGUAGE.en">Language guide (English)</a>
+			<a href="?doc=TESTER" data-doc="TESTER">Tester Zix</a>
+		</div>
+		<details id="toc-box" open>
+			<summary><h4>Sur cette page</h4></summary>
+			<nav id="toc"></nav>
+		</details>
+	</aside>
+	<article class="content" id="content"><p class="muted">Chargement…</p></article>
+</div>
+<script src="../zixhl.js"></script>
+<script src="md.js"></script>
+<script>
+(async () => {
+	if (matchMedia("(max-width: 860px)").matches) document.getElementById("toc-box").open = false;
+	document.getElementById("toc").addEventListener("click", () => {
+		if (matchMedia("(max-width: 860px)").matches) document.getElementById("toc-box").open = false;
+	});
+	const DOCS = { "LANGUAGE": "LANGUAGE.md", "LANGUAGE.en": "LANGUAGE.en.md", "TESTER": "TESTER.md" };
+	const name = new URLSearchParams(location.search).get("doc") || "LANGUAGE";
+	const file = DOCS[name] || DOCS.LANGUAGE;
+	document.querySelectorAll("[data-doc]").forEach((a) => a.classList.toggle("on", a.dataset.doc === name));
+	const link = (u) => {
+		if (/^https?:|^#|^mailto:/.test(u)) return u;
+		const base = u.split("#")[0].split("/").pop().replace(/\.md$/, "");
+		if (DOCS[base]) return "?doc=" + base + (u.includes("#") ? "#" + u.split("#")[1] : "");
+		return "#";
+	};
+	try {
+		const md = await (await fetch(file)).text();
+		const { html, toc } = renderMarkdown(md, link);
+		document.getElementById("content").innerHTML = html;
+		document.getElementById("toc").innerHTML = toc.map((t) => `<a class="l${t.lvl}" href="#${t.id}">${t.text.replace(/<[^>]+>/g, "")}</a>`).join("");
+		const h1 = document.querySelector(".content h1");
+		if (h1) document.title = h1.textContent + " — Zix";
+		if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
+	} catch (e) {
+		document.getElementById("content").innerHTML = "<p>Document introuvable.</p>";
+	}
+})();
+</script>
+</body>
+</html>
