@@ -69,8 +69,10 @@ type sig struct {
 
 // Checker exécute l'analyse d'ownership sur un programme.
 type Checker struct {
-	Strict    bool   // mode strict (voir strict.go)
-	funcScope *scope // portée des paramètres de la fonction en cours (nil : programme)
+	Strict    bool                              // mode strict (voir strict.go)
+	lastUse   map[*ast.Identifier]bool          // strict : lectures « dernière utilisation »
+	roDecl    map[*ast.VariableDeclaration]bool // strict : extractions en lecture seule
+	funcScope *scope                            // portée des paramètres de la fonction en cours (nil : programme)
 	cur       *scope
 	funcs     map[string]sig
 	builtins  map[string]bool
@@ -113,6 +115,15 @@ func (c *Checker) Check(prog *ast.Program) bool {
 		}
 	}
 	c.push()
+	if c.Strict {
+		var top []ast.Statement
+		for _, s := range prog.Statements {
+			if _, ok := s.(*ast.FunctionDeclaration); !ok {
+				top = append(top, s)
+			}
+		}
+		c.lastUse = lastUses(nil, top)
+	}
 	for _, stmt := range prog.Statements {
 		c.stmt(stmt)
 	}
@@ -162,6 +173,12 @@ func (c *Checker) errorf(format string, args ...any) {
 func (c *Checker) stmt(s ast.Statement) {
 	switch n := s.(type) {
 	case *ast.VariableDeclaration:
+		if c.Strict && c.roDecl[n] && c.localRoot(n.Value) {
+			c.read(n.Value) // lue seulement, conteneur inchangé : partage invisible
+			c.define(n.Name, types.Unknown)
+			c.cur.vars[n.Name].borrowed = true
+			break
+		}
 		var t types.Type
 		n.Value, t = c.own(n.Value)
 		c.define(n.Name, t)
@@ -208,6 +225,13 @@ func (c *Checker) stmt(s ast.Statement) {
 		}
 		c.read(n.Target)
 		if c.Strict {
+			markTake(n.Value, func(e ast.Expression) bool {
+				fa, ok := e.(*ast.FieldAccess)
+				if ok && fa.Field == n.Field && sameExpr(fa.Target, n.Target) {
+					fa.Take = true
+				}
+				return ok && fa.Take
+			})
 			n.Value, _ = c.own(n.Value) // stockée dans le struct : déplacée
 		} else {
 			c.read(n.Value)
@@ -218,6 +242,15 @@ func (c *Checker) stmt(s ast.Statement) {
 		}
 		c.read(n.Target)
 		c.read(n.Index)
+		if c.Strict {
+			markTake(n.Value, func(e ast.Expression) bool {
+				ie, ok := e.(*ast.IndexExpression)
+				if ok && sameExpr(ie.Left, n.Target) && sameExpr(ie.Index, n.Index) {
+					ie.Take = true
+				}
+				return ok && ie.Take
+			})
+		}
 		n.Value, _ = c.own(n.Value) // la valeur stockée est déplacée dans le conteneur
 	case *ast.StructDeclaration, *ast.EnumDeclaration, *ast.ImportStatement:
 		// Déclarations de type / import : rien à vérifier côté ownership.
@@ -265,8 +298,12 @@ func (c *Checker) checkFunctionBody(fn *ast.FunctionDeclaration) {
 	if _, ok := c.funcs[fn.Name]; !ok {
 		c.registerFunc(fn)
 	}
-	savedFn := c.funcScope
-	defer func() { c.funcScope = savedFn }()
+	savedFn, savedLast, savedRO := c.funcScope, c.lastUse, c.roDecl
+	defer func() { c.funcScope, c.lastUse, c.roDecl = savedFn, savedLast, savedRO }()
+	if c.Strict {
+		c.lastUse = lastUses(fn.Parameters, fn.Body.Statements)
+		c.roDecl = c.readOnlyDecls(fn.Body.Statements)
+	}
 	c.push()
 	c.funcScope = c.cur
 	for _, p := range fn.Parameters {
@@ -377,7 +414,11 @@ func (c *Checker) checkLambda(n *ast.FunctionLiteral) {
 	if c.Strict {
 		used, assigned = c.freeVars(n)
 	}
-	savedFn := c.funcScope
+	savedFn, savedLast, savedRO := c.funcScope, c.lastUse, c.roDecl
+	if c.Strict {
+		c.lastUse = lastUses(n.Parameters, n.Body.Statements)
+		c.roDecl = c.readOnlyDecls(n.Body.Statements)
+	}
 	c.push()
 	c.funcScope = c.cur
 	for _, p := range n.Parameters {
@@ -391,7 +432,7 @@ func (c *Checker) checkLambda(n *ast.FunctionLiteral) {
 		c.stmt(s)
 	}
 	c.pop()
-	c.funcScope = savedFn
+	c.funcScope, c.lastUse, c.roDecl = savedFn, savedLast, savedRO
 	// Captures (strict) : ce que la closure modifie lui est transféré ; ce
 	// qu'elle lit ne peut plus être modifié à l'extérieur.
 	for _, name := range sortedKeys(assigned) { // ordre fixe (messages identiques à check.zix)

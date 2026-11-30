@@ -502,6 +502,9 @@ func tc_struct_lit(e) {
 //  instantané (snapshot) garde la liaison elle-même et son état à restaurer.
 var STRICT = false;                // mode strict (propriété unique), voir plus bas
 var OC_FN_BASE = -1;               // portée des paramètres de la fonction en cours
+var OC_LAST = map();               // strict : lectures « dernière utilisation » (nœud)
+var OC_RO = map();                 // strict : extractions en lecture seule (déclaration)
+var OC_TAKE = map();               // strict : s.f / t[i] retirés par push (nœud)
 var OC_ERR = [];
 var OC_SC = [];                    // pile de portées : nom -> liaison
 var OC_FUNCS = map();              // nom -> [paramètres [[type, ref, mut]], retour]
@@ -550,6 +553,11 @@ func oc_register(fd) {
 func oc_check(stmts) bool {
     var top = flatten(stmts);
     for st in top { if nk[st] == 29 { oc_register(st); } }
+    if STRICT {
+        var main_stmts = [];
+        for st in top { if nk[st] != 29 { main_stmts = push(main_stmts, st); } }
+        OC_LAST = last_uses([], main_stmts);
+    }
     oc_push();
     for st in top { oc_stmt(st); }
     oc_pop();
@@ -591,6 +599,12 @@ func oc_block(b) {
 // Corps d'une fonction ou d'une lambda : paramètres possédés ou empruntés.
 func oc_func_body(fnode) {
     var saved_base = OC_FN_BASE;
+    var saved_last = OC_LAST;
+    var saved_ro = OC_RO;
+    if STRICT {
+        OC_LAST = last_uses(nx[fnode], nx[nb[fnode]]);
+        OC_RO = read_only_decls(nx[nb[fnode]]);
+    }
     oc_push();
     OC_FN_BASE = len(OC_SC) - 1;
     var sig = nv[fnode];
@@ -607,13 +621,21 @@ func oc_func_body(fnode) {
     for st in nx[nb[fnode]] { oc_stmt(st); }
     oc_pop();
     OC_FN_BASE = saved_base;
+    OC_LAST = saved_last;
+    OC_RO = saved_ro;
 }
 
 func oc_stmt(st) {
     switch nk[st] {
         case 20 {
-            var t = oc_own(na[st]);
-            oc_define(ns[st], t);
+            if STRICT && has(OC_RO, str(st)) && oc_local_root(na[st]) {
+                oc_read(na[st]);             // lue seulement : partage invisible
+                oc_define(ns[st], "unknown");
+                OC_SC[len(OC_SC) - 1][ns[st]]["borrowed"] = true;
+            } else {
+                var t = oc_own(na[st]);
+                oc_define(ns[st], t);
+            }
         }
         case 21 {
             var target = na[st];
@@ -633,12 +655,24 @@ func oc_stmt(st) {
                 if r9 >= 0 { oc_check_modify(ns[r9], nl[st]); }
                 oc_read(na[target]);
                 oc_read(nb[target]);
+                if STRICT {
+                    var tv = push_arg0(nb[st]);
+                    if tv >= 0 && nk[tv] == 9 && same_expr(na[tv], na[target]) && same_expr(nb[tv], nb[target]) {
+                        OC_TAKE[str(tv)] = true;
+                    }
+                }
                 oc_own(nb[st]);
             } else {
                 var r10 = root_var(na[target]);
                 if r10 >= 0 { oc_check_modify(ns[r10], nl[st]); }
                 oc_read(na[target]);
-                if STRICT { oc_own(nb[st]); } else { oc_read(nb[st]); }
+                if STRICT {
+                    var fv2 = push_arg0(nb[st]);
+                    if fv2 >= 0 && nk[fv2] == 10 && ns[fv2] == ns[target] && same_expr(na[fv2], na[target]) {
+                        OC_TAKE[str(fv2)] = true;
+                    }
+                    oc_own(nb[st]);
+                } else { oc_read(nb[st]); }
             }
         }
         case 23 { if na[st] >= 0 { oc_own(na[st]); } }
@@ -939,6 +973,11 @@ func oc_own(e) {
         if b == NULL { return "unknown"; }
         oc_use(ns[e], nl[e]);
         if copy_type(b["t"]) { return b["t"]; }
+        if b["t"] == "unknown" && !b["borrowed"] && !b["ref"] && !ro[1] && b["frozen"] == 0 && has(OC_LAST, str(e)) {
+            b["st"] = 1;                         // dernière utilisation : déplacée
+            b["ml"] = nl[e];
+            return b["t"];
+        }
         if b["borrowed"] || b["ref"] || ro[1] || b["t"] == "unknown" {
             clone_node(e);                       // copie : on ne sort rien d'un emprunt
             return b["t"];
@@ -954,12 +993,12 @@ func oc_own(e) {
     switch k {
         case 9 {
             oc_read(e);
-            clone_node(e);
+            if !has(OC_TAKE, str(e)) { clone_node(e); }
             return "unknown";
         }
         case 10 {
             oc_read(e);
-            clone_node(e);
+            if !has(OC_TAKE, str(e)) { clone_node(e); }
             return "unknown";
         }
         case 14 {
@@ -1255,4 +1294,426 @@ func oc_call(e) {
         }
         i = i + 1;
     }
+}
+
+// --- moins de copies (comme ownership/strict.go) -----------------------
+// Premier argument de push(...) si v en est un appel (sinon -1).
+func push_arg0(v) {
+    if nk[v] == 8 && ns[v] == "push" && len(nx[v]) == 2 { return nx[v][0]; }
+    return -1;
+}
+// Même place, sans effet de bord.
+func same_expr(a, b) bool {
+    if is_ident_kind(nk[a]) { return is_ident_kind(nk[b]) && ns[a] == ns[b]; }
+    if nk[a] == 10 { return nk[b] == 10 && ns[a] == ns[b] && same_expr(na[a], na[b]); }
+    if nk[a] == 9 { return nk[b] == 9 && same_expr(na[a], na[b]) && same_expr(nb[a], nb[b]); }
+    if nk[a] == 1 && nk[b] == 1 {
+        var ta = type_of(nv[a]);
+        return (ta == "int" || ta == "string") && type_of(nv[b]) == ta && nv[a] == nv[b];
+    }
+    return false;
+}
+// Conteneur local à la fonction en cours.
+func oc_local_root(e) bool {
+    var root = -1;
+    if nk[e] == 9 || nk[e] == 10 { root = root_var(e); }
+    else if nk[e] == 8 && len(nx[e]) > 0 { root = root_var(nx[e][0]); }
+    if root < 0 || OC_FN_BASE < 0 { return false; }
+    var ro = oc_resolve_outer(ns[root]);
+    return ro[0] != NULL && !ro[1];
+}
+
+// Dernière utilisation : déplacer au lieu de copier.
+var LU_OCCS = map();               // nom -> [[nœud ou -1, boucle, décl, affectation, remplacement]]
+var LU_CAPT = map();
+var LU_DECL = map();
+var LU_LOOP = 0;
+var LU_NASSIGN = 0;
+var LU_IN = map();                 // nom -> affectation dont on parcourt la valeur
+func last_uses(params, body) {
+    LU_OCCS = map();
+    LU_CAPT = map();
+    LU_DECL = map();
+    LU_LOOP = 0;
+    LU_NASSIGN = 0;
+    LU_IN = map();
+    for pn in params { LU_DECL[pn] = 0; }
+    lu_stmts(body);
+    var last = map();
+    for name in keys(LU_OCCS) {
+        if !has(LU_CAPT, name) {
+            var list = LU_OCCS[name];
+            var i = 0;
+            while i < len(list) {
+                var o = list[i];
+                if o[0] >= 0 {
+                    if i == len(list) - 1 {
+                        if o[1] <= o[2] { last[str(o[0])] = true; }
+                    } else if o[3] > 0 && list[i + 1][4] == o[3] {
+                        last[str(o[0])] = true;
+                    }
+                }
+                i = i + 1;
+            }
+        }
+    }
+    return last;
+}
+func lu_add(name, entry) {
+    if !has(LU_OCCS, name) { LU_OCCS[name] = []; }
+    LU_OCCS[name] = push(LU_OCCS[name], entry);
+}
+func lu_decl_of(name) {
+    if has(LU_DECL, name) { return LU_DECL[name]; }
+    return 0;
+}
+func lu_in_of(name) {
+    if has(LU_IN, name) { return LU_IN[name]; }
+    return 0;
+}
+func lu_read(id) { lu_add(ns[id], [id, LU_LOOP, lu_decl_of(ns[id]), lu_in_of(ns[id]), 0]); }
+func lu_use(name) { lu_add(name, [-1, LU_LOOP, lu_decl_of(name), 0, 0]); }
+func lu_expr(e) {
+    var k = nk[e];
+    if is_ident_kind(k) { lu_read(e); return; }
+    if op_of(k) > 0 || k == 4 || k == 5 || k == 9 {
+        lu_expr(na[e]);
+        lu_expr(nb[e]);
+        return;
+    }
+    switch k {
+        case 14 { lu_use(ns[na[e]]); }
+        case 6 { lu_expr(na[e]); }
+        case 7 { lu_expr(na[e]); }
+        case 10 { lu_expr(na[e]); }
+        case 8 { for a in nx[e] { lu_expr(a); } }
+        case 11 { for x in nx[e] { lu_expr(x); } }
+        case 12 {
+            var inits = nx[e];
+            var i = 1;
+            while i < len(inits) {
+                lu_expr(inits[i]);
+                i = i + 2;
+            }
+        }
+        case 13 { cap_stmts(nx[nb[e]], LU_CAPT); }
+    }
+}
+func lu_block(b, in_loop) {
+    if in_loop { LU_LOOP = LU_LOOP + 1; }
+    lu_stmts(nx[b]);
+    if in_loop { LU_LOOP = LU_LOOP - 1; }
+}
+func lu_stmts(list) {
+    for st in list {
+        switch nk[st] {
+            case 20 {
+                lu_expr(na[st]);
+                LU_DECL[ns[st]] = LU_LOOP;
+                lu_use(ns[st]);
+            }
+            case 21 {
+                var target = na[st];
+                if is_ident_kind(nk[target]) {
+                    LU_NASSIGN = LU_NASSIGN + 1;
+                    var kk = LU_NASSIGN;
+                    var saved = lu_in_of(ns[target]);
+                    LU_IN[ns[target]] = kk;
+                    lu_expr(nb[st]);
+                    LU_IN[ns[target]] = saved;
+                    lu_add(ns[target], [-1, LU_LOOP, lu_decl_of(ns[target]), 0, kk]);
+                } else if nk[target] == 9 {
+                    lu_expr(na[target]);
+                    lu_expr(nb[target]);
+                    lu_expr(nb[st]);
+                } else {
+                    lu_expr(na[target]);
+                    lu_expr(nb[st]);
+                }
+            }
+            case 22 { lu_expr(na[st]); }
+            case 23 { if na[st] >= 0 { lu_expr(na[st]); } }
+            case 24 {
+                lu_expr(na[st]);
+                lu_block(nb[st], false);
+                if nc[st] >= 0 { lu_block(nc[st], false); }
+            }
+            case 25 {
+                LU_LOOP = LU_LOOP + 1;
+                lu_expr(na[st]);
+                LU_LOOP = LU_LOOP - 1;
+                lu_block(nb[st], true);
+            }
+            case 26 {
+                lu_expr(na[st]);
+                LU_LOOP = LU_LOOP + 1;
+                LU_DECL[ns[st]] = LU_LOOP;
+                lu_use(ns[st]);
+                lu_stmts(nx[nb[st]]);
+                LU_LOOP = LU_LOOP - 1;
+            }
+            case 34 {
+                lu_block(na[st], false);
+                if ns[st] != "" {
+                    LU_DECL[ns[st]] = LU_LOOP;
+                    lu_use(ns[st]);
+                }
+                lu_block(nb[st], false);
+            }
+            case 32 {
+                lu_expr(na[st]);
+                for cs in nx[st] {
+                    for v in nx[cs] { lu_expr(v); }
+                    lu_block(nb[cs], false);
+                }
+            }
+            case 29 {
+                lu_use(ns[st]);
+                cap_stmts(nx[nb[na[st]]], LU_CAPT);
+            }
+        }
+    }
+}
+// Noms vus dans une fonction imbriquée (exclus des optimisations).
+func cap_expr(e, acc) {
+    var k = nk[e];
+    if is_ident_kind(k) { acc[ns[e]] = true; return; }
+    if op_of(k) > 0 || k == 4 || k == 5 || k == 9 {
+        cap_expr(na[e], acc);
+        cap_expr(nb[e], acc);
+        return;
+    }
+    switch k {
+        case 14 { acc[ns[na[e]]] = true; }
+        case 6 { cap_expr(na[e], acc); }
+        case 7 { cap_expr(na[e], acc); }
+        case 10 { cap_expr(na[e], acc); }
+        case 8 { for a in nx[e] { cap_expr(a, acc); } }
+        case 11 { for x in nx[e] { cap_expr(x, acc); } }
+        case 12 {
+            var inits = nx[e];
+            var i = 1;
+            while i < len(inits) {
+                cap_expr(inits[i], acc);
+                i = i + 2;
+            }
+        }
+        case 13 { cap_stmts(nx[nb[e]], acc); }
+    }
+}
+func cap_stmts(list, acc) {
+    for st in list {
+        switch nk[st] {
+            case 20 { cap_expr(na[st], acc); }
+            case 21 {
+                var target = na[st];
+                if is_ident_kind(nk[target]) {
+                    acc[ns[target]] = true;
+                    cap_expr(nb[st], acc);
+                } else if nk[target] == 9 {
+                    cap_expr(na[target], acc);
+                    cap_expr(nb[target], acc);
+                    cap_expr(nb[st], acc);
+                } else {
+                    cap_expr(na[target], acc);
+                    cap_expr(nb[st], acc);
+                }
+            }
+            case 22 { cap_expr(na[st], acc); }
+            case 23 { if na[st] >= 0 { cap_expr(na[st], acc); } }
+            case 24 {
+                cap_expr(na[st], acc);
+                cap_stmts(nx[nb[st]], acc);
+                if nc[st] >= 0 { cap_stmts(nx[nc[st]], acc); }
+            }
+            case 25 {
+                cap_expr(na[st], acc);
+                cap_stmts(nx[nb[st]], acc);
+            }
+            case 26 {
+                cap_expr(na[st], acc);
+                cap_stmts(nx[nb[st]], acc);
+            }
+            case 34 {
+                cap_stmts(nx[na[st]], acc);
+                cap_stmts(nx[nb[st]], acc);
+            }
+            case 32 {
+                cap_expr(na[st], acc);
+                for cs in nx[st] {
+                    for v in nx[cs] { cap_expr(v, acc); }
+                    cap_stmts(nx[nb[cs]], acc);
+                }
+            }
+            case 29 { cap_stmts(nx[nb[na[st]]], acc); }
+        }
+    }
+}
+
+// Extraction en lecture seule : pas de copie.
+var RO_OCCS = map();               // nom -> [modes] (0 lu, 1 pris, 2 modifié, 3 déclaré)
+var RO_CAPT = map();
+var RO_ALIAS = map();              // variable de boucle -> conteneur parcouru
+var RO_CANDS = [];                 // [déclaration, p, r, posP, posR]
+func read_only_decls(body) {
+    RO_OCCS = map();
+    RO_CAPT = map();
+    RO_ALIAS = map();
+    RO_CANDS = [];
+    ro_stmts(body);
+    var ok = map();
+    for cd in RO_CANDS {
+        if !has(RO_CAPT, cd[1]) && !has(RO_CAPT, cd[2]) {
+            var good = true;
+            if ro_bad_after(cd[1], cd[3]) { good = false; }
+            if ro_bad_after(cd[2], cd[4]) { good = false; }
+            if good { ok[str(cd[0])] = true; }
+        }
+    }
+    return ok;
+}
+func ro_len(name) {
+    if has(RO_OCCS, name) { return len(RO_OCCS[name]); }
+    return 0;
+}
+func ro_bad_after(name, pos) bool {
+    if !has(RO_OCCS, name) { return false; }
+    var list = RO_OCCS[name];
+    var i = pos;
+    while i < len(list) {
+        if list[i] == 1 || list[i] == 2 { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+func ro_add(name, mode) {
+    if !has(RO_OCCS, name) { RO_OCCS[name] = []; }
+    RO_OCCS[name] = push(RO_OCCS[name], mode);
+    if mode == 2 && has(RO_ALIAS, name) {
+        var r = RO_ALIAS[name];
+        if !has(RO_OCCS, r) { RO_OCCS[r] = []; }
+        RO_OCCS[r] = push(RO_OCCS[r], 2);
+    }
+}
+func ro_expr(e, mode) {
+    var k = nk[e];
+    if is_ident_kind(k) { ro_add(ns[e], mode); return; }
+    if op_of(k) > 0 || k == 4 || k == 5 || k == 9 {
+        ro_expr(na[e], 0);
+        ro_expr(nb[e], 0);
+        return;
+    }
+    switch k {
+        case 14 {
+            if nn[e] == 1 { ro_add(ns[na[e]], 2); } else { ro_add(ns[na[e]], 0); }
+        }
+        case 6 { ro_expr(na[e], 0); }
+        case 7 { ro_expr(na[e], 0); }
+        case 10 { ro_expr(na[e], 0); }
+        case 8 {
+            var name = ns[e];
+            var builtin = has(BUILTINS, name) || name == "implements";
+            var i = 0;
+            for a in nx[e] {
+                if builtin && owned_arg(name, i) { ro_expr(a, 1); }
+                else if builtin && name == "put" && i == 0 {
+                    var r = root_var(a);
+                    if r >= 0 { ro_add(ns[r], 2); }
+                    ro_expr(a, 0);
+                } else if builtin { ro_expr(a, 0); }
+                else if nc[e] == 1 && i == 0 {
+                    var rm = receiver_mode(name);
+                    if rm[0] && rm[1] { ro_expr(a, 2); }
+                    else if rm[0] { ro_expr(a, 0); }
+                    else { ro_expr(a, 1); }
+                } else { ro_expr(a, 1); }
+                i = i + 1;
+            }
+        }
+        case 11 { for x in nx[e] { ro_expr(x, 1); } }
+        case 12 {
+            var inits = nx[e];
+            var j = 1;
+            while j < len(inits) {
+                ro_expr(inits[j], 1);
+                j = j + 2;
+            }
+        }
+        case 13 { cap_stmts(nx[nb[e]], RO_CAPT); }
+    }
+}
+func ro_stmts(list) {
+    for st in list {
+        switch nk[st] {
+            case 20 {
+                var v = na[st];
+                ro_expr(v, 1);
+                var root = -1;
+                if nk[v] == 9 || nk[v] == 10 { root = root_var(v); }
+                else if nk[v] == 8 && ns[v] == "get" && has(BUILTINS, "get") && len(nx[v]) == 2 { root = root_var(nx[v][0]); }
+                ro_add(ns[st], 3);
+                if root >= 0 && ns[root] != ns[st] {
+                    RO_CANDS = push(RO_CANDS, [st, ns[st], ns[root], ro_len(ns[st]), ro_len(ns[root])]);
+                }
+            }
+            case 21 {
+                var target = na[st];
+                if is_ident_kind(nk[target]) {
+                    ro_expr(nb[st], 1);
+                    ro_add(ns[target], 2);
+                } else if nk[target] == 9 {
+                    ro_expr(na[target], 0);
+                    ro_expr(nb[target], 0);
+                    ro_expr(nb[st], 1);
+                    var r9 = root_var(na[target]);
+                    if r9 >= 0 { ro_add(ns[r9], 2); }
+                } else {
+                    ro_expr(na[target], 0);
+                    ro_expr(nb[st], 1);
+                    var r10 = root_var(na[target]);
+                    if r10 >= 0 { ro_add(ns[r10], 2); }
+                }
+            }
+            case 22 { ro_expr(na[st], 1); }
+            case 23 { if na[st] >= 0 { ro_expr(na[st], 1); } }
+            case 24 {
+                ro_expr(na[st], 0);
+                ro_stmts(nx[nb[st]]);
+                if nc[st] >= 0 { ro_stmts(nx[nc[st]]); }
+            }
+            case 25 {
+                ro_expr(na[st], 0);
+                ro_stmts(nx[nb[st]]);
+            }
+            case 26 {
+                ro_expr(na[st], 0);
+                var rf = root_var(na[st]);
+                if rf >= 0 { RO_ALIAS[ns[st]] = ns[rf]; }
+                ro_add(ns[st], 3);
+                ro_stmts(nx[nb[st]]);
+                if has(RO_ALIAS, ns[st]) { RO_ALIAS = del_key(RO_ALIAS, ns[st]); }
+            }
+            case 34 {
+                ro_stmts(nx[na[st]]);
+                ro_stmts(nx[nb[st]]);
+            }
+            case 32 {
+                ro_expr(na[st], 0);
+                for cs in nx[st] {
+                    for cv in nx[cs] { ro_expr(cv, 0); }
+                    ro_stmts(nx[nb[cs]]);
+                }
+            }
+            case 29 {
+                ro_add(ns[st], 3);
+                cap_stmts(nx[nb[na[st]]], RO_CAPT);
+            }
+        }
+    }
+}
+// Copie d'une map sans une clé (pas de builtin de suppression).
+func del_key(m, key) {
+    var out = map();
+    for k in keys(m) { if k != key { out[k] = m[k]; } }
+    return out;
 }

@@ -58,6 +58,7 @@ func main() {
 	flag.Bool("strict", true, "strict ownership (default): unique owner for every non-copy value")
 	shared := flag.Bool("shared", false, "shared mode: values may be shared between variables (also: a `// zix:shared` line)")
 	flag.Bool("nogc", true, "C without garbage collector (always the case now)")
+	migrate := flag.Bool("migrate", false, "check a program written for the shared mode; add `// zix:shared` if it needs it")
 	useVM := flag.Bool("vm", false, "run via the compiled backend (bytecode + VM)")
 	showBytecode := flag.Bool("bytecode", false, "compile and print the bytecode, then exit")
 	emitGo := flag.Bool("go", false, "transpile to Go source and print it, then exit")
@@ -164,8 +165,16 @@ func main() {
 	if *shared || SharedPragma(filename) {
 		own = ownership.New()
 	}
+	if *migrate {
+		os.Exit(migrateFile(filename, string(src), program, own))
+	}
 	if !own.Check(program) {
 		reportErrors("Ownership errors", own.Errors())
+		if own.Strict {
+			fmt.Fprintln(os.Stderr, "hint: strict mode (unique owner). Modify a caller's value with a `ref mut` parameter,")
+			fmt.Fprintln(os.Stderr, "      copy it with clone(x), or keep the former shared mode with a `// zix:shared` line")
+			fmt.Fprintln(os.Stderr, "      at the top of the file (zix -migrate adds it).")
+		}
 		os.Exit(1)
 	}
 
@@ -588,4 +597,48 @@ func sharedSource(src string) bool {
 		}
 	}
 	return false
+}
+
+// migrateFile : un programme écrit pour le mode partagé. S'il passe le mode
+// strict, rien à faire ; sinon, s'il passe le mode partagé, la ligne
+// `// zix:shared` est ajoutée en tête (et les points à porter sont listés).
+func migrateFile(path, src string, program *ast.Program, own *ownership.Checker) int {
+	if !own.Strict {
+		fmt.Println("already in shared mode (// zix:shared): nothing to do.")
+		return 0
+	}
+	if own.Check(program) {
+		fmt.Println("OK: the program is valid in strict mode, nothing to change.")
+		return 0
+	}
+	strictErrs := own.Errors()
+	// Le mode partagé est vérifié sur un programme rechargé (le strict réécrit).
+	names := map[string]bool{}
+	collectStructNames(path, map[string]bool{}, names)
+	stmts, errs := loadFile(path, map[string]bool{}, names)
+	if len(errs) > 0 {
+		reportErrors("Syntax errors", errs)
+		return 1
+	}
+	if sh := ownership.New(); !sh.Check(&ast.Program{Statements: stmts}) {
+		reportErrors("Ownership errors (also in shared mode)", sh.Errors())
+		return 1
+	}
+	lines := strings.SplitAfter(src, "\n")
+	at := 0
+	if len(lines) > 0 && strings.HasPrefix(lines[0], "#!") {
+		at = 1 // après le shebang
+	}
+	pragma := "// zix:shared — values may be shared between variables (zix -migrate)\n"
+	out := strings.Join(lines[:at], "") + pragma + strings.Join(lines[at:], "")
+	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "cannot write %s: %v\n", path, err)
+		return 1
+	}
+	fmt.Printf("%s: added `// zix:shared` (the program relies on sharing).\n", path)
+	fmt.Println("To port it to strict mode instead, fix these points and remove the line:")
+	for _, e := range strictErrs {
+		fmt.Println("  - " + e)
+	}
+	return 0
 }

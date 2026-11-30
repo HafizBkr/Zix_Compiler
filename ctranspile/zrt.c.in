@@ -685,6 +685,26 @@ static V zr_field(V o, const char *name) {
     for (int64_t j = 0; j < s->n; j++) if (strcmp(s->fields[j], name) == 0) return zr_own(s->vals[j]);
     zthrow("unknown field: %s.%s", s->name, name);
 }
+/* s.f = push(s.f, x) : la valeur est retirée du champ (elle y est remplacée
+ * aussitôt), sans compteur ni copie ; mêmes erreurs que zr_field. */
+static V zr_field_take(V o, const char *name) {
+    if (o.t != ZSTRUCT) zthrow("field access '.%s' on %s (struct expected)", name, ztype(o));
+    ZStruct *s = o.u.p;
+    for (int64_t j = 0; j < s->n; j++) if (strcmp(s->fields[j], name) == 0) { V v = s->vals[j]; s->vals[j] = ZNIL; return v; }
+    zthrow("unknown field: %s.%s", s->name, name);
+}
+/* t[i] = push(t[i], x) : de même pour un élément de tableau ou de map. */
+static V zr_index_take(V l, V i) {
+    if (l.t == ZARR && i.t == ZINT && i.u.i >= 0 && i.u.i < ZA(l)->len) {
+        zarr_detach_for(ZA(l), i.u.i);
+        V v = ZA(l)->items[i.u.i]; ZA(l)->items[i.u.i] = ZNIL; return v;
+    }
+    if (l.t == ZMAP && i.t == ZSTR) {
+        int64_t j = zmap_find(ZM(l), ZS(i)->s, ZS(i)->len);
+        if (j >= 0) { V v = ZM(l)->vals[j]; ZM(l)->vals[j] = ZNIL; return v; }
+    }
+    return zr_index(l, i);                  /* autres cas : erreurs et chaînes */
+}
 static void zr_setfield(V o, const char *name, V v) {
     if (o.t != ZSTRUCT) zthrow("field assignment '.%s' on %s (struct expected)", name, ztype(o));
     ZStruct *s = o.u.p;

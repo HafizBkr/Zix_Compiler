@@ -484,6 +484,7 @@ type FieldAccess struct {
 	Target Expression
 	Field  string
 	Line   int
+	Take   bool // mode strict : s.f = push(s.f, x) — la valeur est retirée du champ
 }
 
 func (*FieldAccess) expressionNode()  {}
@@ -495,6 +496,7 @@ type IndexExpression struct {
 	Left  Expression
 	Index Expression
 	Line  int
+	Take  bool // mode strict : t[i] = push(t[i], x) — la valeur est retirée
 }
 
 func (*IndexExpression) expressionNode() {}

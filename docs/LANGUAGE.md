@@ -301,6 +301,17 @@ var premier = comptes[0];   // extraire d'un conteneur donne une copie
 - `put(m, k, v)` modifie `m` en place ; `push`, `send` et `spawn` prennent les
   valeurs qu'on leur passe.
 
+**Moins de copies.** Le compilateur évite la copie quand elle est invisible :
+une variable de type inconnu est **déplacée à sa dernière utilisation** (pas
+copiée), y compris dans `acc = push(acc, x)` ; `s.f = push(s.f, x)` et
+`t[i] = push(t[i], x)` ajoutent **en place** ; `var p = t[i]` n'est pas copié
+si `p` est seulement lu ensuite et que le conteneur local `t` ne change plus.
+
+**Migration.** `zix -migrate prog.zix` vérifie un programme écrit avant le mode
+strict : s'il dépend du partage, la ligne `// zix:shared` est ajoutée en tête
+et les points à porter sont listés. Les erreurs d'ownership rappellent les
+trois solutions : `ref mut`, `clone(x)`, ou `// zix:shared`.
+
 **Mode partagé.** Une ligne `// zix:shared` dans le fichier principal (ou
 l'option `-shared`) rétablit l'ancien comportement : structs, maps et éléments
 de tableau partagés entre variables. `selfhost/zix.zix` l'utilise (ses

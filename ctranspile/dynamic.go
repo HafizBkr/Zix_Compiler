@@ -1315,6 +1315,9 @@ func (g *cdyn) expr(e ast.Expression) string {
 		g.setLine(n.Line) // l'interpréteur fixe la ligne AVANT d'évaluer les opérandes
 		l := g.expr(n.Left)
 		i := g.expr(n.Index)
+		if n.Take && g.nogc {
+			return g.temp(fmt.Sprintf("zr_index_take(%s, %s)", l, i))
+		}
 		return g.temp(fmt.Sprintf("zr_index(%s, %s)", l, i))
 	case *ast.StructLiteral:
 		decl, ok := g.structs[n.Name]
@@ -1344,6 +1347,9 @@ func (g *cdyn) expr(e ast.Expression) string {
 			return g.constant(fmt.Sprintf("zr_str_n(%s, %d)", cQuote(n.Field), len(n.Field)))
 		}
 		t := g.expr(n.Target)
+		if n.Take && g.nogc { // retirée du champ (remplacée aussitôt) : sans copie
+			return g.temp(fmt.Sprintf("zr_field_take(%s, %s)", t, cQuote(n.Field)))
+		}
 		return g.temp(fmt.Sprintf("zr_field(%s, %s)", t, cQuote(n.Field)))
 	case *ast.FunctionLiteral:
 		return g.temp(g.closure("", n.Parameters, n.Body))

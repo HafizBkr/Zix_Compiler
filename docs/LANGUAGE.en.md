@@ -303,6 +303,17 @@ var first = accounts[0];    // taking from a container gives a copy
 - `put(m, k, v)` modifies `m` in place; `push`, `send` and `spawn` take the
   values passed to them.
 
+**Fewer copies.** The compiler skips the copy when it is invisible: a variable
+of unknown type is **moved at its last use** (not copied), including in
+`acc = push(acc, x)`; `s.f = push(s.f, x)` and `t[i] = push(t[i], x)` append
+**in place**; `var p = t[i]` is not copied if `p` is only read afterwards and
+the local container `t` no longer changes.
+
+**Migration.** `zix -migrate prog.zix` checks a program written before strict
+mode: if it relies on sharing, a `// zix:shared` line is added at the top and
+the points to port are listed. Ownership errors recall the three fixes:
+`ref mut`, `clone(x)`, or `// zix:shared`.
+
 **Shared mode.** A `// zix:shared` line in the main file (or the `-shared`
 option) restores the old behaviour: structs, maps and array elements shared
 between variables. `selfhost/zix.zix` uses it (its closure environments are
