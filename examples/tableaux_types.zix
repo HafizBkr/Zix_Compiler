@@ -1,0 +1,49 @@
+// Tableaux typés : array[T]. Le type des éléments est vérifié à la compilation
+// (littéraux, push, affectations, appels, retours) et, en mode strict, un
+// élément ou un champ copiable (int, float, bool) est lu sans copie.
+struct Point { x int, y int, nom string }
+
+func somme(t ref array[int]) int {        // emprunt : c reste utilisable
+    var s = 0;
+    for v in t { s = s + v; }        // v : int
+    return s;
+}
+
+func carres(n int) array[int] {
+    var out array[int] = [];
+    for i in range(n) { out = push(out, i * i); }
+    return out;
+}
+
+func barycentre(pts ref array[Point]) array[float] {
+    var sx = 0;
+    var sy = 0;
+    for i in range(len(pts)) {
+        sx = sx + pts[i].x;          // champ int : lu sans copie du point
+        sy = sy + pts[i].y;
+    }
+    return [float(sx) / float(len(pts)), float(sy) / float(len(pts))];
+}
+
+var c = carres(6);
+print("carres:", c, "somme:", somme(ref c));
+var pts array[Point] = [Point{x: 0, y: 0, nom: "o"}, Point{x: 4, y: 2, nom: "a"},
+                        Point{x: 2, y: 4, nom: "b"}];
+print("barycentre:", barycentre(ref pts));
+var noms array[string] = [];
+for p in pts { noms = push(noms, p.nom); }
+print("noms:", join(noms, ","));
+
+// Grille : tableau de tableaux.
+var grille array[array[int]] = [[1, 2, 3], [4, 5, 6]];
+var total = 0;
+for ligne in grille {
+    for v in ligne { total = total + v; }
+}
+grille[1][2] = 60;
+print("grille:", grille, "total:", total, "coin:", grille[1][2]);
+
+// Un array non typé reste accepté par un paramètre array.
+func longueur(t ref array) int { return len(t); }
+var mixte = ["x", 1];
+print("longueur:", longueur(ref c), longueur(ref mixte));

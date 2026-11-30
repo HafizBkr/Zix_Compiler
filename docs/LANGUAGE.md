@@ -70,6 +70,7 @@ Arithmétique mixte : un `int` est promu en `float` au contact d'un `float`
 ```zix
 var x = 10;         // type inféré
 var nom = "Zix";
+var t array[int] = [];  // type annoté (vérifié, voir §7)
 x = x + 1;          // réassignation
 ```
 
@@ -199,6 +200,37 @@ a = push(a, 4);       // ajoute un élément (renvoie le tableau)
 a[0] = 100;           // modifie un élément en place (m["clé"] = v pour une map)
 print(slice(a, 1, 3)); // sous-tableau [2, 3]
 ```
+
+### Tableaux typés : `array[T]`
+
+Le type des éléments peut être annoté : `array[int]`, `array[string]`,
+`array[Point]`, `array[array[float]]`. L'annotation est permise sur les
+paramètres, les types de retour, les champs de struct et `var` :
+
+```zix
+struct Point { x int, y int, nom string }
+func somme(t ref array[int]) int {
+    var s = 0;
+    for v in t { s = s + v; }        // v : int
+    return s;
+}
+var c array[int] = [];
+c = push(c, 4);                      // push(c, "x") : erreur
+print(somme(ref c));
+var pts array[Point] = [Point{x: 1, y: 2, nom: "a"}];
+print(pts[0].x + 1);                 // pts[0].x : int
+```
+
+Le checker vérifie les éléments des littéraux, `push`, `t[i] = v`, les
+affectations, les arguments et les retours (`array[int]` ne va pas dans
+`array[string]`). Un `array` sans type reste compatible avec tout tableau
+typé. Les types des champs de struct sont vérifiés de la même façon
+(`p.x = "un"` est refusé si `x` est un `int`).
+
+En mode strict, un tableau typé est un type connu : il est **déplacé** (passer
+par `ref` pour le prêter), et lire un élément ou un champ copiable (`int`,
+`float`, `bool`) ne le copie jamais. Les types ne changent pas l'exécution : ils
+sont effacés après la vérification.
 
 ### Maps (dictionnaires)
 

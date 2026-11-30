@@ -77,6 +77,15 @@ func copyType(t types.Type) bool {
 	return types.IsCopy(t) || strings.HasPrefix(string(t), "chan")
 }
 
+// elemType : type des éléments d'un tableau typé array[T].
+func elemType(t types.Type) (types.Type, bool) {
+	s, ok := strings.CutPrefix(string(t), "array[")
+	if !ok || !strings.HasSuffix(s, "]") {
+		return "", false
+	}
+	return types.Type(strings.TrimSuffix(s, "]")), true
+}
+
 func cloneOf(e ast.Expression, line int) ast.Expression {
 	return &ast.CallExpression{Callee: "clone", Arguments: []ast.Expression{e}, Line: line}
 }
@@ -144,6 +153,9 @@ func (c *Checker) own(e ast.Expression) (ast.Expression, types.Type) {
 		return e, b.typ
 	case *ast.IndexExpression, *ast.FieldAccess:
 		c.read(e)
+		if t := c.typeOf(e); copyType(t) {
+			return e, t // élément ou champ copiable (type connu) : pas de copie
+		}
 		if fa, ok := e.(*ast.FieldAccess); ok && fa.Take {
 			return e, types.Unknown // retirée du champ : pas de copie
 		}

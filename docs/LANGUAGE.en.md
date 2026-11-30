@@ -74,6 +74,7 @@ Mixed arithmetic: an `int` is promoted to `float` when combined with a `float`
 ```zix
 var x = 10;         // inferred type
 var name = "Zix";
+var t array[int] = [];  // annotated type (checked, see §7)
 x = x + 1;          // reassignment
 ```
 
@@ -201,6 +202,35 @@ a = push(a, 4);       // adds an element (returns the array)
 a[0] = 100;           // modifies an element in place (m["key"] = v for a map)
 print(slice(a, 1, 3)); // sub-array [2, 3]
 ```
+
+### Typed arrays: `array[T]`
+
+The element type can be annotated: `array[int]`, `array[string]`,
+`array[Point]`, `array[array[float]]`. Annotations are allowed on parameters,
+return types, struct fields and `var`:
+
+```zix
+struct Point { x int, y int, name string }
+func sum(t ref array[int]) int {
+    var s = 0;
+    for v in t { s = s + v; }        // v: int
+    return s;
+}
+var c array[int] = [];
+c = push(c, 4);                      // push(c, "x"): error
+print(sum(ref c));
+var pts array[Point] = [Point{x: 1, y: 2, name: "a"}];
+print(pts[0].x + 1);                 // pts[0].x: int
+```
+
+The checker verifies literal elements, `push`, `t[i] = v`, assignments,
+arguments and returns (`array[int]` does not fit `array[string]`). An untyped
+`array` stays compatible with any typed array. Struct field types are checked
+the same way (`p.x = "one"` is rejected if `x` is an `int`).
+
+In strict mode a typed array is a known type: it is **moved** (pass it by `ref`
+to lend it), and reading a copyable element or field (`int`, `float`, `bool`)
+never copies it. Types do not change execution: they are erased after checking.
 
 ### Maps (dictionaries)
 

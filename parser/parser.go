@@ -516,22 +516,31 @@ func (p *Parser) parseEnumDeclaration() ast.Statement {
 // sortie). Virgule finale acceptée ; si withTypes, un type optionnel peut
 // suivre chaque nom (`x int, y int,`) — il est ignoré (champs dynamiques).
 func (p *Parser) parseNameList(withTypes bool) []string {
-	var names []string
+	names, _ := p.parseTypedNames(withTypes)
+	return names
+}
+
+// parseTypedNames : `{ a T, b, c array[T] }` ; le type vaut "" s'il est absent.
+func (p *Parser) parseTypedNames(withTypes bool) ([]string, []string) {
+	var names, typs []string
 	for !p.peekIs(token.RBRACE) {
 		if !p.expectPeek(token.IDENT) {
-			return names
+			return names, typs
 		}
 		names = append(names, p.field(p.cur.Literal))
+		t := ""
 		if withTypes && p.peekIs(token.IDENT) {
 			p.next() // type annoté
+			t = p.chanType(p.cur.Literal)
 		}
+		typs = append(typs, t)
 		if !p.peekIs(token.COMMA) {
 			break
 		}
 		p.next()
 	}
 	p.expectPeek(token.RBRACE)
-	return names
+	return names, typs
 }
 
 func (p *Parser) parseStructDeclaration() ast.Statement {
@@ -543,7 +552,7 @@ func (p *Parser) parseStructDeclaration() ast.Statement {
 	if !p.expectPeek(token.LBRACE) {
 		return nil
 	}
-	decl.Fields = p.parseNameList(true)
+	decl.Fields, decl.FieldTypes = p.parseTypedNames(true)
 	return decl
 }
 
@@ -553,6 +562,11 @@ func (p *Parser) parseVariableDeclaration() ast.Statement {
 		return nil
 	}
 	name := p.cur.Literal
+	typ := ""
+	if p.peekIs(token.IDENT) { // type annoté : var t array[int] = []
+		p.next()
+		typ = p.chanType(p.cur.Literal)
+	}
 	if !p.expectPeek(token.ASSIGN) {
 		return nil
 	}
@@ -561,7 +575,7 @@ func (p *Parser) parseVariableDeclaration() ast.Statement {
 	if p.peekIs(token.SEMICOLON) {
 		p.next()
 	}
-	return &ast.VariableDeclaration{Name: name, Value: value, Line: line}
+	return &ast.VariableDeclaration{Name: name, Type: typ, Value: value, Line: line}
 }
 
 // finishAssign construit une affectation une fois la cible (lvalue) parsée :
@@ -715,7 +729,7 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 	// Type de retour optionnel : un IDENT entre `)` et `{`.
 	if p.peekIs(token.IDENT) {
 		p.next()
-		fn.ReturnType = p.cur.Literal
+		fn.ReturnType = p.chanType(p.cur.Literal)
 	}
 	fn.Body = p.parseBlock()
 	if recv == nil && len(cons) > 0 && !p.noWrap {
@@ -731,9 +745,10 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 	return fn
 }
 
-// chanType complète un type `chan` suivi de `[T]` (cur == nom du type).
+// chanType complète un type composé `chan[T]` ou `array[T]` (cur == nom du
+// type).
 func (p *Parser) chanType(t string) string {
-	if t != "chan" || !p.peekIs(token.LBRACKET) {
+	if (t != "chan" && t != "array") || !p.peekIs(token.LBRACKET) {
 		return t
 	}
 	p.next()
@@ -742,7 +757,7 @@ func (p *Parser) chanType(t string) string {
 	}
 	elem := p.chanType(p.cur.Literal)
 	p.expectPeek(token.RBRACKET)
-	return "chan[" + elem + "]"
+	return t + "[" + elem + "]"
 }
 
 // parseParameters lit une liste `nom Type, nom Type` (cur == '(' à l'entrée).
@@ -995,7 +1010,7 @@ func (p *Parser) parseFunctionLiteral() ast.Expression {
 	lit.Parameters = p.parseParameters()
 	if p.peekIs(token.IDENT) {
 		p.next()
-		lit.ReturnType = p.cur.Literal
+		lit.ReturnType = p.chanType(p.cur.Literal)
 	}
 	lit.Body = p.parseBlock()
 	return lit

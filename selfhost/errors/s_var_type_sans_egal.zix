@@ -1,0 +1,2 @@
+// Syntaxe : type annoté sans '='
+var x array[int] [1, 2];

@@ -18,14 +18,15 @@ import (
 type Checker struct {
 	scope     *types.Scope
 	errors    []string
-	inFunc    bool                       // sommes-nous dans le corps d'une fonction ? (pour return)
-	fnName    string                     // fonction en cours (pour vérifier ses return)
-	fnRet     types.Type                 // ... et son type de retour déclaré
-	loopDepth int                        // profondeur de boucle (pour break/continue)
-	builtins  map[string]int             // nom -> arité (-1 = variadique)
-	structs   map[string][]string        // nom de structure -> champs
-	enums     map[string]map[string]bool // nom d'énum -> membres
-	line      int                        // ligne courante (dernier nœud situé visité)
+	inFunc    bool                             // sommes-nous dans le corps d'une fonction ? (pour return)
+	fnName    string                           // fonction en cours (pour vérifier ses return)
+	fnRet     types.Type                       // ... et son type de retour déclaré
+	loopDepth int                              // profondeur de boucle (pour break/continue)
+	builtins  map[string]int                   // nom -> arité (-1 = variadique)
+	structs   map[string][]string              // nom de structure -> champs
+	fieldTyps map[string]map[string]types.Type // structure -> champ -> type annoté
+	enums     map[string]map[string]bool       // nom d'énum -> membres
+	line      int                              // ligne courante (dernier nœud situé visité)
 }
 
 // New crée un checker avec la portée globale et les builtins connus.
@@ -48,8 +49,9 @@ func New() *Checker {
 			"path_join": 2, "path_base": 1, "path_dir": 1, "path_ext": 1,
 			"mkdir": 1, "remove": 1, "date_format": 2, "parse_flags": 1,
 		},
-		structs: map[string][]string{},
-		enums:   map[string]map[string]bool{},
+		structs:   map[string][]string{},
+		fieldTyps: map[string]map[string]types.Type{},
+		enums:     map[string]map[string]bool{},
 	}
 	return c
 }
@@ -70,7 +72,7 @@ func (c *Checker) Check(prog *ast.Program) bool {
 		case *ast.FunctionDeclaration:
 			c.scope.Define(funcSymbol(s))
 		case *ast.StructDeclaration:
-			c.structs[s.Name] = s.Fields
+			c.registerStruct(s)
 		case *ast.EnumDeclaration:
 			c.registerEnum(s)
 		}
@@ -117,6 +119,15 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 	switch s := stmt.(type) {
 	case *ast.VariableDeclaration:
 		t := c.checkExpression(s.Value)
+		if s.Type != "" {
+			want := types.Type(s.Type)
+			c.line = line
+			if mismatch(want, t) {
+				c.errorf("cannot assign %s to %s (%s)", t, s.Name, want)
+			}
+			c.checkElems(want, s.Value)
+			t = want
+		}
 		c.scope.Define(types.Symbol{Name: s.Name, Type: t})
 	case *ast.AssignStatement:
 		sym, ok := c.scope.Resolve(s.Name)
@@ -126,9 +137,11 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 		vt := c.checkExpression(s.Value)
 		c.line = line
 		// Une variable garde son type (un entier peut aller dans un flottant).
-		if ok && scalarType(sym.Type) && scalarType(vt) && vt != sym.Type &&
-			!(sym.Type == types.Float && vt == types.Int) {
+		if ok && mismatch(sym.Type, vt) {
 			c.errorf("cannot assign %s to %s (%s)", vt, s.Name, sym.Type)
+		}
+		if ok {
+			c.checkElems(sym.Type, s.Value)
 		}
 	case *ast.ReturnStatement:
 		if !c.inFunc {
@@ -139,9 +152,10 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 			c.line = line
 			if tp, ok := typeParam(c.fnRet); ok && scalarType(rt) {
 				c.errorf("%s must return %s, got %s", strings.TrimSuffix(c.fnName, "__g"), tp, rt)
-			} else if c.inFunc && scalarType(c.fnRet) && scalarType(rt) && rt != c.fnRet &&
-				!(c.fnRet == types.Float && rt == types.Int) {
+			} else if c.inFunc && mismatch(c.fnRet, rt) {
 				c.errorf("%s must return %s, got %s", c.fnName, c.fnRet, rt)
+			} else if c.inFunc {
+				c.checkElems(c.fnRet, s.Value)
 			}
 		}
 	case *ast.ExpressionStatement:
@@ -169,11 +183,15 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 		c.checkBlock(s.Body)
 		c.loopDepth--
 	case *ast.ForStatement:
-		c.checkExpression(s.Iterable)
+		it := c.checkExpression(s.Iterable)
 		c.loopDepth++
 		outer := c.scope
 		c.scope = types.NewEnclosedScope(outer)
-		c.scope.Define(types.Symbol{Name: s.Var, Type: types.Unknown})
+		vt := types.Unknown
+		if el, ok := ElemType(it); ok {
+			vt = el
+		}
+		c.scope.Define(types.Symbol{Name: s.Var, Type: vt})
 		for _, st := range s.Body.Statements {
 			c.checkStatement(st)
 		}
@@ -201,16 +219,24 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 	case *ast.ImportStatement:
 		// Résolu au chargement ; rien à vérifier ici.
 	case *ast.StructDeclaration:
-		c.structs[s.Name] = s.Fields
+		c.registerStruct(s)
 	case *ast.EnumDeclaration:
 		c.registerEnum(s)
 	case *ast.FieldAssignStatement:
-		c.checkExpression(s.Target)
-		c.checkExpression(s.Value)
+		tt := c.checkExpression(s.Target)
+		vt := c.checkExpression(s.Value)
+		c.line = line
+		if ft := c.fieldType(tt, s.Field); mismatch(ft, vt) {
+			c.errorf("field '%s' of %s expects %s, got %s", s.Field, tt, ft, vt)
+		}
 	case *ast.IndexAssignStatement:
-		c.checkExpression(s.Target)
+		tt := c.checkExpression(s.Target)
 		c.checkExpression(s.Index)
-		c.checkExpression(s.Value)
+		vt := c.checkExpression(s.Value)
+		c.line = line
+		if el, ok := ElemType(tt); ok && mismatch(el, vt) {
+			c.errorf("cannot store %s in %s", vt, tt)
+		}
 	}
 }
 
@@ -319,12 +345,18 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 		return c.checkCall(e)
 	case *ast.IndexExpression:
 		c.line = e.Line
-		c.checkExpression(e.Left)
+		lt := c.checkExpression(e.Left)
 		c.checkExpression(e.Index)
-		return types.Unknown // type d'élément non inféré dans cette version
+		if el, ok := ElemType(lt); ok {
+			return el // tableau typé : type de ses éléments
+		}
+		return types.Unknown
 	case *ast.StructLiteral:
 		c.line = e.Line
 		c.checkStructLiteral(e)
+		if _, ok := c.structs[e.Name]; ok {
+			return types.Type(e.Name)
+		}
 		return types.Unknown
 	case *ast.FunctionLiteral:
 		outer := c.scope
@@ -353,10 +385,85 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 				return types.String
 			}
 		}
-		c.checkExpression(e.Target)
-		return types.Unknown
+		tt := c.checkExpression(e.Target)
+		return c.fieldType(tt, e.Field)
 	}
 	return types.Unknown
+}
+
+func (c *Checker) registerStruct(s *ast.StructDeclaration) {
+	c.structs[s.Name] = s.Fields
+	ft := map[string]types.Type{}
+	for k, f := range s.Fields {
+		if k < len(s.FieldTypes) && s.FieldTypes[k] != "" {
+			ft[f] = types.Type(s.FieldTypes[k])
+		}
+	}
+	c.fieldTyps[s.Name] = ft
+}
+
+// fieldType : type annoté du champ f d'une struct de type t (Unknown sinon).
+func (c *Checker) fieldType(t types.Type, f string) types.Type {
+	if ft, ok := c.fieldTyps[string(t)][f]; ok {
+		return ft
+	}
+	return types.Unknown
+}
+
+// ElemType : type des éléments d'un tableau typé array[T].
+func ElemType(t types.Type) (types.Type, bool) {
+	s, ok := strings.CutPrefix(string(t), "array[")
+	if !ok || !strings.HasSuffix(s, "]") {
+		return "", false
+	}
+	return types.Type(strings.TrimSuffix(s, "]")), true
+}
+
+// mismatch : want et got sont connus et incompatibles. Un tableau non typé
+// (array) est compatible avec tout tableau typé ; un entier va dans un flottant.
+func mismatch(want, got types.Type) bool {
+	we, wok := ElemType(want)
+	ge, gok := ElemType(got)
+	switch {
+	case wok && gok:
+		return we != ge && we != types.Unknown && ge != types.Unknown && checkable(we) && checkable(ge)
+	case wok:
+		return scalarType(got) && got != types.Array
+	case gok:
+		return scalarType(want) && want != types.Array
+	}
+	return scalarType(want) && scalarType(got) && want != got && !(want == types.Float && got == types.Int)
+}
+
+// checkable : type dont la compatibilité est vérifiée (scalaire ou tableau).
+func checkable(t types.Type) bool {
+	_, arr := ElemType(t)
+	return scalarType(t) || arr
+}
+
+// checkElems : un littéral [a, b] destiné à un array[T] ne contient que des T.
+func (c *Checker) checkElems(want types.Type, v ast.Expression) {
+	el, ok := ElemType(want)
+	lit, isLit := v.(*ast.ArrayLiteral)
+	if !ok || !isLit {
+		return
+	}
+	for _, x := range lit.Elements {
+		xt := c.typeQuiet(x)
+		if mismatch(el, xt) {
+			c.errorf("array of %s cannot contain %s", el, xt)
+			return
+		}
+		c.checkElems(el, x)
+	}
+}
+
+// typeQuiet : type d'une expression déjà vérifiée (sans nouvelle erreur).
+func (c *Checker) typeQuiet(e ast.Expression) types.Type {
+	saved, line := c.errors, c.line
+	t := c.checkExpression(e)
+	c.errors, c.line = saved, line
+	return t
 }
 
 // checkStructLiteral vérifie que la structure existe et que ses champs
@@ -433,6 +540,14 @@ func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
 		if t, ok := c.chanCall(e, argTypes); ok {
 			return t
 		}
+		if e.Callee == "push" && len(argTypes) == 2 {
+			if el, ok := ElemType(argTypes[0]); ok {
+				if mismatch(el, argTypes[1]) {
+					c.errorf("push: array of %s, got %s", el, argTypes[1])
+				}
+				return argTypes[0] // le tableau garde son type
+			}
+		}
 		if t, ok := builtinResult[e.Callee]; ok {
 			return t
 		}
@@ -468,9 +583,10 @@ func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
 			strings.HasPrefix(string(argTypes[k]), "chan[") && pt != argTypes[k] {
 			c.errorf("%s expects %s as argument %d, got %s", e.Callee, pt, k+1, argTypes[k])
 		}
-		if k < len(argTypes) && scalarType(pt) && scalarType(argTypes[k]) && argTypes[k] != pt &&
-			!(pt == types.Float && argTypes[k] == types.Int) {
+		if k < len(argTypes) && mismatch(pt, argTypes[k]) {
 			c.errorf("%s expects %s as argument %d, got %s", e.Callee, pt, k+1, argTypes[k])
+		} else if k < len(e.Arguments) {
+			c.checkElems(pt, e.Arguments[k])
 		}
 	}
 	if _, ok := typeParam(sym.Ret); ok {

@@ -1,0 +1,20 @@
+// Tableaux typés : éléments, push, affectations, appels, retours.
+struct Point { x int, y int, nom string }
+func somme(t array[int]) int {
+    var s = 0;
+    for v in t { s = s + v; }
+    return s;
+}
+func noms() array[string] { return [1, 2]; }
+var a array[int] = [1, "deux", 3];
+var b array[int] = [];
+b = push(b, "x");
+b[0] = true;
+var c array[string] = b;
+print(somme(["a"]));
+var p = Point{x: 1, y: 2, nom: "p"};
+p.x = "un";
+var q array[Point] = [p];
+var r = q[0].nom + 1;
+var m array[array[int]] = [[1], ["z"]];
+var e = b[0] + "s";

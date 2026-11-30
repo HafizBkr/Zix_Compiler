@@ -69,12 +69,13 @@ type sig struct {
 
 // Checker exécute l'analyse d'ownership sur un programme.
 type Checker struct {
-	Strict    bool                              // mode strict (voir strict.go)
-	lastUse   map[*ast.Identifier]bool          // strict : lectures « dernière utilisation »
+	Strict    bool                             // mode strict (voir strict.go)
+	lastUse   map[*ast.Identifier]bool         // strict : lectures « dernière utilisation »
 	roDecl    map[*ast.VariableDeclaration]int // strict : extractions en lecture seule
-	funcScope *scope                            // portée des paramètres de la fonction en cours (nil : programme)
+	funcScope *scope                           // portée des paramètres de la fonction en cours (nil : programme)
 	cur       *scope
 	funcs     map[string]sig
+	fieldTyps map[string]map[string]types.Type // structure -> champ -> type annoté
 	builtins  map[string]bool
 	errors    []string
 }
@@ -82,7 +83,8 @@ type Checker struct {
 // New crée un vérificateur d'ownership.
 func New() *Checker {
 	return &Checker{
-		funcs: map[string]sig{},
+		funcs:     map[string]sig{},
+		fieldTyps: map[string]map[string]types.Type{},
 		builtins: map[string]bool{
 			"print": true, "len": true, "push": true, "slice": true,
 			"map": true, "put": true, "get": true, "has": true, "keys": true, "read_file": true,
@@ -110,8 +112,17 @@ func (c *Checker) Check(prog *ast.Program) bool {
 	// Pré-passe : enregistrer les signatures des fonctions top-level
 	// (permet d'appeler une fonction définie plus bas).
 	for _, stmt := range prog.Statements {
-		if fn, ok := stmt.(*ast.FunctionDeclaration); ok {
-			c.registerFunc(fn)
+		switch s := stmt.(type) {
+		case *ast.FunctionDeclaration:
+			c.registerFunc(s)
+		case *ast.StructDeclaration:
+			ft := map[string]types.Type{}
+			for k, f := range s.Fields {
+				if k < len(s.FieldTypes) && s.FieldTypes[k] != "" {
+					ft[f] = types.Type(s.FieldTypes[k])
+				}
+			}
+			c.fieldTyps[s.Name] = ft
 		}
 	}
 	c.push()
@@ -182,6 +193,9 @@ func (c *Checker) stmt(s ast.Statement) {
 		}
 		var t types.Type
 		n.Value, t = c.own(n.Value)
+		if n.Type != "" {
+			t = types.Type(n.Type) // type annoté
+		}
 		c.define(n.Name, t)
 	case *ast.AssignStatement:
 		c.checkModify(n.Name, n.Line)
@@ -265,7 +279,11 @@ func (c *Checker) checkFor(n *ast.ForStatement) {
 	c.read(n.Iterable)
 	snap := c.snapshot()
 	c.push()
-	c.define(n.Var, types.Unknown)
+	vt := types.Unknown
+	if el, ok := elemType(c.typeOf(n.Iterable)); ok && c.Strict {
+		vt = el // tableau typé : type des éléments
+	}
+	c.define(n.Var, vt)
 	c.cur.vars[n.Var].borrowed = c.Strict // emprunte l'élément courant
 	for _, s := range n.Body.Statements {
 		c.stmt(s)
@@ -748,6 +766,14 @@ func (c *Checker) typeOf(e ast.Expression) types.Type {
 	}
 	if c.Strict {
 		switch n := e.(type) {
+		case *ast.IndexExpression:
+			if el, ok := elemType(c.typeOf(n.Left)); ok {
+				return el
+			}
+		case *ast.FieldAccess:
+			if ft, ok := c.fieldTyps[string(c.typeOf(n.Target))][n.Field]; ok {
+				return ft
+			}
 		case *ast.FloatLiteral:
 			return types.Float
 		case *ast.StructLiteral:

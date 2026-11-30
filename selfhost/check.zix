@@ -57,6 +57,7 @@ var TC_FN_NAME = "";               // fonction en cours (vérification des retur
 var TC_FN_RET = param_type("");    // ... et son type de retour déclaré ("unknown")
 var TC_LOOP = 0;
 var TC_STRUCTS = map();
+var TC_FTYPES = map();             // struct -> champ -> type annoté
 var TC_ENUMS = map();
 
 var BARITY = map();                // builtin -> arité (-1 = variadique)
@@ -140,6 +141,61 @@ func scalar_type(t) bool {
 func type_clash(want, got) bool {
     return scalar_type(want) && scalar_type(got) && want != got && !(want == "float" && got == "int");
 }
+// Type des éléments d'un tableau typé array[T] ("" sinon).
+func elem_type(t) {
+    if type_of(t) != "string" || !starts_with(t, "array[") || !ends_with(t, "]") { return ""; }
+    return slice(t, 6, len(t) - 1);
+}
+func checkable(t) bool { return scalar_type(t) || elem_type(t) != ""; }
+// Types connus et incompatibles ; array (non typé) va avec tout tableau typé.
+func mismatch(want, got) bool {
+    var we = elem_type(want);
+    var ge = elem_type(got);
+    if we != "" && ge != "" {
+        return we != ge && we != "unknown" && ge != "unknown" && checkable(we) && checkable(ge);
+    }
+    if we != "" { return scalar_type(got) && got != "array"; }
+    if ge != "" { return scalar_type(want) && want != "array"; }
+    return type_clash(want, got);
+}
+// Type d'une expression déjà vérifiée, sans nouvelle erreur.
+func tc_quiet(e) {
+    var saved = TC_ERR;
+    var line = TC_LINE;
+    var t = tc_expr(e);
+    TC_ERR = saved;
+    TC_LINE = line;
+    return t;
+}
+// Un littéral [a, b] destiné à un array[T] ne contient que des T.
+func check_elems(want, v) {
+    var el = elem_type(want);
+    if el == "" || nk[v] != 11 { return; }
+    for x in nx[v] {
+        var xt = tc_quiet(x);
+        if mismatch(el, xt) {
+            tc_err("array of " + el + " cannot contain " + xt);
+            return;
+        }
+        check_elems(el, x);
+    }
+}
+func tc_register_struct(st) {
+    TC_STRUCTS[ns[st]] = nx[st];
+    var ft = map();
+    var typs = nv[st];
+    var i = 0;
+    while typs != NULL && i < len(nx[st]) {
+        if i < len(typs) && typs[i] != "" { ft[nx[st][i]] = typs[i]; }
+        i = i + 1;
+    }
+    TC_FTYPES[ns[st]] = ft;
+}
+// Type annoté du champ f d'une struct de type t ("unknown" sinon).
+func field_type(t, f) {
+    if type_of(t) == "string" && has(TC_FTYPES, t) && has(TC_FTYPES[t], f) { return TC_FTYPES[t][f]; }
+    return "unknown";
+}
 var BRESULT = map();               // type du résultat de certains builtins
 var br_list = ["len", "int", "str", "string", "int", "int", "float", "float", "upper", "string",
     "lower", "string", "trim", "string", "join", "string", "replace", "string", "repeat", "string",
@@ -169,7 +225,7 @@ func tc_check(stmts) bool {
     for st in top {                    // pré-passe : appels avant définition
         var k = nk[st];
         if k == 29 { tc_define_func(ns[st], na[st]); }
-        else if k == 30 { TC_STRUCTS[ns[st]] = nx[st]; }
+        else if k == 30 { tc_register_struct(st); }
         else if k == 31 { tc_register_enum(st); }
     }
     for st in top { tc_stmt(st); }
@@ -210,6 +266,15 @@ func tc_stmt(st) {
     switch nk[st] {
         case 20 {
             var t = tc_expr(na[st]);
+            var want = nv[st];
+            if type_of(want) == "string" && want != "" {
+                TC_LINE = sline;
+                if mismatch(want, t) {
+                    tc_err("cannot assign " + t + " to " + ns[st] + " (" + want + ")");
+                }
+                check_elems(want, na[st]);
+                t = want;
+            }
             tc_define(ns[st], t, 0);
         }
         case 21 {
@@ -222,17 +287,27 @@ func tc_stmt(st) {
                 }
                 var vt = tc_expr(nb[st]);
                 TC_LINE = sline;
-                if sym != NULL && type_clash(sym[0], vt) {
+                if sym != NULL && mismatch(sym[0], vt) {
                     tc_err("cannot assign " + vt + " to " + ns[target] + " (" + sym[0] + ")");
                 }
-            } else {
-                if tk == 9 {
-                    tc_expr(na[target]);
-                    tc_expr(nb[target]);
-                } else {
-                    tc_expr(na[target]);
+                if sym != NULL { check_elems(sym[0], nb[st]); }
+            } else if tk == 9 {
+                var at = tc_expr(na[target]);
+                tc_expr(nb[target]);
+                var it = tc_expr(nb[st]);
+                TC_LINE = sline;
+                var ael = elem_type(at);
+                if ael != "" && mismatch(ael, it) {
+                    tc_err("cannot store " + it + " in " + at);
                 }
-                tc_expr(nb[st]);
+            } else {
+                var ot = tc_expr(na[target]);
+                var ft = tc_expr(nb[st]);
+                TC_LINE = sline;
+                var want_f = field_type(ot, ns[target]);
+                if mismatch(want_f, ft) {
+                    tc_err("field '" + ns[target] + "' of " + ot + " expects " + want_f + ", got " + ft);
+                }
             }
         }
         case 23 {
@@ -244,8 +319,10 @@ func tc_stmt(st) {
                     var shown = TC_FN_NAME;
                     if ends_with(shown, "__g") { shown = slice(shown, 0, len(shown) - 3); }
                     tc_err(shown + " must return " + slice(TC_FN_RET, 5, len(TC_FN_RET)) + ", got " + rt);
-                } else if TC_IN_FUNC && type_clash(TC_FN_RET, rt) {
+                } else if TC_IN_FUNC && mismatch(TC_FN_RET, rt) {
                     tc_err(TC_FN_NAME + " must return " + TC_FN_RET + ", got " + rt);
+                } else if TC_IN_FUNC {
+                    check_elems(TC_FN_RET, na[st]);
                 }
             }
         }
@@ -272,10 +349,12 @@ func tc_stmt(st) {
             TC_LOOP = TC_LOOP - 1;
         }
         case 26 {
-            tc_expr(na[st]);
+            var itt = tc_expr(na[st]);
             TC_LOOP = TC_LOOP + 1;
             tc_push();
-            tc_define(ns[st], "unknown", 0);
+            var lvt = elem_type(itt);
+            if lvt == "" { lvt = "unknown"; }
+            tc_define(ns[st], lvt, 0);
             for inner in nx[nb[st]] { tc_stmt(inner); }
             tc_pop();
             TC_LOOP = TC_LOOP - 1;
@@ -295,7 +374,7 @@ func tc_stmt(st) {
             }
         }
         case 37 { for inner in nx[st] { tc_stmt(inner); } }
-        case 30 { TC_STRUCTS[ns[st]] = nx[st]; }
+        case 30 { tc_register_struct(st); }
         case 31 { tc_register_enum(st); }
         case 35 { tc_block(st); }
     }
@@ -339,12 +418,15 @@ func tc_expr(e) {
         }
         case 8 { return tc_call(e); }
         case 9 {
-            tc_expr(na[e]);
+            var lt = tc_expr(na[e]);
             tc_expr(nb[e]);
+            var el = elem_type(lt);
+            if el != "" { return el; }  // tableau typé : type de ses éléments
             return "unknown";
         }
         case 12 {
             tc_struct_lit(e);
+            if has(TC_STRUCTS, ns[e]) { return ns[e]; }
             return "unknown";
         }
         case 13 {
@@ -359,8 +441,8 @@ func tc_expr(e) {
                 }
                 return "string";
             }
-            tc_expr(tn);
-            return "unknown";
+            var tt = tc_expr(tn);
+            return field_type(tt, ns[e]);
         }
     }
     return "unknown";                  // ref x, ... : non vérifié (comme l'hôte)
@@ -425,8 +507,15 @@ func tc_call(e) {
         if arity >= 0 && argc != arity {
             tc_err(format("{} expects {} argument(s), got {}", name, arity, argc));
         }
-        var ct = tc_chan_call(e, name, arg_types);
+        var ct = tc_chan_call(e, name, clone(arg_types));
         if ct != "" { return ct; }
+        if name == "push" && len(arg_types) == 2 && elem_type(arg_types[0]) != "" {
+            var pel = elem_type(arg_types[0]);
+            if mismatch(pel, arg_types[1]) {
+                tc_err("push: array of " + pel + ", got " + arg_types[1]);
+            }
+            return arg_types[0];       // le tableau garde son type
+        }
         if has(BRESULT, name) { return BRESULT[name]; }
         return "unknown";
     }
@@ -457,8 +546,10 @@ func tc_call(e) {
         if k < argc && starts_with(pt, "chan[") && starts_with(arg_types[k], "chan[") && pt != arg_types[k] {
             tc_err(format("{} expects {} as argument {}, got {}", name, pt, k + 1, arg_types[k]));
         }
-        if k < argc && type_clash(sym[3][k], arg_types[k]) {
+        if k < argc && mismatch(sym[3][k], arg_types[k]) {
             tc_err(format("{} expects {} as argument {}, got {}", name, sym[3][k], k + 1, arg_types[k]));
+        } else if k < argc {
+            check_elems(sym[3][k], nx[e][k]);
         }
         k = k + 1;
     }
@@ -508,6 +599,7 @@ var OC_TAKE = map();               // strict : s.f / t[i] retirés par push (nœ
 var OC_ERR = [];
 var OC_SC = [];                    // pile de portées : nom -> liaison
 var OC_FUNCS = map();              // nom -> [paramètres [[type, ref, mut]], retour]
+var OC_FTYPES = map();             // struct -> champ -> type annoté
 
 func oc_err(msg) { OC_ERR = push(OC_ERR, msg); }
 func oc_push() { OC_SC = push(OC_SC, map()); }
@@ -552,7 +644,19 @@ func oc_register(fd) {
 
 func oc_check(stmts) bool {
     var top = flatten(stmts);
-    for st in top { if nk[st] == 29 { oc_register(st); } }
+    for st in top {
+        if nk[st] == 29 { oc_register(st); }
+        if nk[st] == 30 {                       // types annotés des champs
+            var ft = map();
+            var typs = nv[st];
+            var i = 0;
+            while typs != NULL && i < len(nx[st]) {
+                if i < len(typs) && typs[i] != "" { ft[nx[st][i]] = typs[i]; }
+                i = i + 1;
+            }
+            OC_FTYPES[ns[st]] = ft;
+        }
+    }
     if STRICT {
         var main_stmts = [];
         for st in top { if nk[st] != 29 { main_stmts = push(main_stmts, st); } }
@@ -635,6 +739,7 @@ func oc_stmt(st) {
                 OC_SC[len(OC_SC) - 1][ns[st]]["borrowed"] = true;
             } else {
                 var t = oc_own(na[st]);
+                if type_of(nv[st]) == "string" && nv[st] != "" { t = nv[st]; }   // type annoté
                 oc_define(ns[st], t);
             }
         }
@@ -697,7 +802,9 @@ func oc_stmt(st) {
             oc_read(na[st]);
             var fsnap = snapshot();
             oc_push();
-            oc_define(ns[st], "unknown");
+            var fvt = elem_type(oc_typeof(na[st]));
+            if fvt == "" || !STRICT { fvt = "unknown"; }   // tableau typé : type des éléments
+            oc_define(ns[st], fvt);
             OC_SC[len(OC_SC) - 1][ns[st]]["borrowed"] = STRICT;
             for inner in nx[nb[st]] { oc_stmt(inner); }
             oc_pop();
@@ -994,11 +1101,15 @@ func oc_own(e) {
     switch k {
         case 9 {
             oc_read(e);
+            var it = oc_typeof(e);
+            if copy_type(it) { return it; }      // élément copiable : pas de copie
             if !has(OC_TAKE, str(e)) { clone_node(e); }
             return "unknown";
         }
         case 10 {
             oc_read(e);
+            var ft = oc_typeof(e);
+            if copy_type(ft) { return ft; }      // champ copiable : pas de copie
             if !has(OC_TAKE, str(e)) { clone_node(e); }
             return "unknown";
         }
@@ -1210,6 +1321,20 @@ func oc_typeof(e) {
         }
         case 12 { if STRICT { return ns[e]; } }
         case 13 { if STRICT { return "func"; } }
+        case 9 {
+            if STRICT {
+                var el = elem_type(oc_typeof(na[e]));
+                if el != "" { return el; }
+            }
+        }
+        case 10 {
+            if STRICT {
+                var st_t = oc_typeof(na[e]);
+                if type_of(st_t) == "string" && has(OC_FTYPES, st_t) && has(OC_FTYPES[st_t], ns[e]) {
+                    return OC_FTYPES[st_t][ns[e]];
+                }
+            }
+        }
     }
     return "unknown";
 }

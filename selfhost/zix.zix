@@ -408,13 +408,13 @@ func parse_stmts() {
 //
 // La signature complète est conservée pour l'analyse statique :
 // nv[f] = [types, refs, muts, type_retour] (comme ast.Param côté hôte).
-// Type `chan` suivi de `[T]` (p juste après le nom du type).
+// Type composé `chan[T]` ou `array[T]` (p juste après le nom du type).
 func chan_type(t) {
-    if t != "chan" || !at("[") { return t; }
+    if (t != "chan" && t != "array") || !at("[") { return t; }
     p = p + 1;
     var elem = chan_type(expect_id());
     eat("]");
-    return "chan[" + elem + "]";
+    return t + "[" + elem + "]";
 }
 
 // Récepteur d'une méthode en cours d'analyse ([nom, type]) : premier paramètre.
@@ -484,6 +484,7 @@ func parse_func_rest(kind, line) int {
     if tk_kind[p] == "id" {
         ret = tk_val[p];
         p = p + 1;
+        ret = chan_type(ret);
     }
     var body = parse_scoped(true, ref params, ref refs);
     var f = node(kind, 0, body, 0, line);
@@ -494,12 +495,20 @@ func parse_func_rest(kind, line) int {
     return f;
 }
 
+var FIELD_TYPES = [];               // types des champs du dernier struct lu ("" si absent)
 func parse_names(with_types) {
     eat("{");
     var names = [];
+    FIELD_TYPES = [];
     while !at("}") {
         names = push(names, field_name(expect_id()));
-        if with_types && tk_kind[p] == "id" { p = p + 1; }
+        var ftype = "";
+        if with_types && tk_kind[p] == "id" {
+            ftype = tk_val[p];
+            p = p + 1;
+            ftype = chan_type(ftype);
+        }
+        FIELD_TYPES = push(FIELD_TYPES, ftype);
         if !at(",") { break; }
         p = p + 1;
     }
@@ -526,11 +535,18 @@ func parse_stmt() int {
         if w == "var" {
             p = p + 1;
             var vname = expect_id();
+            var vtype = "";                   // type annoté : var t array[int] = []
+            if tk_kind[p] == "id" {
+                vtype = tk_val[p];
+                p = p + 1;
+                vtype = chan_type(vtype);
+            }
             eat("=");
             var init = parse_expr();          // résolu AVANT la déclaration
             skip_semi();
             var vd = node(20, init, 0, 0, line);
             ns[vd] = vname;
+            nv[vd] = vtype;
             var init_is_ref = 0;
             if nk[init] == 14 { init_is_ref = 1; }
             bind_decl(vd, vname, init_is_ref);
@@ -647,6 +663,7 @@ func parse_stmt() int {
             var td = node(kind, 0, 0, 0, line);
             ns[td] = tname;
             nx[td] = names;
+            if kind == 30 { nv[td] = FIELD_TYPES; }
             return td;
         }
         if w == "switch" {
