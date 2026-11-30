@@ -36,6 +36,7 @@ func loadStrict(t *testing.T, path string) (*ast.Program, string) {
 var strictPrograms = []string{
 	"examples/strict.zix", "examples/features.zix", "examples/script.zix", "examples/structs.zix",
 	"examples/showcase.zix", "examples/concurrence.zix", "examples/parallele.zix",
+	"examples/methods.zix", "examples/interfaces.zix", "selfhost/full.zix", "selfhost/demo.zix",
 }
 
 // TestStrictParity : en mode strict, interpréteur, VM, Go et C donnent la même
@@ -125,6 +126,8 @@ var noGCPrograms = map[string]bool{
 	"examples/stdlib3.zix": false, "examples/vm.zix": false, "bench/fib.zix": false,
 	"examples/scripting.zix": false, "examples/stdlib2.zix": false, "examples/nogc_erreurs.zix": false,
 	"examples/concurrence.zix": false, "examples/parallele.zix": false,
+	"examples/methods.zix": false, "examples/interfaces.zix": false, "selfhost/full.zix": false,
+	"selfhost/demo.zix": false,
 }
 
 // TestNoGC : sans GC, même sortie que l'interpréteur strict, et ASan propre.

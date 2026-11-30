@@ -2,21 +2,21 @@
 struct Compte { nom string, solde int }
 struct Point { x int, y int }
 
-func (c Compte) crediter(montant int) {
+func (c ref mut Compte) crediter(montant int) {
     c.solde = c.solde + montant;
 }
-func (c Compte) afficher() string {
+func (c ref Compte) afficher() string {
     return c.nom + " : " + str(c.solde);
 }
-func (p Point) afficher() string {
+func (p ref Point) afficher() string {
     return format("({}, {})", p.x, p.y);
 }
-func (p Point) deplacer(dx int, dy int) Point {
+func (p ref Point) deplacer(dx int, dy int) Point {
     return Point{x: p.x + dx, y: p.y + dy};
 }
 // Méthode sur un type de base, et paramètre emprunté.
 func (s string) crier() string { return s.upper() + " !"; }
-func (c Compte) retirer(montant int, journal ref mut array) {
+func (c ref mut Compte) retirer(montant int, journal ref mut array) {
     c.solde = c.solde - montant;
     journal = push(journal, montant);
 }

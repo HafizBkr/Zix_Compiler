@@ -34,9 +34,9 @@ print("boucles:", trouves);
 
 // --- structs mutées à travers une fonction, tableaux, maps ---------------
 struct Compte { nom string, solde int }
-func crediter(c, montant int) { c.solde = c.solde + montant; }
+func crediter(c ref mut Compte, montant int) { c.solde = c.solde + montant; }
 var compte = Compte{nom: "ada", solde: 10};
-crediter(compte, 32);
+crediter(ref mut compte, 32);
 print("struct:", compte, compte.solde);
 
 var grille = [[0, 0], [0, 0]];
@@ -99,10 +99,11 @@ var doubles = appliquer(func(x int) int { return x * 2; }, [1, 2, 3]);
 print("lambda:", doubles, compteur);
 // --- méthodes (appel uniforme) et module avec alias ----------------------
 func aire(c) { return c * c; }              // même nom que geo.aire : pas de collision
-func pousse(p, dx int) { p.x = p.x + dx; return p; }
+func pousse(p ref mut Vec2, dx int) { p.x = p.x + dx; }
 var v2 = Vec2{x: 1, y: 2};
-v2.pousse(10).pousse(5);
-geo.decale(v2, 100);
+pousse(ref mut v2, 10);
+pousse(ref mut v2, 5);
+geo.decale(ref mut v2, 100);
 print("méthodes:", aire(3), geo.aire(1.0), geo.PI, v2, "zix".upper(), [3, 1, 2].sort().len());
 print("système:", exec("echo ok").trim(), date(0));
 // --- ré-emprunt : un paramètre ref mut transmis à un appel récursif ---------

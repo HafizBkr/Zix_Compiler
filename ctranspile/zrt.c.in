@@ -1349,6 +1349,7 @@ ZB(type_of) {
 ZB(raise) {
     (void)self; ARGC(1, ("raise expects 1 argument (message)"));
     ZBuf b = {0}; zinspect(&b, a[0]);
+    zthrow_owned = b.d;
     zthrow("%s", b.d ? b.d : "");
 }
 ZB(exists) {
@@ -1480,6 +1481,7 @@ static void zj_fail(ZJ *j, const char *ctx) {
     if (j->i >= j->n) zthrow("json_parse: unexpected end of JSON input");
     ZBuf b = {0}; zb_puts(&b, "json_parse: invalid character ");
     zj_quote_char(&b, (unsigned char)j->s[j->i]); zb_puts(&b, " "); zb_puts(&b, ctx);
+    zthrow_owned = b.d;
     zthrow("%s", b.d);
 }
 static void zj_ws(ZJ *j) { while (j->i < j->n && strchr(" \t\r\n", j->s[j->i])) j->i++; }

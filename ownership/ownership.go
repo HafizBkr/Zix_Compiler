@@ -560,9 +560,8 @@ func (c *Checker) analyzeCall(call *ast.CallExpression) {
 			// x.m(...) : le récepteur est emprunté si la méthode le prend par ref.
 			if ref, mut := c.receiverMode(call.Callee); ref {
 				id, ok := a.(*ast.Identifier)
-				if !ok {
-					c.errorf("line %d: method '%s' borrows its receiver: call it on a variable", call.Line, call.Callee)
-					c.read(a)
+				if !ok { // récepteur temporaire : passé par valeur, emprunté par l'appelé
+					call.Arguments[0], _ = c.own(a)
 					continue
 				}
 				call.Arguments[0] = &ast.BorrowExpression{Mutable: mut, Name: id.Name, Line: id.Line}

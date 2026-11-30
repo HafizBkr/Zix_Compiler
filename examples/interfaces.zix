@@ -13,25 +13,28 @@ interface Mobile {
 struct Point { x int, y int }
 struct Compte { nom string, solde int }
 
-func (p Point) afficher() string { return format("({}, {})", p.x, p.y); }
-func (p Point) deplacer(dx int, dy int) { p.x = p.x + dx; p.y = p.y + dy; }
-func (c Compte) afficher() string { return c.nom + ": " + str(c.solde); }
+func (p ref Point) afficher() string { return format("({}, {})", p.x, p.y); }
+func (p ref mut Point) deplacer(dx int, dy int) { p.x = p.x + dx; p.y = p.y + dy; }
+func (c ref Compte) afficher() string { return c.nom + ": " + str(c.solde); }
 
 // Fonction générique : T est vérifié puis effacé.
 func premier[T](t array) T { return t[0]; }
-// La contrainte est vérifiée à chaque appel : montrer(42) lève une erreur.
-func montrer[T Affichable](v T) string {
+// La contrainte est vérifiée à chaque appel : montrer(ref n) lève une erreur si n est un int.
+func montrer[T Affichable](v ref T) string {
     return "<" + v.afficher() + ">";
 }
 func paire[T](a T, b T) array { return [a, b]; }
 
 var pt = Point{x: 1, y: 2};
 var c = Compte{nom: "ada", solde: 5};
-print(montrer(pt), montrer(c));
+print(montrer(ref pt), montrer(ref c));
 print(implements(pt, "Mobile"), implements(c, "Mobile"), implements(3, "Affichable"));
 pt.deplacer(10, 10);
-print(premier([pt, c]).afficher(), premier(["a", "b"]));
-print(paire(1, 2), paire(pt, c).len());
+print(premier([clone(pt), clone(c)]).afficher(), premier(["a", "b"]));
+print(paire(1, 2), paire(clone(pt), clone(c)).len());
 var k = Carre{cote: 3};
-print(montrer(k), implements(k, "Mesurable"), implements(pt, "Mesurable"));
-try { montrer(42); } catch e { print("erreur:", e); }
+print(montrer(ref k), implements(k, "Mesurable"), implements(pt, "Mesurable"));
+try {
+    var n = 42;
+    montrer(ref n);
+} catch e { print("erreur:", e); }

@@ -196,6 +196,9 @@ func (c *Checker) checkModify(name string, line int) {
 
 // receiverMode : mode du récepteur des méthodes `name` ("" : par valeur).
 func (c *Checker) receiverMode(name string) (ref, mut bool) {
+	if s, ok := c.funcs[name]; ok && len(s.params) > 0 && s.params[0].ref {
+		return true, s.params[0].mut // fonction ordinaire appelée en x.f(...)
+	}
 	for fname, s := range c.funcs {
 		if strings.HasSuffix(fname, "__"+name) && len(s.params) > 0 && s.params[0].ref {
 			return true, s.params[0].mut

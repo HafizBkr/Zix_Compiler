@@ -1,5 +1,5 @@
 // Module importé par interfaces.zix : ses méthodes satisfont une interface
 // déclarée dans l'autre fichier.
 struct Carre { cote int }
-func (c Carre) afficher() string { return "carré " + str(c.cote); }
-func (c Carre) aire() int { return c.cote * c.cote; }
+func (c ref Carre) afficher() string { return "carré " + str(c.cote); }
+func (c ref Carre) aire() int { return c.cote * c.cote; }
