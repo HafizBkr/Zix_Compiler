@@ -40,7 +40,7 @@
         },
         {
           "name": "keyword.declaration.zix",
-          "match": "\\b(func|var|struct|enum)\\b"
+          "match": "\\b(func|var|struct|enum|interface)\\b"
         },
         {
           "name": "storage.modifier.zix",

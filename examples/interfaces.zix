@@ -1,4 +1,7 @@
 // Interfaces et génériques.
+import "formes.zix";
+
+interface Mesurable { aire() int; }
 interface Affichable {
     afficher() string;
 }
@@ -16,10 +19,11 @@ func (c Compte) afficher() string { return c.nom + ": " + str(c.solde); }
 
 // Fonction générique : T est vérifié puis effacé.
 func premier[T](t array) T { return t[0]; }
+// La contrainte est vérifiée à chaque appel : montrer(42) lève une erreur.
 func montrer[T Affichable](v T) string {
-    if !implements(v, "Affichable") { raise(type_name(v) + " is not Affichable"); }
     return "<" + v.afficher() + ">";
 }
+func paire[T](a T, b T) array { return [a, b]; }
 
 var pt = Point{x: 1, y: 2};
 var c = Compte{nom: "ada", solde: 5};
@@ -27,4 +31,7 @@ print(montrer(pt), montrer(c));
 print(implements(pt, "Mobile"), implements(c, "Mobile"), implements(3, "Affichable"));
 pt.deplacer(10, 10);
 print(premier([pt, c]).afficher(), premier(["a", "b"]));
+print(paire(1, 2), paire(pt, c).len());
+var k = Carre{cote: 3};
+print(montrer(k), implements(k, "Mesurable"), implements(pt, "Mesurable"));
 try { montrer(42); } catch e { print("erreur:", e); }

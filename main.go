@@ -391,9 +391,9 @@ func resolveImport(dir, path string) (string, error) {
 // loadModule charge un module importé ; avec un alias, ses noms de premier
 // niveau (fonctions, variables) sont préfixés (m__nom) : `m.nom` y accède, et
 // ils n'entrent jamais en collision avec ceux du programme.
-func loadModule(path, alias string, seen, structNames map[string]bool) ([]ast.Statement, []string) {
+func loadModule(path, alias string, seen, structNames map[string]bool, reg *parser.Registry) ([]ast.Statement, []string) {
 	if alias == "" {
-		return loadFile(path, seen, structNames)
+		return loadFileReg(path, seen, structNames, reg)
 	}
 	abs, _ := filepath.Abs(path)
 	key := abs + " as " + alias
@@ -410,6 +410,7 @@ func loadModule(path, alias string, seen, structNames map[string]bool) ([]ast.St
 		p.RegisterStruct(n)
 	}
 	p.RenameModule(alias, topLevelNames(string(src)))
+	p.UseRegistry(reg)
 	prog := p.ParseProgram()
 	if errs := p.Errors(); len(errs) > 0 {
 		return nil, errs
@@ -421,7 +422,7 @@ func loadModule(path, alias string, seen, structNames map[string]bool) ([]ast.St
 			if err != nil {
 				return nil, []string{err.Error()}
 			}
-			sub, errs := loadModule(ipath, imp.Alias, seen, structNames)
+			sub, errs := loadModule(ipath, imp.Alias, seen, structNames, reg)
 			if len(errs) > 0 {
 				return nil, errs
 			}
@@ -460,7 +461,22 @@ func topLevelNames(src string) map[string]bool {
 
 // loadFile parse un fichier et insère récursivement les fichiers importés
 // (dédupliqués par chemin absolu), produisant la liste d'instructions combinée.
+// loadFile charge le programme principal et ses imports ; implements() (les
+// interfaces) est produit une fois, avec les méthodes de tous les fichiers.
 func loadFile(path string, seen, structNames map[string]bool) ([]ast.Statement, []string) {
+	reg := parser.NewRegistry()
+	stmts, errs := loadFileReg(path, seen, structNames, reg)
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	impl, errs := reg.Finish(stmts)
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	return append(impl, stmts...), nil
+}
+
+func loadFileReg(path string, seen, structNames map[string]bool, reg *parser.Registry) ([]ast.Statement, []string) {
 	abs, _ := filepath.Abs(path)
 	if seen[abs] {
 		return nil, nil // déjà importé
@@ -475,6 +491,7 @@ func loadFile(path string, seen, structNames map[string]bool) ([]ast.Statement, 
 	for n := range structNames {
 		p.RegisterStruct(n)
 	}
+	p.UseRegistry(reg)
 	prog := p.ParseProgram()
 	if errs := p.Errors(); len(errs) > 0 {
 		return nil, errs
@@ -488,7 +505,7 @@ func loadFile(path string, seen, structNames map[string]bool) ([]ast.Statement, 
 			if err != nil {
 				return nil, []string{err.Error()}
 			}
-			sub, errs := loadModule(ipath, imp.Alias, seen, structNames)
+			sub, errs := loadModule(ipath, imp.Alias, seen, structNames, reg)
 			if len(errs) > 0 {
 				return nil, errs
 			}

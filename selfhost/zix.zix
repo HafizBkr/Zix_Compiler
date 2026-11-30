@@ -412,6 +412,13 @@ var METHOD_NAMES = [];
 var METHOD_OF = map();             // Type__nom -> nom
 // Interfaces du fichier : [[nom, ligne, noms des méthodes, arités]].
 var IFACES = [];
+var TPARAMS = [];                  // paramètres de type de la fonction en cours
+var NO_WRAP = false;               // texte généré : pas de nouvelle enveloppe
+var WRAPPERS = map();              // nom__g -> enveloppe (instructions)
+var ALL_METHODS = [];              // tout le programme : [type, nom, arité]
+var ALL_IFACES = [];               // [nom, noms des méthodes, arités]
+var ALL_USES = [];                 // contraintes [interface, ligne]
+var PF_DEPTH = 0;                  // profondeur d'imbrication de parse_file
 
 func parse_func_rest(kind, line) int {
     eat("(");
@@ -468,7 +475,8 @@ func parse_func_rest(kind, line) int {
     var f = node(kind, 0, body, 0, line);
     nn[f] = len(params);
     nx[f] = params;
-    nv[f] = [ptypes, prefs, pmuts, ret];
+    nv[f] = [ptypes, prefs, pmuts, ret, TPARAMS];
+    TPARAMS = [];
     return f;
 }
 
@@ -525,16 +533,35 @@ func parse_stmt() int {
                 eat(")");
             }
             var fname = expect_id();
-            if at("[") {                   // paramètres de type : effacés
-                while !at("]") && tk_kind[p] != "eof" { p = p + 1; }
+            var cons = map();              // paramètre de type -> interface
+            TPARAMS = [];
+            if at("[") {                   // paramètres de type [T, U Contrainte]
                 p = p + 1;
+                var more_tp = true;
+                while more_tp {
+                    var tp = expect_id();
+                    TPARAMS = push(TPARAMS, tp);
+                    if tk_kind[p] == "id" {
+                        cons[tp] = tk_val[p];
+                        if !NO_WRAP { ALL_USES = push(ALL_USES, [tk_val[p], line]); }
+                        p = p + 1;
+                    }
+                    more_tp = at(",");
+                    if more_tp { p = p + 1; }
+                }
+                eat("]");
             }
+            var tparams = TPARAMS;
+            var wrapped = recv_type == "" && len(keys(cons)) > 0 && !NO_WRAP;
+            var base = fname;
+            if wrapped { fname = fname + "__g"; }
             if recv_type != "" {
                 if !has(METHODS, fname) {
                     METHODS[fname] = [];
                     METHOD_NAMES = push(METHOD_NAMES, fname);
                 }
                 METHODS[fname] = push(METHODS[fname], [recv_type, line, p]);
+                ALL_METHODS = push(ALL_METHODS, [recv_type, fname, len(method_params(p)), line, p]);
                 METHOD_OF[recv_type + "__" + fname] = fname;
                 fname = recv_type + "__" + fname;
                 RECV = [recv_name, recv_type];
@@ -542,8 +569,10 @@ func parse_stmt() int {
             var fd = node(29, 0, 0, 0, line); // nom lié avant le corps (récursion)
             ns[fd] = fname;
             bind_decl(fd, fname, 0);
+            TPARAMS = tparams;
             var fn = parse_func_rest(13, line);
             na[fd] = fn;
+            if wrapped { WRAPPERS[fname] = generic_wrapper(fn, base, line, cons); }
             return fd;
         }
         if w == "return" {
@@ -941,34 +970,45 @@ func parse_file(path, alias) {
     var saved_methods = METHODS;
     var saved_mnames = METHOD_NAMES;
     var saved_ifaces = IFACES;
+    var saved_wrappers = WRAPPERS;
+    WRAPPERS = map();
+    PF_DEPTH = PF_DEPTH + 1;
     METHODS = map();
     METHOD_NAMES = [];
     IFACES = [];
     var stmts = parse_stmts();
     if tk_kind[p] != "eof" { perr("unexpected expression near '" + tk_val[p] + "'"); }
-    if len(METHOD_NAMES) > 0 {
-        // chaque répartiteur suit la première méthode de son nom
-        var disp = dispatchers(stmts);
-        var with = [];
-        var done = map();
+    if len(keys(WRAPPERS)) > 0 {          // enveloppes après leur fonction
+        var wrapped_stmts = [];
         for st in stmts {
-            with = push(with, st);
-            if nk[st] == 29 && has(METHOD_OF, ns[st]) && !has(done, METHOD_OF[ns[st]]) {
-                var mname = METHOD_OF[ns[st]];
-                for d in disp[mname] { with = push(with, d); }
-                done[mname] = true;
+            wrapped_stmts = push(wrapped_stmts, st);
+            if nk[st] == 29 && has(WRAPPERS, ns[st]) {
+                for w in WRAPPERS[ns[st]] { wrapped_stmts = push(wrapped_stmts, w); }
             }
         }
-        stmts = with;
+        stmts = wrapped_stmts;
     }
-    if len(IFACES) > 0 {
-        var pre = implements_func();
+    if PF_DEPTH == 1 {                     // programme complet : contraintes, implements
+        var pre = [];
+        if len(ALL_METHODS) > 0 { pre = dispatchers(stmts); }
+        var known = map();
+        for it in ALL_IFACES { known[it[0]] = true; }
+        for u in ALL_USES {
+            if !has(known, u[0]) { perr_at(u[1], "unknown interface '" + u[0] + "'"); }
+        }
+        if len(ALL_IFACES) > 0 {
+            var impl = implements_func();
+            for st in pre { impl = push(impl, st); }
+            pre = impl;
+        }
         for st in stmts { pre = push(pre, st); }
         stmts = pre;
     }
     METHODS = saved_methods;
     METHOD_NAMES = saved_mnames;
     IFACES = saved_ifaces;
+    WRAPPERS = saved_wrappers;
+    PF_DEPTH = PF_DEPTH - 1;
     p = saved_p;
     cur_dir = saved_dir;
     ALIASES = saved_aliases;
@@ -980,44 +1020,61 @@ func parse_file(path, alias) {
 // Répartiteurs des méthodes : nom(self_, ...) appelle Type__nom selon le
 // type du premier argument (même texte que le parseur hôte).
 func dispatchers(stmts) {
-    var out = map();
-    for name in METHOD_NAMES {
-        var infos = METHODS[name];
-        for st in stmts {
-            if nk[st] == 29 && ns[st] == name {
-                perr_at(infos[0][1], "method '" + name + "' conflicts with function '" + name + "'");
-            }
+    var out = [];
+    var funcs = map();
+    top_funcs(stmts, funcs);
+    var names = [];
+    var seen_name = map();
+    for m in ALL_METHODS {
+        if !has(seen_name, m[1]) { seen_name[m[1]] = true; names = push(names, m[1]); }
+    }
+    for name in sort(names) {
+        var tnames = [];
+        var seen_t = map();
+        for m in ALL_METHODS {
+            if m[1] == name && !has(seen_t, m[0]) { seen_t[m[0]] = true; tnames = push(tnames, m[0]); }
         }
-        var sigs = [];
-        for m in infos { sigs = push(sigs, method_params(m[2])); }
+        var infos = [];                    // triées par type (ordre stable)
+        for t in sort(tnames) {
+            for m in ALL_METHODS { if m[1] == name && m[0] == t { infos = push(infos, m); } }
+        }
+        if has(funcs, name) {
+            perr_at(infos[0][3], "method '" + name + "' conflicts with function '" + name + "'");
+        }
+        var sig0 = method_params(infos[0][4]);
+        var line = infos[0][3];
         var k = 1;
-        while k < len(sigs) {
-            if len(sigs[k]) != len(sigs[0]) {
-                perr_at(infos[k][1], "methods '" + name + "' have different numbers of parameters");
+        while k < len(infos) {
+            if infos[k][2] != len(sig0) {
+                perr_at(infos[k][3], "methods '" + name + "' have different numbers of parameters");
             }
+            if infos[k][3] < line { line = infos[k][3]; }
             k = k + 1;
         }
         var params = "self_";
         var args = "self_";
         k = 0;
-        while k < len(sigs[0]) {
+        while k < len(sig0) {
             params = params + ", a_" + str(k + 1);
-            args = args + ", " + sigs[0][k] + "a_" + str(k + 1);
+            args = args + ", " + sig0[k] + "a_" + str(k + 1);
             k = k + 1;
         }
-        var src = repeat("\n", infos[0][1] - 1) + "func " + name + "(" + params + ") { var t_ = type_name(self_);";
+        var src = repeat("\n", line - 1) + "func " + name + "(" + params + ") { var t_ = type_name(self_);";
         for m in infos {
             src = src + " if t_ == \"" + m[0] + "\" { return " + m[0] + "__" + name + "(" + args + "); }";
         }
         src = src + " raise(\"no method " + name + " for \" + t_); }";
-        var start = len(tk_kind);
-        lex(src);
-        var saved = p;
-        p = start;
-        out[name] = parse_stmts();
-        p = saved;
+        for st in parse_text(src) { out = push(out, st); }
     }
     return out;
+}
+
+// Fonctions de premier niveau du programme (imports dépliés compris).
+func top_funcs(stmts, acc) {
+    for st in stmts {
+        if nk[st] == 29 { acc[ns[st]] = true; }
+        if nk[st] == 37 { top_funcs(nx[st], acc); }
+    }
 }
 
 // Modes de passage des paramètres d'une méthode ("", "ref ", "ref mut "),
@@ -1067,43 +1124,101 @@ func parse_interface() {
     }
     p = p + 1;
     IFACES = push(IFACES, [name, line, names, arity]);
+    ALL_IFACES = push(ALL_IFACES, [name, names, arity]);
 }
 
-// implements(v_, i_) : même texte que le parseur hôte (en tête du programme).
+// implements(v_, i_) : même texte que l'hôte (interfaces et types triés).
 func implements_func() {
-    var src = repeat("\n", IFACES[0][1] - 1) + "func implements(v_, i_) bool { var t_ = type_name(v_);";
-    for it in IFACES {
-        var names = it[2];
-        var ok = [];
-        if len(names) > 0 && has(METHODS, names[0]) {
-            for mi in METHODS[names[0]] {
-                var all = true;
-                var k = 0;
-                while k < len(names) {
-                    var found = false;
-                    if has(METHODS, names[k]) {
-                        for mj in METHODS[names[k]] {
-                            if mj[0] == mi[0] && len(method_params(mj[2])) == it[3][k] { found = true; }
+    var src = "func implements(v_, i_) bool { var t_ = type_name(v_);";
+    var inames = [];
+    var by_name = map();
+    for it in ALL_IFACES {
+        if !has(by_name, it[0]) { inames = push(inames, it[0]); }
+        by_name[it[0]] = it;
+    }
+    for iname in sort(inames) {
+        var it = by_name[iname];
+        var names = it[1];
+        var types = [];
+        var seen = map();
+        if len(names) > 0 {
+            for mi in ALL_METHODS {
+                if mi[1] == names[0] && !has(seen, mi[0]) {
+                    var all = true;
+                    var k = 0;
+                    while k < len(names) {
+                        var found = false;
+                        for mj in ALL_METHODS {
+                            if mj[0] == mi[0] && mj[1] == names[k] && mj[2] == it[2][k] { found = true; }
                         }
+                        if !found { all = false; }
+                        k = k + 1;
                     }
-                    if !found { all = false; }
-                    k = k + 1;
+                    if all {
+                        seen[mi[0]] = true;
+                        types = push(types, mi[0]);
+                    }
                 }
-                if all { ok = push(ok, "t_ == \"" + mi[0] + "\""); }
             }
         }
         var cond = "false";
         if len(names) == 0 { cond = "true"; }
-        else if len(ok) > 0 { cond = join(ok, " || "); }
-        src = src + " if i_ == \"" + it[0] + "\" { return " + cond + "; }";
+        else if len(types) > 0 {
+            var parts = [];
+            for t in sort(types) { parts = push(parts, "t_ == \"" + t + "\""); }
+            cond = join(parts, " || ");
+        }
+        src = src + " if i_ == \"" + iname + "\" { return " + cond + "; }";
     }
     src = src + " return false; }";
+    return parse_text(src);
+}
+
+// Analyse un texte Zix produit par le parseur (répartiteurs, enveloppes).
+func parse_text(src) {
     var start = len(tk_kind);
     lex(src);
     var saved = p;
     p = start;
     var out = parse_stmts();
     p = saved;
+    return out;
+}
+
+// Enveloppe d'une fonction à paramètres de type contraints (même texte que
+// l'hôte) : vérifie les contraintes puis appelle nom__g.
+func generic_wrapper(fn, name, line, cons) {
+    var sig = nv[fn];
+    var params = [];
+    var args = [];
+    var checks = "";
+    var k = 0;
+    while k < len(nx[fn]) {
+        var a = "a_" + str(k + 1);
+        var mode = "";
+        if sig[1][k] && sig[2][k] { mode = "ref mut "; }
+        else if sig[1][k] { mode = "ref "; }
+        var decl = a;
+        if sig[0][k] != "" { decl = decl + " " + mode + sig[0][k]; }
+        params = push(params, decl);
+        args = push(args, mode + a);
+        if has(cons, sig[0][k]) {
+            var iface = cons[sig[0][k]];
+            checks = checks + " if !implements(" + a + ", \"" + iface + "\") { raise(type_name(" + a + ") + \" does not implement " + iface + "\"); }";
+        }
+        k = k + 1;
+    }
+    var tps = [];
+    for t in sig[4] {
+        if has(cons, t) { tps = push(tps, t + " " + cons[t]); } else { tps = push(tps, t); }
+    }
+    var ret = "";
+    if sig[3] != "" { ret = " " + sig[3]; }
+    var src = repeat("\n", line - 1) + "func " + name + "[" + join(tps, ", ") + "](" + join(params, ", ") + ")" + ret +
+        " {" + checks + " return " + name + "__g(" + join(args, ", ") + "); }";
+    NO_WRAP = true;
+    var out = parse_text(src);
+    NO_WRAP = false;
     return out;
 }
 

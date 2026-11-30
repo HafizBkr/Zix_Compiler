@@ -8,6 +8,7 @@ package checker
 
 import (
 	"fmt"
+	"strings"
 
 	"hafizbkrcompiler/ast"
 	"hafizbkrcompiler/types"
@@ -136,7 +137,9 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 		if s.Value != nil {
 			rt := c.checkExpression(s.Value)
 			c.line = line
-			if c.inFunc && scalarType(c.fnRet) && scalarType(rt) && rt != c.fnRet &&
+			if tp, ok := typeParam(c.fnRet); ok && scalarType(rt) {
+				c.errorf("%s must return %s, got %s", strings.TrimSuffix(c.fnName, "__g"), tp, rt)
+			} else if c.inFunc && scalarType(c.fnRet) && scalarType(rt) && rt != c.fnRet &&
 				!(c.fnRet == types.Float && rt == types.Int) {
 				c.errorf("%s must return %s, got %s", c.fnName, c.fnRet, rt)
 			}
@@ -248,7 +251,7 @@ func (c *Checker) checkFunction(fn *ast.FunctionDeclaration) {
 	outerName, outerRet := c.fnName, c.fnRet
 	c.scope = types.NewEnclosedScope(outerScope)
 	c.inFunc = true
-	c.fnName, c.fnRet = fn.Name, types.ParamType(fn.ReturnType)
+	c.fnName, c.fnRet = fn.Name, declType(fn, fn.ReturnType)
 	for _, p := range fn.Parameters {
 		c.scope.Define(types.Symbol{Name: p.Name, Type: types.ParamType(p.Type)})
 	}
@@ -448,11 +451,24 @@ func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
 	if sym.Arity > 0 && len(e.Arguments) != sym.Arity {
 		c.errorf("%s expects %d argument(s), got %d", e.Callee, sym.Arity, len(e.Arguments))
 	}
+	bound := map[types.Type]types.Type{} // paramètre de type -> type de l'argument
 	for k, pt := range sym.Params {
+		if tp, ok := typeParam(pt); ok && k < len(argTypes) && scalarType(argTypes[k]) {
+			if b, seen := bound[pt]; seen && b != argTypes[k] {
+				c.errorf("%s: %s cannot be both %s and %s", e.Callee, tp, b, argTypes[k])
+			}
+			bound[pt] = argTypes[k]
+		}
 		if k < len(argTypes) && scalarType(pt) && scalarType(argTypes[k]) && argTypes[k] != pt &&
 			!(pt == types.Float && argTypes[k] == types.Int) {
 			c.errorf("%s expects %s as argument %d, got %s", e.Callee, pt, k+1, argTypes[k])
 		}
+	}
+	if _, ok := typeParam(sym.Ret); ok {
+		if b, seen := bound[sym.Ret]; seen {
+			return b
+		}
+		return types.Unknown
 	}
 	if sym.Ret != "" {
 		return sym.Ret
@@ -460,12 +476,27 @@ func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
 	return types.Unknown
 }
 
+// declType : type déclaré ; un paramètre de type T devient "type:T".
+func declType(fn *ast.FunctionDeclaration, t string) types.Type {
+	for _, tp := range fn.TypeParams {
+		if tp == t {
+			return types.Type("type:" + t)
+		}
+	}
+	return types.ParamType(t)
+}
+
+// typeParam : le type est-il un paramètre de type (et lequel) ?
+func typeParam(t types.Type) (string, bool) {
+	return strings.CutPrefix(string(t), "type:")
+}
+
 // funcSymbol : symbole d'une fonction déclarée (arité, types déclarés).
 func funcSymbol(fn *ast.FunctionDeclaration) types.Symbol {
 	sym := types.Symbol{Name: fn.Name, Type: types.Func, Arity: len(fn.Parameters),
-		Ret: types.ParamType(fn.ReturnType)}
+		Ret: declType(fn, fn.ReturnType)}
 	for _, p := range fn.Parameters {
-		sym.Params = append(sym.Params, types.ParamType(p.Type))
+		sym.Params = append(sym.Params, declType(fn, p.Type))
 	}
 	return sym
 }
@@ -488,7 +519,7 @@ var builtinResult = map[string]types.Type{
 	"random": types.Float, "split": types.Array, "keys": types.Array, "range": types.Array,
 	"sort": types.Array, "push": types.Array, "read_lines": types.Array, "find_all": types.Array,
 	"list_dir": types.Array, "cli_args": types.Array, "type_of": types.String,
-	"type_name": types.String,
+	"type_name":   types.String,
 	"json_pretty": types.String, "starts_with": types.Bool, "ends_with": types.Bool,
 	"is_dir": types.Bool, "matches": types.Bool,
 }

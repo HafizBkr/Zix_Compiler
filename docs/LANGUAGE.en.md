@@ -151,9 +151,14 @@ func (s string) shout() string { return s.upper() + "!"; }
 
 **Interfaces and generics**: an interface lists methods; a type satisfies it if
 it has them all (same name, same number of parameters), without declaring it.
-`implements(x, "Name")` checks it at run time. A function may take type
-parameters `[T, U Constraint]`, erased at run time (the checker does not check
-generic types):
+The methods may come from any file of the program. `implements(x, "Name")`
+tests it at run time. A function may take type parameters `[T, U Constraint]`:
+
+- the constraint is checked on every call (`int does not implement Showable`);
+- an unknown interface is a syntax error;
+- the checker checks `T`: `return 3` in a function returning `T` is rejected, the
+  same `T` cannot receive both an `int` and a `string`, and the result type is
+  the arguments' type (`first([1]) + "x"` is rejected).
 
 ```zix
 interface Showable { show() string; }

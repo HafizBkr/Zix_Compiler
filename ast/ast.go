@@ -145,6 +145,7 @@ func (p *Param) TypeString() string {
 // ReturnType est "" si la fonction ne renvoie rien.
 type FunctionDeclaration struct {
 	Name       string
+	TypeParams []string // paramètres de type [T, U] (effacés à l'exécution)
 	Parameters []*Param
 	ReturnType string
 	Body       *BlockStatement

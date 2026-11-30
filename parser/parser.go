@@ -4,6 +4,7 @@ package parser
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -64,6 +65,11 @@ type Parser struct {
 	methodOf    map[string]string       // Type__nom -> nom
 
 	ifaces []ifaceInfo // interfaces déclarées (dans l'ordre)
+
+	uses     []constraintUse            // contraintes [T Interface]
+	wrappers map[string][]ast.Statement // nom__g -> enveloppe vérifiant les contraintes
+	noWrap   bool                       // texte généré : pas de nouvelle enveloppe
+	reg      *Registry                  // programme multi-fichiers
 }
 
 // ifaceInfo : `interface Nom { m(a, b) T; ... }` (noms et arités des méthodes).
@@ -164,34 +170,140 @@ func (p *Parser) ParseProgram() *ast.Program {
 		}
 		p.next()
 	}
-	if len(p.ifaces) > 0 && len(p.errors) == 0 {
-		prog.Statements = append(p.implementsFunc(), prog.Statements...)
-	}
-	if len(p.methodNames) > 0 && len(p.errors) == 0 {
-		disp := p.dispatchers(prog)
-		// Chaque répartiteur suit la première méthode de son nom (les fonctions
-		// sont définies à l'exécution, dans l'ordre du programme).
+	if len(p.wrappers) > 0 && len(p.errors) == 0 { // enveloppes des génériques contraints
 		var stmts []ast.Statement
 		for _, s := range prog.Statements {
 			stmts = append(stmts, s)
-			if fn, ok := s.(*ast.FunctionDeclaration); ok {
-				if d, ok := disp[p.methodOf[fn.Name]]; ok {
-					stmts = append(stmts, d...)
-					delete(disp, p.methodOf[fn.Name])
-				}
+			if fn, ok := s.(*ast.FunctionDeclaration); ok && p.wrappers[fn.Name] != nil {
+				stmts = append(stmts, p.wrappers[fn.Name]...)
 			}
 		}
 		prog.Statements = stmts
 	}
+	if p.reg != nil {
+		p.reg.add(p)
+	} else if (len(p.ifaces) > 0 || len(p.uses) > 0 || len(p.methodNames) > 0) && len(p.errors) == 0 {
+		r := NewRegistry() // fichier seul (LSP, tests) : son propre implements
+		r.add(p)
+		impl, errs := r.Finish(prog.Statements)
+		if len(errs) > 0 {
+			p.errorf("%s", errs[0])
+		} else {
+			prog.Statements = append(impl, prog.Statements...)
+		}
+	}
 	return prog
 }
 
-// implementsFunc produit implements(v_, i_) : vrai si le type de v_ a toutes
-// les méthodes (même nom, même nombre de paramètres) de l'interface nommée i_.
-// Texte Zix identique à celui de zix.zix, placé en tête du programme.
-func (p *Parser) implementsFunc() []ast.Statement {
+// Registry rassemble les méthodes, interfaces et contraintes de tous les
+// fichiers d'un programme (imports compris) : implements() les voit toutes.
+type Registry struct {
+	methods map[string][]methodInfo
+	ifaces  []ifaceInfo
+	uses    []constraintUse
+}
+
+// constraintUse : une contrainte [T Interface] (vérifiée en fin d'analyse).
+type constraintUse struct {
+	iface string
+	line  int
+}
+
+func NewRegistry() *Registry { return &Registry{methods: map[string][]methodInfo{}} }
+
+// UseRegistry : le fichier fait partie d'un programme ; implements() est
+// produit une seule fois, par Finish.
+func (p *Parser) UseRegistry(r *Registry) { p.reg = r }
+
+func (r *Registry) add(p *Parser) {
+	for _, name := range p.methodNames {
+		r.methods[name] = append(r.methods[name], p.methods[name]...)
+	}
+	r.ifaces = append(r.ifaces, p.ifaces...)
+	r.uses = append(r.uses, p.uses...)
+}
+
+// Finish vérifie les contraintes et produit implements(v_, i_), à placer en
+// tête du programme (rien si aucune interface).
+func (r *Registry) Finish(stmts []ast.Statement) ([]ast.Statement, []string) {
+	disp, errs := r.dispatchers(stmts)
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	known := map[string]bool{}
+	for _, it := range r.ifaces {
+		known[it.name] = true
+	}
+	for _, u := range r.uses {
+		if !known[u.iface] {
+			return nil, []string{fmt.Sprintf("line %d: unknown interface '%s'", u.line, u.iface)}
+		}
+	}
+	if len(r.ifaces) == 0 {
+		return disp, nil
+	}
+	impl := New(lexer.New(ImplementsSource(r.methods, r.ifaces))).ParseProgram().Statements
+	return append(impl, disp...), nil
+}
+
+// dispatchers produit, pour chaque nom de méthode (de tout le programme),
+// nom(self_, ...) qui appelle Type__nom selon le type du premier argument.
+// Noms et types triés, ligne de la première méthode : même texte que zix.zix.
+func (r *Registry) dispatchers(stmts []ast.Statement) ([]ast.Statement, []string) {
+	var names []string
+	for n := range r.methods {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var out []ast.Statement
+	for _, name := range names {
+		infos := append([]methodInfo(nil), r.methods[name]...)
+		sort.SliceStable(infos, func(a, b int) bool { return infos[a].typ < infos[b].typ })
+		for _, s := range stmts {
+			if fn, ok := s.(*ast.FunctionDeclaration); ok && fn.Name == name {
+				return nil, []string{fmt.Sprintf("line %d: method '%s' conflicts with function '%s'", infos[0].line, name, name)}
+			}
+		}
+		n, line := len(infos[0].params), infos[0].line
+		for _, m := range infos[1:] {
+			if len(m.params) != n {
+				return nil, []string{fmt.Sprintf("line %d: methods '%s' have different numbers of parameters", m.line, name)}
+			}
+			if m.line < line {
+				line = m.line
+			}
+		}
+		params, args := "self_", "self_"
+		for k, pr := range infos[0].params {
+			params += fmt.Sprintf(", a_%d", k+1)
+			mode := ""
+			if pr.Ref && pr.Mut {
+				mode = "ref mut "
+			} else if pr.Ref {
+				mode = "ref "
+			}
+			args += fmt.Sprintf(", %sa_%d", mode, k+1)
+		}
+		var b strings.Builder
+		b.WriteString(strings.Repeat("\n", line-1))
+		fmt.Fprintf(&b, "func %s(%s) { var t_ = type_name(self_);", name, params)
+		for _, m := range infos {
+			fmt.Fprintf(&b, " if t_ == \"%s\" { return %s__%s(%s); }", m.typ, m.typ, name, args)
+		}
+		fmt.Fprintf(&b, " raise(\"no method %s for \" + t_); }", name)
+		out = append(out, New(lexer.New(b.String())).ParseProgram().Statements...)
+	}
+	return out, nil
+}
+
+// ImplementsSource : texte Zix de implements(v_, i_), vrai si le type de v_ a
+// toutes les méthodes (nom, nombre de paramètres) de l'interface i_. Interfaces
+// et types triés par nom : même texte quel que soit l'ordre des fichiers.
+func ImplementsSource(methods map[string][]methodInfo, ifaces []ifaceInfo) string {
+	sorted := append([]ifaceInfo(nil), ifaces...)
+	sort.SliceStable(sorted, func(a, b int) bool { return sorted[a].name < sorted[b].name })
 	has := func(typ, m string, n int) bool {
-		for _, mi := range p.methods[m] {
+		for _, mi := range methods[m] {
 			if mi.typ == typ && len(mi.params) == n {
 				return true
 			}
@@ -199,33 +311,79 @@ func (p *Parser) implementsFunc() []ast.Statement {
 		return false
 	}
 	var b strings.Builder
-	b.WriteString(strings.Repeat("\n", p.ifaces[0].line-1))
 	b.WriteString("func implements(v_, i_) bool { var t_ = type_name(v_);")
-	for _, it := range p.ifaces {
-		var ok []string
+	for _, it := range sorted {
+		var types []string
 		if len(it.names) > 0 {
-			for _, mi := range p.methods[it.names[0]] {
+			seen := map[string]bool{}
+			for _, mi := range methods[it.names[0]] {
 				all := true
 				for k, m := range it.names {
 					if !has(mi.typ, m, it.arity[k]) {
 						all = false
 					}
 				}
-				if all {
-					ok = append(ok, "t_ == \""+mi.typ+"\"")
+				if all && !seen[mi.typ] {
+					seen[mi.typ] = true
+					types = append(types, mi.typ)
 				}
 			}
 		}
+		sort.Strings(types)
 		cond := "false"
 		if len(it.names) == 0 {
 			cond = "true"
-		} else if len(ok) > 0 {
-			cond = strings.Join(ok, " || ")
+		} else if len(types) > 0 {
+			parts := make([]string, len(types))
+			for k, t := range types {
+				parts[k] = "t_ == \"" + t + "\""
+			}
+			cond = strings.Join(parts, " || ")
 		}
 		fmt.Fprintf(&b, " if i_ == \"%s\" { return %s; }", it.name, cond)
 	}
 	b.WriteString(" return false; }")
-	return New(lexer.New(b.String())).ParseProgram().Statements
+	return b.String()
+}
+
+// genericWrapper : une fonction dont des paramètres ont un type contraint
+// [T Interface] est renommée nom__g ; nom vérifie les contraintes puis l'appelle.
+func (p *Parser) genericWrapper(fn *ast.FunctionDeclaration, name string, line int, cons map[string]string) []ast.Statement {
+	var params, args, checks []string
+	for k, pr := range fn.Parameters {
+		a := fmt.Sprintf("a_%d", k+1)
+		mode := ""
+		if pr.Ref && pr.Mut {
+			mode = "ref mut "
+		} else if pr.Ref {
+			mode = "ref "
+		}
+		decl := a
+		if pr.Type != "" {
+			decl += " " + mode + pr.Type
+		}
+		params = append(params, decl)
+		args = append(args, mode+a)
+		if iface := cons[pr.Type]; iface != "" {
+			checks = append(checks, fmt.Sprintf(" if !implements(%s, \"%s\") { raise(type_name(%s) + \" does not implement %s\"); }", a, iface, a, iface))
+		}
+	}
+	tps := make([]string, len(fn.TypeParams))
+	for k, t := range fn.TypeParams {
+		tps[k] = t
+		if c := cons[t]; c != "" {
+			tps[k] += " " + c
+		}
+	}
+	ret := ""
+	if fn.ReturnType != "" {
+		ret = " " + fn.ReturnType
+	}
+	src := strings.Repeat("\n", line-1) + fmt.Sprintf("func %s[%s](%s)%s {%s return %s__g(%s); }",
+		name, strings.Join(tps, ", "), strings.Join(params, ", "), ret, strings.Join(checks, ""), name, strings.Join(args, ", "))
+	sub := New(lexer.New(src))
+	sub.noWrap = true
+	return sub.ParseProgram().Statements
 }
 
 // parseInterface lit `interface Nom { m(a int, b) T; ... }` (cur == "interface").
@@ -269,50 +427,6 @@ func (p *Parser) parseInterface() {
 	}
 	p.next()
 	p.ifaces = append(p.ifaces, it)
-}
-
-// dispatchers produit, pour chaque nom de méthode, la fonction qui appelle la
-// méthode du type de son premier argument. Elle est écrite en Zix et analysée
-// (aux lignes de la première méthode) : zix.zix produit exactement la même.
-func (p *Parser) dispatchers(prog *ast.Program) map[string][]ast.Statement {
-	out := map[string][]ast.Statement{}
-	for _, name := range p.methodNames {
-		infos := p.methods[name]
-		for _, s := range prog.Statements {
-			if fn, ok := s.(*ast.FunctionDeclaration); ok && fn.Name == name {
-				p.errorf("line %d: method '%s' conflicts with function '%s'", infos[0].line, name, name)
-				return nil
-			}
-		}
-		n := len(infos[0].params)
-		for _, m := range infos[1:] {
-			if len(m.params) != n {
-				p.errorf("line %d: methods '%s' have different numbers of parameters", m.line, name)
-				return nil
-			}
-		}
-		params, args := "self_", "self_"
-		for k, pr := range infos[0].params {
-			params += fmt.Sprintf(", a_%d", k+1)
-			mode := ""
-			if pr.Ref && pr.Mut {
-				mode = "ref mut "
-			} else if pr.Ref {
-				mode = "ref "
-			}
-			args += fmt.Sprintf(", %sa_%d", mode, k+1)
-		}
-		var b strings.Builder
-		b.WriteString(strings.Repeat("\n", infos[0].line-1))
-		fmt.Fprintf(&b, "func %s(%s) { var t_ = type_name(self_);", name, params)
-		for _, m := range infos {
-			fmt.Fprintf(&b, " if t_ == \"%s\" { return %s__%s(%s); }", m.typ, m.typ, name, args)
-		}
-		fmt.Fprintf(&b, " raise(\"no method %s for \" + t_); }", name)
-		sub := New(lexer.New(b.String()))
-		out[name] = sub.ParseProgram().Statements
-	}
-	return out
 }
 
 // ---------------------------------------------------------------------------
@@ -537,11 +651,30 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 		return nil
 	}
 	fn := &ast.FunctionDeclaration{Name: p.cur.Literal}
-	if p.peekIs(token.LBRACKET) { // paramètres de type [T, U Contrainte] : effacés
-		for !p.peekIs(token.RBRACKET) && !p.peekIs(token.EOF) {
+	cons := map[string]string{}   // paramètre de type -> interface
+	if p.peekIs(token.LBRACKET) { // paramètres de type [T, U Contrainte]
+		p.next()
+		for {
+			if !p.expectPeek(token.IDENT) {
+				return nil
+			}
+			t := p.cur.Literal
+			fn.TypeParams = append(fn.TypeParams, t)
+			if p.peekIs(token.IDENT) {
+				p.next()
+				cons[t] = p.cur.Literal
+				if !p.noWrap {
+					p.uses = append(p.uses, constraintUse{iface: p.cur.Literal, line: line})
+				}
+			}
+			if !p.peekIs(token.COMMA) {
+				break
+			}
 			p.next()
 		}
-		p.next()
+		if !p.expectPeek(token.RBRACKET) {
+			return nil
+		}
 	}
 	if !p.expectPeek(token.LPAREN) {
 		return nil
@@ -567,6 +700,16 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 		fn.ReturnType = p.cur.Literal
 	}
 	fn.Body = p.parseBlock()
+	if recv == nil && len(cons) > 0 && !p.noWrap {
+		name := fn.Name
+		if w := p.genericWrapper(fn, name, line, cons); w != nil {
+			fn.Name = name + "__g"
+			if p.wrappers == nil {
+				p.wrappers = map[string][]ast.Statement{}
+			}
+			p.wrappers[fn.Name] = w
+		}
+	}
 	return fn
 }
 

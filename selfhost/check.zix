@@ -119,10 +119,19 @@ func tc_resolve(name) {
 func tc_define_func(name, fnode) {
     var sig = nv[fnode];
     var params = [];
-    for t in sig[0] { params = push(params, param_type(t)); }
+    for t in sig[0] { params = push(params, decl_type(fnode, t)); }
     var top = TC_SC[len(TC_SC) - 1];
-    top[name] = ["func", nn[fnode], param_type(sig[3]), params];
+    top[name] = ["func", nn[fnode], decl_type(fnode, sig[3]), params];
 }
+// Type déclaré ; un paramètre de type T devient "type:T".
+func decl_type(fnode, t) {
+    var sig = nv[fnode];
+    if len(sig) > 4 {
+        for tp in sig[4] { if tp == t { return "type:" + t; } }
+    }
+    return param_type(t);
+}
+func type_param(t) bool { return starts_with(t, "type:"); }
 // Types dont on vérifie la cohérence (pas les noms de struct).
 func scalar_type(t) bool {
     return t == "int" || t == "float" || t == "string" || t == "bool" || t == "array";
@@ -181,7 +190,7 @@ func tc_func_body(fnode, name) {
     tc_push();
     TC_IN_FUNC = true;
     TC_FN_NAME = name;
-    TC_FN_RET = param_type(nv[fnode][3]);
+    TC_FN_RET = decl_type(fnode, nv[fnode][3]);
     var sig = nv[fnode];
     var i = 0;
     while i < len(nx[fnode]) {
@@ -231,7 +240,11 @@ func tc_stmt(st) {
             if na[st] >= 0 {
                 var rt = tc_expr(na[st]);
                 TC_LINE = sline;
-                if TC_IN_FUNC && type_clash(TC_FN_RET, rt) {
+                if type_param(TC_FN_RET) && scalar_type(rt) {
+                    var shown = TC_FN_NAME;
+                    if ends_with(shown, "__g") { shown = slice(shown, 0, len(shown) - 3); }
+                    tc_err(shown + " must return " + slice(TC_FN_RET, 5, len(TC_FN_RET)) + ", got " + rt);
+                } else if TC_IN_FUNC && type_clash(TC_FN_RET, rt) {
                     tc_err(TC_FN_NAME + " must return " + TC_FN_RET + ", got " + rt);
                 }
             }
@@ -402,12 +415,24 @@ func tc_call(e) {
         tc_err(format("{} expects {} argument(s), got {}", name, sym[1], argc));
     }
     if len(sym) < 4 { return "unknown"; }        // valeur fonction (lambda)
+    var bound = map();                   // paramètre de type -> type de l'argument
     var k = 0;
     while k < len(sym[3]) {
+        var pt = sym[3][k];
+        if type_param(pt) && k < argc && scalar_type(arg_types[k]) {
+            if has(bound, pt) && bound[pt] != arg_types[k] {
+                tc_err(format("{}: {} cannot be both {} and {}", name, slice(pt, 5, len(pt)), bound[pt], arg_types[k]));
+            }
+            bound[pt] = arg_types[k];
+        }
         if k < argc && type_clash(sym[3][k], arg_types[k]) {
             tc_err(format("{} expects {} as argument {}, got {}", name, sym[3][k], k + 1, arg_types[k]));
         }
         k = k + 1;
+    }
+    if type_param(sym[2]) {
+        if has(bound, sym[2]) { return bound[sym[2]]; }
+        return "unknown";
     }
     return sym[2];
 }

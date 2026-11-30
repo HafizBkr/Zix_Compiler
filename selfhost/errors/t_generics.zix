@@ -1,0 +1,8 @@
+// Génériques : retour d'un T, T lié à deux types différents.
+interface Affichable { afficher() string; }
+func premier[T](t array) T { return t[0]; }
+func pire[T](x T) T { return 3; }
+func paire[T](a T, b T) T { return a; }
+var n = paire(1, "x");
+var s = premier([1]) + 2;
+var q = paire(1, 2) + "z";

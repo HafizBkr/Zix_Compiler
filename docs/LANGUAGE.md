@@ -147,9 +147,15 @@ func (s string) crier() string { return s.upper() + " !"; }
 
 **Interfaces et génériques** : une interface liste des méthodes ; un type la
 satisfait s'il les a toutes (même nom, même nombre de paramètres), sans le
-déclarer. `implements(x, "Nom")` le vérifie à l'exécution. Une fonction peut
-prendre des paramètres de type `[T, U Contrainte]`, effacés à l'exécution
-(le checker ne vérifie pas les types génériques) :
+déclarer, et les méthodes peuvent venir de n'importe quel fichier du programme.
+`implements(x, "Nom")` le teste à l'exécution. Une fonction peut prendre des
+paramètres de type `[T, U Contrainte]` :
+
+- la contrainte est vérifiée à chaque appel (`int does not implement Affichable`) ;
+- une interface inconnue est une erreur de syntaxe ;
+- le checker vérifie `T` : un `return 3` dans une fonction qui renvoie `T` est
+  refusé, un même `T` ne peut pas recevoir un `int` et une `string`, et le type
+  du résultat est celui des arguments (`premier([1]) + "x"` est refusé).
 
 ```zix
 interface Affichable { afficher() string; }
