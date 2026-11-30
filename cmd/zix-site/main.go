@@ -73,7 +73,7 @@ func main() {
 		if err != nil {
 			return err
 		}
-		if ext := filepath.Ext(p); ext == ".html" || ext == ".sh" || ext == ".ps1" || ext == ".js" {
+		if ext := filepath.Ext(p); ext == ".html" || ext == ".sh" || ext == ".ps1" || ext == ".js" || ext == ".md" {
 			data = []byte(subst.Replace(string(data)))
 		}
 		return write(filepath.Join(*out, rel), data, d.Name() == "install.sh")
