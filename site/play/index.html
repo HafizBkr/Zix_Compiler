@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zix Playground</title>
+<link rel="icon" href="../favicon.svg">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="play.css">
+</head>
+<body>
+<header class="top">
+	<a class="brand" href="../">Zi<span>x</span></a>
+	<nav>
+		<a href="../">Accueil</a>
+		<a class="on" href="./">Playground</a>
+		<a href="../docs/">Documentation</a>
+		<a href="../#installer">Installer</a>
+	</nav>
+	<div class="spacer"></div>
+	<span id="status" class="status">Chargement de Zix…</span>
+</header>
+
+<div class="bar">
+	<button id="run" class="btn primary" disabled title="Ctrl+Entrée">▶ Exécuter</button>
+	<label class="sel">Mode
+		<select id="mode" class="btn">
+			<option value="">Interpréteur</option>
+			<option value="-vm">Machine virtuelle (-vm)</option>
+			<option value="-check">Vérifier seulement (-check)</option>
+			<option value="-c">Voir le C généré (-c)</option>
+			<option value="-go">Voir le Go généré (-go)</option>
+		</select>
+	</label>
+	<button id="stop" class="btn danger" hidden>■ Arrêter</button>
+	<button id="fmt" class="btn" disabled title="Reformater le code (zix -fmt)">Formater</button>
+	<span class="gap"></span>
+	<label class="sel">Exemples
+		<select id="examples" class="btn"><option value="">Choisir…</option></select>
+	</label>
+	<button id="share" class="btn" title="Copier un lien vers ce programme">Partager</button>
+</div>
+
+<main class="play">
+	<section class="pane edit">
+		<div class="editor" id="editor">
+			<div class="gutter" id="gutter" aria-hidden="true"></div>
+			<div class="code">
+				<pre class="hl" id="hl" aria-hidden="true"><code></code></pre>
+				<textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off"
+					aria-label="Code Zix"></textarea>
+			</div>
+		</div>
+		<details class="stdin">
+			<summary>Entrée du programme (lue par <code>input()</code>)</summary>
+			<textarea id="stdin" spellcheck="false" placeholder="Une ligne par appel à input()"></textarea>
+		</details>
+	</section>
+	<section class="pane out">
+		<div class="out-head">
+			<span id="out-title">Sortie</span>
+			<span id="timing" class="muted"></span>
+		</div>
+		<pre id="output" class="output" aria-live="polite"><span class="muted">Clique sur « Exécuter » (ou Ctrl+Entrée).</span></pre>
+	</section>
+</main>
+
+<script src="../zixhl.js"></script>
+<script src="examples.js"></script>
+<script src="play.js"></script>
+</body>
+</html>

@@ -4,22 +4,32 @@ Merci de tester Zix ! Cette page dit comment l'installer, quoi essayer en une
 demi-heure, ce qui est connu pour ne pas marcher, et comment signaler un
 problème. *(English summary at the end.)*
 
-## 1. Installer (2 minutes)
+## 1. Essayer tout de suite, ou installer (2 minutes)
 
-Il faut **Go 1.23 ou plus** (https://go.dev/dl/). **gcc** ou clang n'est utile
-que pour compiler en C natif.
+**Sans rien installer** : le playground, @SITE_URL@/play/, exécute Zix dans
+ton navigateur (interpréteur, machine virtuelle, vérification, C et Go
+générés). Un lien « Partager » garde ton programme.
+
+**Installer** (un seul fichier, `zix`, qui contient les quatre modes) :
 
 ```bash
-git clone https://github.com/HafizBkr/Zix_Compiler.git
-cd Zix_Compiler
-go build -o zix .
-./zix -version
-./zix examples/demo.zix
+curl -fsSL @SITE_URL@/install.sh | sh        # Linux, macOS
 ```
 
-Sans Go : si un binaire précompilé t'a été donné (`zix-linux-amd64`,
-`zix-darwin-arm64`, `zix-windows-amd64.exe`…), il suffit de le lancer ; seule
-la compilation native (`-build`) demande Go ou gcc.
+```powershell
+irm @SITE_URL@/install.ps1 | iex             # Windows (PowerShell)
+```
+
+Ou télécharge le binaire de ton système sur @SITE_URL@/#installer. Puis :
+
+```bash
+zix -version
+zix bonjour.zix
+```
+
+Pour les exécutables natifs : **Go 1.23+** (`zix -build`) et **gcc** ou clang
+(`zix -build -c`, Linux et macOS). L'interpréteur et la machine virtuelle n'ont
+besoin de rien.
 
 ## 2. Quoi essayer (30 minutes)
 
@@ -30,10 +40,10 @@ la compilation native (`-build`) demande Go ou gcc.
    calcul sur un tableau de structs.
 3. **Le lancer de quatre façons** et vérifier que la sortie est identique :
    ```bash
-   ./zix prog.zix                       # interpréteur
-   ./zix -vm prog.zix                   # machine virtuelle
-   ./zix -build prog.zix -o prog_go && ./prog_go        # binaire via Go
-   ./zix -build -c prog.zix -o prog_c && ./prog_c       # binaire via gcc
+   zix prog.zix                       # interpréteur
+   zix -vm prog.zix                   # machine virtuelle
+   zix -build prog.zix -o prog_go && ./prog_go        # binaire via Go
+   zix -build -c prog.zix -o prog_c && ./prog_c       # binaire via gcc
    ```
 4. **Faire des erreurs exprès** : variable inconnue, mauvais type d'argument,
    utiliser une liste après l'avoir donnée (`var b = a; print(a)`). Le message
@@ -52,11 +62,11 @@ la compilation native (`-build`) demande Go ou gcc.
 
 ## 4. Signaler un problème
 
-Ouvre une issue sur https://github.com/HafizBkr/Zix_Compiler/issues (modèle
-« Bug ») avec :
+Va sur @FEEDBACK_URL@ (bouton « Donner un retour » du site) avec :
 
-- la sortie de `./zix -version` et ton système ;
-- le **programme le plus court** qui montre le problème ;
+- la sortie de `zix -version` et ton système ;
+- le **programme le plus court** qui montre le problème (dans le playground,
+  « Partager » donne un lien) ;
 - la commande lancée, ce qui s'est affiché, et ce que tu attendais.
 
 ## 5. Limites connues
@@ -77,10 +87,9 @@ Ouvre une issue sur https://github.com/HafizBkr/Zix_Compiler/issues (modèle
 
 ## English summary
 
-Install Go 1.23+, then `git clone … && cd Zix_Compiler && go build -o zix .`
-and `./zix examples/demo.zix`. Write a small program, run it with `zix`,
+Try it in the browser at @SITE_URL@/play/, or install with
+`curl -fsSL @SITE_URL@/install.sh | sh` (Windows: `irm @SITE_URL@/install.ps1 | iex`). Write a small program, run it with `zix`,
 `-vm`, `-build` and `-build -c` (outputs must match), make deliberate
-mistakes, and tell us what blocked or surprised you. Report bugs at
-https://github.com/HafizBkr/Zix_Compiler/issues with `./zix -version`, the
+mistakes, and tell us what blocked or surprised you. Report problems at @FEEDBACK_URL@ with `zix -version`, the
 shortest program showing the problem, the command, and the actual vs expected
 output. Language reference: [docs/LANGUAGE.en.md](docs/LANGUAGE.en.md).

@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zix — la syntaxe de Go, la mémoire de Rust</title>
+<meta name="description" content="Zix : un langage simple à lire comme Go, avec la propriété unique de Rust, sans ramasse-miettes dans son binaire C.">
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+	<a class="brand" href="./">Zi<span>x</span></a>
+	<nav>
+		<a class="on" href="./">Accueil</a>
+		<a href="play/">Playground</a>
+		<a href="docs/">Documentation</a>
+		<a href="#installer">Installer</a>
+	</nav>
+	<div class="spacer"></div>
+	<a class="btn" href="@FEEDBACK_URL@">Donner un retour</a>
+</header>
+
+<main class="page">
+	<h1>La syntaxe de Go,<br>la mémoire de Rust.</h1>
+	<p class="lead">Zix est un petit langage lisible : chaque valeur a un seul propriétaire,
+	les erreurs de mémoire sont refusées à la compilation, et le binaire C n'a pas de
+	ramasse-miettes.</p>
+	<div class="cta">
+		<a class="btn primary" href="play/">Essayer dans le navigateur</a>
+		<a class="btn" href="#installer">Installer Zix</a>
+		<a class="btn" href="docs/">Lire le guide</a>
+	</div>
+	<p class="muted" style="font-size:14px">Version @VERSION@</p>
+
+<pre><code id="hero-code">struct Personne { nom string, age int }
+
+func presente(p Personne) {          // ne fait que lire p : il est emprunté
+    print("Je suis", p.nom, "et j'ai", p.age, "ans");
+}
+
+var alice = Personne{nom: "Alice", age: 30};
+presente(alice);
+alice.age += 1;
+presente(alice);                     // alice est toujours là
+
+var noms = ["Bob", "Chloé"];
+var copie = noms;                    // la liste change de propriétaire
+print(noms);                         // erreur à la compilation : noms a été déplacé</code></pre>
+
+	<div class="cols">
+		<div class="card"><h3>Lisible</h3><p>Structs, méthodes, interfaces, génériques simples, closures, <code>try</code>/<code>catch</code>, modules.</p></div>
+		<div class="card"><h3>Sûr</h3><p>Propriété unique et emprunts (<code>ref</code>, <code>ref mut</code>) vérifiés à la compilation, sans lifetimes.</p></div>
+		<div class="card"><h3>Rapide</h3><p>Compilé en C sans ramasse-miettes : les boucles numériques tournent en C natif.</p></div>
+		<div class="card"><h3>Concurrent</h3><p><code>spawn</code>, canaux typés, <code>select</code>, et <code>parallel_map</code> sur plusieurs cœurs.</p></div>
+	</div>
+
+	<h2 id="installer">Installer</h2>
+	<p>Un seul fichier, <code>zix</code>, contient le langage entier et ses quatre modes d'exécution.</p>
+	<div class="tabs" role="tablist">
+		<button class="on" data-tab="unix">Linux / macOS</button>
+		<button data-tab="win">Windows (PowerShell)</button>
+	</div>
+<pre data-pane="unix"><code>curl -fsSL @SITE_URL@/install.sh | sh</code></pre>
+<pre data-pane="win" hidden><code>irm @SITE_URL@/install.ps1 | iex</code></pre>
+	<p>Le script installe <code>zix</code> dans <code>~/.local/bin</code> (Windows :
+	<code>%LOCALAPPDATA%\zix</code>, ajouté au PATH) et vérifie son empreinte SHA-256.
+	Ensuite :</p>
+<pre><code>zix -version
+zix bonjour.zix          # exécute un programme
+zix                      # REPL interactif (Ctrl-D pour quitter)</code></pre>
+
+	<h3>Téléchargement manuel</h3>
+	<table>
+		<thead><tr><th>Système</th><th>Fichier</th></tr></thead>
+		<tbody>
+			<tr><td>Linux x86-64</td><td><a href="dl/zix-linux-amd64">zix-linux-amd64</a></td></tr>
+			<tr><td>Linux ARM64</td><td><a href="dl/zix-linux-arm64">zix-linux-arm64</a></td></tr>
+			<tr><td>macOS Apple Silicon</td><td><a href="dl/zix-darwin-arm64">zix-darwin-arm64</a></td></tr>
+			<tr><td>macOS Intel</td><td><a href="dl/zix-darwin-amd64">zix-darwin-amd64</a></td></tr>
+			<tr><td>Windows x86-64</td><td><a href="dl/zix-windows-amd64.exe">zix-windows-amd64.exe</a></td></tr>
+		</tbody>
+	</table>
+	<p class="muted">Empreintes : <a href="dl/SHA256SUMS">SHA256SUMS</a>. Sous Linux et macOS :
+	<code>chmod +x zix-* &amp;&amp; mv zix-* ~/.local/bin/zix</code>.</p>
+
+	<h2>Quatre façons d'exécuter</h2>
+	<table>
+		<thead><tr><th>Commande</th><th>Mode</th><th>Il faut</th></tr></thead>
+		<tbody>
+			<tr><td><code>zix prog.zix</code></td><td>Interpréteur</td><td>rien</td></tr>
+			<tr><td><code>zix -vm prog.zix</code></td><td>Machine virtuelle (bytecode), plus rapide</td><td>rien</td></tr>
+			<tr><td><code>zix -build prog.zix -o prog</code></td><td>Exécutable natif via Go</td><td><a href="https://go.dev/dl/">Go 1.23+</a></td></tr>
+			<tr><td><code>zix -build -c prog.zix -o prog</code></td><td>Exécutable natif via C, sans ramasse-miettes</td><td>gcc ou clang (Linux, macOS)</td></tr>
+		</tbody>
+	</table>
+	<p>Les quatre modes donnent la même sortie. Autres outils : <code>zix -check</code>
+	(vérifier sans exécuter), <code>zix -fmt</code> (reformater), <code>zix -c</code> /
+	<code>zix -go</code> (voir le code généré).</p>
+
+	<h2>Pour aller plus loin</h2>
+	<div class="cols">
+		<a class="card" href="docs/?doc=LANGUAGE" style="text-decoration:none;color:inherit"><h3>Guide du langage</h3><p>Toute la syntaxe, la mémoire, la concurrence, la bibliothèque.</p></a>
+		<a class="card" href="docs/?doc=TESTER" style="text-decoration:none;color:inherit"><h3>Tester Zix</h3><p>Quoi essayer en 30 minutes et comment signaler un problème.</p></a>
+		<a class="card" href="@FEEDBACK_URL@" style="text-decoration:none;color:inherit"><h3>Donner un retour</h3><p>Un bug, un message obscur, une idée : dis-le nous.</p></a>
+	</div>
+</main>
+<footer class="foot">Zix @VERSION@</footer>
+<script src="zixhl.js"></script>
+<script>
+	const c = document.getElementById("hero-code");
+	c.innerHTML = zixHighlight(c.textContent);
+	document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+		document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+		document.querySelectorAll("[data-pane]").forEach((p) => p.hidden = p.dataset.pane !== b.dataset.tab);
+	});
+</script>
+</body>
+</html>

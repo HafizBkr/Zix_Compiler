@@ -1,0 +1,118 @@
+/* Playground : barre d'outils, éditeur (textarea sur un <pre> coloré), sortie. */
+body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+.status { color: var(--muted); font-size: 14px; }
+.status.err { color: var(--danger); }
+.bar {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 24px;
+	border-bottom: 1px solid var(--line);
+	background: var(--panel);
+	flex-wrap: wrap;
+}
+.bar .sel { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px; }
+.bar .gap { flex: 1; }
+.play { flex: 1; display: grid; grid-template-columns: 1fr 1fr; min-height: 0; }
+.pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.pane.edit { border-right: 1px solid var(--line); }
+
+.editor { flex: 1; display: flex; min-height: 0; overflow: auto; background: var(--code-bg); position: relative; }
+.gutter {
+	flex: none;
+	padding: 14px 10px 14px 14px;
+	text-align: right;
+	color: var(--muted);
+	font: 14px/21px var(--mono);
+	user-select: none;
+	min-width: 48px;
+	position: sticky;
+	left: 0;
+	background: var(--code-bg);
+	z-index: 2;
+}
+.gutter div.bad { color: var(--danger); font-weight: 700; cursor: pointer; }
+.code { position: relative; flex: 1; min-width: 0; }
+.code pre.hl, .code textarea {
+	margin: 0;
+	border: 0;
+	padding: 14px 16px 14px 8px;
+	font: 14px/21px var(--mono);
+	tab-size: 4;
+	white-space: pre;
+	overflow: hidden;
+	background: transparent;
+	border-radius: 0;
+}
+.code pre.hl { position: absolute; inset: 0; pointer-events: none; color: var(--text); }
+.code pre.hl .badline { background: color-mix(in srgb, var(--danger) 14%, transparent); display: inline-block; min-width: 100%; }
+.code textarea {
+	position: relative;
+	display: block;
+	width: 100%;
+	min-height: 100%;
+	resize: none;
+	outline: none;
+	color: transparent;
+	caret-color: var(--text);
+	-webkit-text-fill-color: transparent;
+}
+.code textarea::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); -webkit-text-fill-color: transparent; }
+
+.stdin { border-top: 1px solid var(--line); background: var(--panel); }
+.stdin summary { padding: 8px 16px; cursor: pointer; color: var(--muted); font-size: 14px; }
+.stdin textarea {
+	width: 100%;
+	height: 90px;
+	border: 0;
+	border-top: 1px solid var(--line);
+	padding: 10px 16px;
+	font: 14px/1.5 var(--mono);
+	background: var(--code-bg);
+	color: var(--text);
+	resize: vertical;
+	outline: none;
+}
+
+.out-head {
+	display: flex;
+	justify-content: space-between;
+	padding: 8px 16px;
+	border-bottom: 1px solid var(--line);
+	background: var(--panel);
+	font-size: 14px;
+	font-weight: 600;
+}
+.muted { color: var(--muted); font-weight: 400; }
+.output {
+	flex: 1;
+	margin: 0;
+	border: 0;
+	border-radius: 0;
+	background: var(--panel);
+	font: 14px/21px var(--mono);
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+.output .err { color: var(--danger); }
+.output a.line { color: var(--danger); text-decoration: underline; cursor: pointer; }
+.output .hint { color: var(--muted); }
+.output .ok { color: var(--accent); }
+.toast {
+	position: fixed;
+	bottom: 20px;
+	left: 50%;
+	transform: translateX(-50%);
+	background: var(--text);
+	color: var(--bg);
+	padding: 8px 16px;
+	border-radius: 6px;
+	font-size: 14px;
+	z-index: 10;
+}
+@media (max-width: 820px) {
+	body { height: auto; overflow: auto; }
+	.play { grid-template-columns: 1fr; }
+	.pane.edit { border-right: 0; border-bottom: 1px solid var(--line); height: 60vh; }
+	.pane.out { min-height: 40vh; }
+}

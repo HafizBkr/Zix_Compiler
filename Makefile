@@ -33,4 +33,19 @@ fmt:
 clean:
 	rm -f $(BINARY)
 
-.PHONY: build install test fmt clean
+.PHONY: build install test fmt clean dist site serve
+
+# Site public (accueil, playground, documentation, installation) dans public/ :
+#   make site SITE_URL=https://<compte>.github.io/<dépôt> FEEDBACK_URL=<adresse>
+SITE_URL ?= https://hafizbkr.github.io/zix
+FEEDBACK_URL ?= https://github.com/HafizBkr/zix/issues
+site: dist
+	mkdir -p build
+	GOOS=js GOARCH=wasm go build -ldflags "-s -w -X main.Version=$(VERSION)" -o build/zix.wasm .
+	go run ./cmd/zix-site -out public -url $(SITE_URL) -feedback $(FEEDBACK_URL) \
+		-version $(VERSION) -wasm build/zix.wasm -dist dist
+
+# Aperçu local du site : http://localhost:8000
+serve:
+	cd public && python3 -m http.server 8000
+
