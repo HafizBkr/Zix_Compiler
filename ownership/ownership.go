@@ -501,6 +501,15 @@ func (c *Checker) analyzeCall(call *ast.CallExpression) {
 				}
 			}
 		} else {
+			// Un paramètre `ref` attend un emprunt : le passer par valeur
+			// déplacerait la variable et perdrait les modifications.
+			if hasSig && idx < len(s.params) && s.params[idx].ref {
+				kw := "ref"
+				if s.params[idx].mut {
+					kw = "ref mut"
+				}
+				c.errorf("line %d: '%s' expects a reference as argument %d (use %s)", call.Line, call.Callee, idx+1, kw)
+			}
 			c.consume(a) // argument par valeur : prend la propriété si Move
 		}
 	}

@@ -806,6 +806,12 @@ func oc_call(e) {
                 }
             }
         } else {
+            // un paramètre `ref` attend un emprunt
+            if has_sig && i < len(OC_FUNCS[name][0]) && OC_FUNCS[name][0][i][1] {
+                var kw = "ref";
+                if OC_FUNCS[name][0][i][2] { kw = "ref mut"; }
+                oc_err(format("line {}: '{}' expects a reference as argument {} (use {})", nl[e], name, i + 1, kw));
+            }
             oc_consume(a2);                       // par valeur : prend la propriété
         }
         i = i + 1;

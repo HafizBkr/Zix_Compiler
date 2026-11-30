@@ -1,0 +1,7 @@
+// Ownership : un paramètre ref / ref mut attend un emprunt à l'appel.
+func ajoute(out ref mut array) { out = push(out, 1); }
+func lit(s ref string) int { return len(s); }
+var a = [];
+ajoute(a);
+var t = "x";
+print(lit(t));

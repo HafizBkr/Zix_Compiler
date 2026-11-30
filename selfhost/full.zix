@@ -105,4 +105,13 @@ v2.pousse(10).pousse(5);
 geo.decale(v2, 100);
 print("méthodes:", aire(3), geo.aire(1.0), geo.PI, v2, "zix".upper(), [3, 1, 2].sort().len());
 print("système:", exec("echo ok").trim(), date(0));
+// --- ré-emprunt : un paramètre ref mut transmis à un appel récursif ---------
+func collecte(n int, out ref mut array) {
+    if n == 0 { return; }
+    out = push(out, n);
+    collecte(n - 1, ref mut out);
+}
+var acc = [];
+collecte(3, ref mut acc);
+print("ré-emprunt:", acc);
 print("fin");

@@ -1534,8 +1534,14 @@ func (i *Interpreter) eval(node ast.Node, env *object.Environment) object.Object
 			Poolable: canPool(n.Body.Statements),
 		}
 	case *ast.BorrowExpression:
-		if _, ok := env.Get(n.Name); !ok {
+		v, ok := env.Get(n.Name)
+		if !ok {
 			return newError("emprunt d'une undefined variable: %s", n.Name)
+		}
+		// Ré-emprunt : la variable contient déjà un emprunt (paramètre ref
+		// transmis plus loin) -> on transmet cet emprunt, comme la VM.
+		if r, ok := v.(*object.Reference); ok {
+			return r
 		}
 		return &object.Reference{Env: env, Name: n.Name, Mutable: n.Mutable}
 	case *ast.ArrayLiteral:
