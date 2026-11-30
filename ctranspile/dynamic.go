@@ -1132,15 +1132,16 @@ func builtinTakes(callee string, k int) bool {
 		return k <= 1
 	case "put":
 		return k == 2
+	case "send":
+		return k == 1
+	case "spawn":
+		return k >= 1
 	}
 	return false
 }
 
 // noGCUnsupported : builtins pas encore pris en charge sans GC.
-var noGCUnsupported = map[string]bool{
-	"spawn": true, "channel": true, "send": true, "recv": true, "close": true, "yield": true,
-	"select": true, "parallel_map": true,
-}
+var noGCUnsupported = map[string]bool{}
 
 func cFloat(f float64) string {
 	switch {

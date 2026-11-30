@@ -124,6 +124,7 @@ var noGCPrograms = map[string]bool{
 	"examples/loops.zix": false, "examples/mini_lexer.zix": false, "examples/selfhost_calc.zix": false,
 	"examples/stdlib3.zix": false, "examples/vm.zix": false, "bench/fib.zix": false,
 	"examples/scripting.zix": false, "examples/stdlib2.zix": false, "examples/nogc_erreurs.zix": false,
+	"examples/concurrence.zix": false, "examples/parallele.zix": false,
 }
 
 // TestNoGC : sans GC, même sortie que l'interpréteur strict, et ASan propre.
@@ -164,7 +165,8 @@ func TestNoGC(t *testing.T) {
 			var stderr strings.Builder
 			run.Stderr = &stderr
 			out, err := run.Output()
-			if err != nil || stderr.Len() > 0 {
+			// ASan avertit (sans erreur) pour les coroutines des tâches (swapcontext).
+			if err != nil || strings.Contains(stderr.String(), "ERROR") {
 				t.Fatalf("erreur mémoire (%v) :\n%s", err, stderr.String())
 			}
 			if string(out) != want {

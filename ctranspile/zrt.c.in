@@ -588,6 +588,7 @@ static inline void zimmortal(V v) {
     (void)v;
 #endif
 }
+static void zchan_free(void *c);
 static void zdrop(V v) {
 #ifdef ZNOGC
     if (!zheap(v)) return;
@@ -608,6 +609,7 @@ static void zdrop(V v) {
         zfree_raw(f->free); break;
     }
     case ZCELL: zdrop(((ZCell *)v.u.p)->v); break;
+    case ZCHAN: zchan_free(v.u.p); break;
     default: break;                        /* ZPTR : la boîte seule */
     }
     zfree_raw(v.u.p);
@@ -2038,7 +2040,12 @@ static int zswitch_from(ZTask *t) {
 }
 static void zsched_check(int w) {
     if (w == 1) zthrow("deadlock: all tasks are blocked");
-    if (w == 2) zthrow("task error: %s", ZS(zfail_msg)->s);
+    if (w == 2) {
+        char *m = strdup(ZS(zfail_msg)->s);
+        zdrop(zfail_msg); zfail_msg = ZNIL;
+        zthrow_owned = m;
+        zthrow("task error: %s", m);
+    }
 }
 /* Fin de la tâche courante (failed : erreur non rattrapée). */
 static void ztask_finish(ZTask *t, int failed) __attribute__((noreturn));
@@ -2059,9 +2066,12 @@ static void ztask_entry(void) {
     int failed = 0;
     if (setjmp(h.jb) == 0) {
         ZArr *ar = ZA(t->args);
-        zr_call("spawn", t->fn, ar->len, ar->items);
+        V r = zr_call("spawn", t->fn, ar->len, ar->items);   /* la fonction prend ses arguments */
+        zdrop(r);
         zh_top = NULL;
-    } else { failed = 1; zfail_msg = zerr_msg; }
+    } else { failed = 1; zdrop(zfail_msg); zfail_msg = zr_own(zerr_msg); }
+    zfree_raw(ZA(t->args)->items); zfree_raw(t->args.u.p);   /* conteneur seul */
+    zdrop(t->fn);
     ztask_finish(t, failed);
 }
 ZB(spawn) {
@@ -2071,7 +2081,7 @@ ZB(spawn) {
     ZFunc *f = a[0].u.p;
     if (f->np != n - 1) zthrow("spawn: function expects %lld argument(s), got %lld", (long long)f->np, (long long)(n - 1));
     ZTask *t = calloc(1, sizeof *t);
-    t->fn = a[0]; t->args = zr_arr(n - 1);
+    t->fn = zr_own(a[0]); t->args = zr_arr(n - 1);   /* arguments pris (déplacés) */
     for (int64_t i = 1; i < n; i++) ZA(t->args)->items[i - 1] = a[i];
     t->stack = mmap(NULL, ZTASK_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (t->stack == MAP_FAILED) zthrow("spawn: out of memory");
@@ -2085,16 +2095,33 @@ ZB(spawn) {
     return ZNIL;
 }
 
-typedef struct ZSel { int fired; int64_t idx; V val; } ZSel;
+typedef struct ZSel { int fired; int64_t idx; V val; int64_t refs; } ZSel;
 typedef struct ZWaiter { ZTask *t; V val; int closed; ZSel *sel; int64_t idx; struct ZWaiter *next; } ZWaiter;
 typedef struct ZChan { int64_t cap, n; V *buf; int closed; V elem; ZWaiter *rq, *rq_tail, *sq, *sq_tail; } ZChan;
 static void zq_add(ZWaiter **h, ZWaiter **tl, ZWaiter *w) { w->next = NULL; if (*tl) (*tl)->next = w; else *h = w; *tl = w; }
 static ZWaiter *zq_take(ZWaiter **h, ZWaiter **tl) { ZWaiter *w = *h; if (w) { *h = w->next; if (!*h) *tl = NULL; } return w; }
+/* Retire w de la file (réveil par une erreur : il n'a pas été servi). */
+static void zq_remove(ZWaiter **h, ZWaiter **tl, ZWaiter *w) {
+    ZWaiter *prev = NULL;
+    for (ZWaiter *x = *h; x; prev = x, x = x->next)
+        if (x == w) {
+            if (prev) prev->next = x->next; else *h = x->next;
+            if (*tl == x) *tl = prev;
+            return;
+        }
+}
 /* Premier receveur encore en attente (ceux d'un select déjà servi sont ignorés). */
+/* Un receveur de select n'est plus en file : il rend sa part de la sélection. */
+static void zwaiter_release(ZWaiter *w) {
+    ZSel *sel = w->sel;
+    zfree_raw(w);
+    if (sel && --sel->refs == 0) zfree_raw(sel);
+}
 static ZWaiter *zchan_receiver(ZChan *c) {
     for (ZWaiter *w; (w = zq_take(&c->rq, &c->rq_tail));) {
         if (!w->sel) return w;
         if (!w->sel->fired) { w->sel->fired = 1; w->sel->idx = w->idx; return w; }
+        zwaiter_release(w);                 /* select déjà servi */
     }
     return NULL;
 }
@@ -2102,6 +2129,13 @@ static ZChan *zchan_arg(const char *name, V *a, int64_t n, int64_t want) {
     if (n != want) zthrow("%s expects %lld argument(s), got %lld", name, (long long)want, (long long)n);
     if (a[0].t != ZCHAN) zthrow("%s expects a channel", name);
     return a[0].u.p;
+}
+/* Canal libéré : valeurs en tampon, type, receveurs de select restés en file. */
+static void zchan_free(void *p) {
+    ZChan *c = p;
+    for (int64_t i = 0; i < c->n; i++) zdrop(c->buf[i]);
+    zfree_raw(c->buf); zdrop(c->elem);
+    for (ZWaiter *w; (w = zq_take(&c->rq, &c->rq_tail));) if (w->sel) zwaiter_release(w);
 }
 ZB(channel) {
     (void)self;
@@ -2116,7 +2150,7 @@ ZB(channel) {
         if (a[0].t != ZINT || a[0].u.i < 0) zthrow("channel capacity must be a non-negative integer");
         cap = a[0].u.i;
     }
-    ZChan *c = zalloc(sizeof(ZChan), KSCAN); c->cap = cap; c->elem = elem;
+    ZChan *c = zalloc(sizeof(ZChan), KSCAN); c->cap = cap; c->elem = zr_own(elem);
     if (cap) c->buf = zalloc((size_t)cap * sizeof(V), KSCAN);
     V v; v.t = ZCHAN; v.u.p = c; return v;
 }
@@ -2128,15 +2162,26 @@ ZB(send) {
     if (c->elem.t == ZSTR) {
         const char *want = strncmp(ZS(c->elem)->s, "chan[", 5) == 0 ? "chan" : ZS(c->elem)->s;
         V got = zbi_type_name(self, &a[1], 1);
-        if (strcmp(ZS(got)->s, want) != 0) zthrow("send: channel of %s, got %s", ZS(c->elem)->s, ZS(got)->s);
+        int same = strcmp(ZS(got)->s, want) == 0;
+        char *m = same ? NULL : strdup(ZS(got)->s);
+        zdrop(got);
+        if (!same) { zthrow_owned = m; zthrow("send: channel of %s, got %s", ZS(c->elem)->s, m); }
     }
     ZWaiter *w = zchan_receiver(c);
-    if (w) { w->val = a[1]; if (w->sel) w->sel->val = a[1]; zrq_push(w->t); return ZNIL; }
+    if (w) {
+        zrq_push(w->t);
+        if (w->sel) { w->sel->val = a[1]; zwaiter_release(w); } else w->val = a[1];
+        return ZNIL;
+    }
     if (c->n < c->cap) { c->buf[c->n++] = a[1]; return ZNIL; }
     w = zalloc(sizeof(ZWaiter), KSCAN); w->t = zcur; w->val = a[1];
     zq_add(&c->sq, &c->sq_tail, w);
-    zsched_check(zswitch_from(zcur));
-    if (w->closed) zthrow("send on closed channel");
+    int wk = zswitch_from(zcur), closed = w->closed;
+    if (wk) { zq_remove(&c->sq, &c->sq_tail, w); closed = 1; }
+    if (closed) zdrop(w->val);              /* valeur non livrée */
+    zfree_raw(w);
+    zsched_check(wk);
+    if (closed) zthrow("send on closed channel");
     return ZNIL;
 }
 ZB(recv) {
@@ -2153,15 +2198,19 @@ ZB(recv) {
     if (c->closed) return ZNIL;
     w = zalloc(sizeof(ZWaiter), KSCAN); w->t = zcur; w->val = ZNIL;
     zq_add(&c->rq, &c->rq_tail, w);
-    zsched_check(zswitch_from(zcur));
-    return w->val;
+    int wk = zswitch_from(zcur);
+    if (wk) zq_remove(&c->rq, &c->rq_tail, w);
+    V v = w->val;
+    zfree_raw(w);
+    zsched_check(wk);
+    return v;
 }
 ZB(close) {
     zno_parallel("close");
     (void)self; ZChan *c = zchan_arg("close", a, n, 1);
     if (c->closed) zthrow("close of closed channel");
     c->closed = 1;
-    for (ZWaiter *w; (w = zchan_receiver(c));) zrq_push(w->t);
+    for (ZWaiter *w; (w = zchan_receiver(c));) { zrq_push(w->t); if (w->sel) zwaiter_release(w); }
     for (ZWaiter *w; (w = zq_take(&c->sq, &c->sq_tail));) { w->closed = 1; zrq_push(w->t); }
     return ZNIL;
 }
@@ -2182,14 +2231,17 @@ ZB(select) {
         }
         if (c->closed) { ZA(res)->items[0] = zr_int(k); ZA(res)->items[1] = ZNIL; return res; }
     }
-    ZSel *sel = zalloc(sizeof(ZSel), KSCAN); sel->val = ZNIL;
+    ZSel *sel = zalloc(sizeof(ZSel), KSCAN); sel->val = ZNIL; sel->refs = ar->len + 1;
     for (int64_t k = 0; k < ar->len; k++) {
         ZWaiter *w = zalloc(sizeof(ZWaiter), KSCAN); w->t = zcur; w->val = ZNIL; w->sel = sel; w->idx = k;
         ZChan *c = ar->items[k].u.p;
         zq_add(&c->rq, &c->rq_tail, w);
     }
-    zsched_check(zswitch_from(zcur));
+    int wk = zswitch_from(zcur);
     ZA(res)->items[0] = zr_int(sel->idx); ZA(res)->items[1] = sel->val;
+    if (--sel->refs == 0) zfree_raw(sel);
+    if (wk) zdrop(res);
+    zsched_check(wk);
     return res;
 }
 ZB(yield) {
@@ -2277,7 +2329,8 @@ static int zpar_one(V f, V item, V *out, V *err) {
     ZHandler h; h.prev = zh_top; h.frame = zframe_top; h.fn = zframe_top ? zframe_top->n : 0; zh_top = &h;
     int stk = zstk_n;
     if (setjmp(h.jb) == 0) {
-        *out = zr_call("parallel_map", f, 1, &item);
+        V arg = zr_own(item);                 /* f prend son argument */
+        *out = zr_call("parallel_map", f, 1, &arg);
         zh_top = h.prev;
         return 1;
     }
@@ -2305,11 +2358,22 @@ ZB(parallel_map) {
         for (int64_t k = 0; k < cnt; k++) {
             V out, err;
             int ok = zpar_one(f, ZA(items)->items[k], &out, &err);
-            if (ok) { ZBuf tmp = {0}; ok = zser(&tmp, out); free(tmp.d); if (!ok) err = zr_cstr("a parallel function must return data"); }
-            if (!ok) { zparallel--; zthrow("parallel_map: %s", ZS(err)->s); }
+            if (ok) {
+                ZBuf tmp = {0}; ok = zser(&tmp, out); free(tmp.d);
+                if (!ok) { zdrop(out); err = zr_cstr("a parallel function must return data"); }
+            }
+            if (!ok) {
+                zparallel--;
+                char *m = strdup(ZS(err)->s);
+                if (err.u.p != zerr_msg.u.p) zdrop(err);
+                zdrop(res); zfree_raw(ZA(items)->items); zfree_raw(items.u.p);
+                zthrow_owned = m;
+                zthrow("parallel_map: %s", m);
+            }
             ZA(res)->items[k] = out;
         }
         zparallel--;
+        zfree_raw(ZA(items)->items); zfree_raw(items.u.p);
         return res;
     }
     fflush(stdout);
@@ -2359,16 +2423,22 @@ ZB(parallel_map) {
             if (ok) ZA(res)->items[k] = zdeser(&p);
             else {
                 int64_t l = zrd64(&p); V e = zr_str_n(p, (size_t)l); p += l;
-                if (err_k < 0 || k < err_k) { err_k = k; err_msg = e; }
+                if (err_k < 0 || k < err_k) { zdrop(err_msg); err_k = k; err_msg = e; } else zdrop(e);
             }
             done[k] = 1;
         }
         free(b.d);
     }
     for (int64_t k = 0; k < cnt; k++)
-        if (!done[k] && (err_k < 0 || k < err_k)) { err_k = k; err_msg = zr_cstr("worker process failed"); }
+        if (!done[k] && (err_k < 0 || k < err_k)) { zdrop(err_msg); err_k = k; err_msg = zr_cstr("worker process failed"); }
     free(done);
-    if (err_k >= 0) zthrow("parallel_map: %s", ZS(err_msg)->s);
+    zfree_raw(ZA(items)->items); zfree_raw(items.u.p);     /* copie des éléments (empruntés) */
+    if (err_k >= 0) {
+        char *m = strdup(ZS(err_msg)->s);
+        zdrop(err_msg); zdrop(res);
+        zthrow_owned = m;
+        zthrow("parallel_map: %s", m);
+    }
     return res;
 }
 

@@ -309,7 +309,7 @@ garbage collector: each value is freed by its owner, at the end of its scope,
 on reassignment, or when a temporary is not used; a moved variable is cleared
 (no double free). A counter is only involved for immutable or inherently
 shared values (strings, closures, captured variables). Checked with
-AddressSanitizer (no invalid access, no leak) on 18 programs, including when
+AddressSanitizer (no invalid access, no leak) on 20 programs, including when
 errors are caught (the values of the functions unwound are then freed); on a
 stress test, 1.6 MB of memory instead of 13 MB, twice as fast. Limits: a
 closure capturing itself (cycle) is not
