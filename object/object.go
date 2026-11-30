@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"hafizbkrcompiler/ast"
 )
@@ -481,6 +482,10 @@ func (e *Environment) slotAt(i int) *Object {
 // Les positions globales sont stables (aucun nom n'est jamais retiré ni
 // déplacé), donc un succès en cache reste valide ; un échec n'est valide que
 // tant qu'aucun nouveau nom n'a été ajouté (version).
+// Parallel > 0 : du code s'exécute sur plusieurs fils (parallel_map) ; les
+// caches partagés (dans l'arbre syntaxique) ne sont alors plus écrits.
+var Parallel atomic.Int32
+
 func (e *Environment) SlotCached(name string, c *ast.LookupCache) *Object {
 	env := e
 	for env.outer != nil {
@@ -488,6 +493,18 @@ func (e *Environment) SlotCached(name string, c *ast.LookupCache) *Object {
 			return p
 		}
 		env = env.outer
+	}
+	if Parallel.Load() > 0 { // plusieurs fils : le cache (partagé) n'est pas écrit
+		if c.Env == any(env) && (c.Idx >= 0 || c.Ver == env.version) {
+			if c.Idx < 0 {
+				return nil
+			}
+			return env.slotAt(c.Idx)
+		}
+		if idx := env.indexOf(name); idx >= 0 {
+			return env.slotAt(idx)
+		}
+		return nil
 	}
 	if c.Env != any(env) || (c.Idx < 0 && c.Ver != env.version) {
 		c.Env, c.Idx, c.Ver = env, env.indexOf(name), env.version

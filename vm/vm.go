@@ -117,30 +117,56 @@ func New(bc *compiler.Bytecode) *VM {
 	}
 	vm.host.ExitFunc = vm.exit
 	vm.host.Caller = vm.callInTask
+	vm.host.ParallelCaller = vm.parallelCaller
 	return vm
 }
 
-// callInTask exécute fn(args) pour spawn, dans une VM propre à la tâche
-// (pile et frames à elle ; globales, builtins et sortie partagés).
-func (vm *VM) callInTask(fn object.Object, args []object.Object) object.Object {
+// isolated : une VM pour exécuter des fonctions hors du programme principal
+// (tâche de spawn, fil de parallel_map) : pile et frames à elle ; globales,
+// builtins et sortie partagés.
+func (vm *VM) isolated() *VM {
+	return &VM{
+		constants: vm.constants, globalNames: vm.globalNames, globals: vm.globals,
+		stack: make([]object.Object, stackSize), frames: make([]*frame, maxFrames),
+		host: vm.host, builtins: append([]*object.Builtin(nil), vm.builtins...), out: vm.out,
+		Args: vm.Args, ExitFunc: vm.ExitFunc, BeforeExit: vm.BeforeExit,
+	}
+}
+
+// callIn exécute fn(args) dans la VM t (réutilisable) et renvoie le résultat
+// (ou une valeur *object.Error).
+func (t *VM) callIn(fn object.Object, args []object.Object) object.Object {
 	n := len(args)
 	starter := &object.CompiledFunction{Instructions: code.Make(code.OpCall, n), Name: "spawn"}
-	frames := make([]*frame, maxFrames)
-	frames[0] = &frame{fn: starter, ip: -1}
-	t := &VM{
-		constants: vm.constants, globalNames: vm.globalNames, globals: vm.globals,
-		stack: make([]object.Object, stackSize), frames: frames, framesIndex: 1,
-		host: vm.host, builtins: vm.builtins, out: vm.out, Args: vm.Args,
-		ExitFunc: vm.ExitFunc, BeforeExit: vm.BeforeExit,
-	}
+	t.frames[0] = &frame{fn: starter, ip: -1}
+	t.framesIndex = 1
+	t.handlers = t.handlers[:0]
 	t.stack[0] = fn
 	copy(t.stack[1:], args)
 	t.sp = n + 1
 	if err := t.Run(); err != nil {
 		return &object.Error{Message: err.Error()}
 	}
+	if t.sp < 1 {
+		return Null
+	}
+	return t.stack[0]
+}
+
+// callInTask exécute fn(args) pour spawn.
+func (vm *VM) callInTask(fn object.Object, args []object.Object) object.Object {
+	if r := vm.isolated().callIn(fn, args); isErrorObj(r) {
+		return r
+	}
 	return Null
 }
+
+// parallelCaller : pour chaque fil de parallel_map, une VM réutilisée.
+func (vm *VM) parallelCaller() func(fn object.Object, args []object.Object) object.Object {
+	return vm.isolated().callIn
+}
+
+func isErrorObj(o object.Object) bool { _, ok := o.(*object.Error); return ok }
 
 // Output renvoie tout ce qui a été imprimé.
 func (vm *VM) Output() string { return vm.out.String() }
@@ -365,6 +391,9 @@ func (vm *VM) run() error {
 		case code.OpPrint:
 			n := int(code.ReadUint8(ins, ip+1))
 			f.ip++
+			if interp.InParallel() {
+				return fmt.Errorf("print is not allowed in a parallel function")
+			}
 			for k := vm.sp - n; k < vm.sp; k++ {
 				if k > vm.sp-n {
 					vm.out.WriteByte(' ')

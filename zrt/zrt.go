@@ -21,6 +21,13 @@ import (
 // courante de l'interpréteur) : elle préfixe les messages d'erreur.
 var Line int
 
+// L fixe la ligne courante (non suivie pendant parallel_map : voir interp).
+func L(n int) {
+	if !interp.InParallel() {
+		Line = n
+	}
+}
+
 // Valeurs partagées avec l'interpréteur (true == true quel que soit l'auteur).
 var (
 	NULL  = interp.NULL
@@ -152,7 +159,7 @@ func cmp(op string, a, b object.Object) object.Object {
 
 // Index lit a[i] (la ligne est celle de l'expression d'indexation).
 func Index(line int, a, i object.Object) object.Object {
-	Line = line
+	L(line)
 	if arr, ok := a.(*object.Array); ok {
 		if k, ok := i.(*object.Integer); ok && k.Value >= 0 && k.Value < int64(len(arr.Elements)) {
 			return arr.Elements[k.Value]
@@ -224,14 +231,14 @@ func Func(name string, params []string, fn func(args []object.Object) object.Obj
 
 // ArityError signale un appel avec un mauvais nombre d'arguments.
 func ArityError(line int, name string, want, got int) object.Object {
-	Line = line
+	L(line)
 	Fail("%s expects %d argument(s), got %d", name, want, got)
 	return NULL
 }
 
 // Call appelle une valeur fonction (fonction Zix ou builtin).
 func Call(line int, name string, fn object.Object, args ...object.Object) object.Object {
-	Line = line
+	L(line)
 	switch f := fn.(type) {
 	case *object.NativeFunction:
 		if len(args) != len(f.Params) {
@@ -269,12 +276,15 @@ func B(name string) *object.Builtin {
 
 // CallB appelle un builtin (la ligne est celle de l'appel).
 func CallB(line int, b *object.Builtin, args ...object.Object) object.Object {
-	Line = line
+	L(line)
 	return check(b.Fn(args...))
 }
 
 // Print affiche ses arguments séparés par des espaces (comme l'interpréteur).
 func Print(args ...object.Object) {
+	if interp.InParallel() {
+		Fail("print is not allowed in a parallel function")
+	}
 	for k, a := range args {
 		if k > 0 {
 			out.WriteByte(' ')
@@ -383,6 +393,21 @@ func callInTask(fn object.Object, args []object.Object) (res object.Object) {
 	return NULL
 }
 
+// callParallel exécute fn(args) dans un fil de parallel_map (résultat ou
+// valeur erreur).
+func callParallel(fn object.Object, args []object.Object) (res object.Object) {
+	defer func() {
+		if r := recover(); r != nil {
+			e, ok := r.(ZError)
+			if !ok {
+				panic(r)
+			}
+			res = &object.Error{Message: e.Msg}
+		}
+	}()
+	return Call(Line, "parallel_map", fn, args...)
+}
+
 func init() {
 	// La ligne courante est propre à chaque tâche.
 	sched.Register(sched.Hook{
@@ -396,6 +421,7 @@ func Run(main func()) {
 	host.Args = os.Args[1:]
 	host.ExitFunc = Exit
 	host.Caller = callInTask
+	host.ParallelCaller = func() func(object.Object, []object.Object) object.Object { return callParallel }
 	defer func() {
 		if r := recover(); r != nil {
 			e, ok := r.(ZError)

@@ -1,4 +1,4 @@
-> **Implémenté en v1.12** sous forme de builtins (`spawn`, `channel`, `send`, `recv`, `close`, `yield`), avec un ordonnancement coopératif déterministe ; `select`, `chan[T]` typé et le vrai parallélisme restent à faire.
+> **Implémenté en v1.12** sous forme de builtins (`spawn`, `channel`, `send`, `recv`, `close`, `yield`), avec un ordonnancement coopératif déterministe ; `select`, `chan[T]` typé restent à faire ; le vrai parallélisme existe sous la forme de `parallel_map` (fonctions pures, résultat déterministe).
 
 # Concurrence : `spawn` et canaux
 

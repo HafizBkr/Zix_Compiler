@@ -343,6 +343,30 @@ func sum(c chan[int]) int { return recv(c) + recv(c); }
   overflow raises `stack overflow (too much recursion)`, catchable, instead of
   crashing.
 
+### Parallelism: `parallel_map`
+
+`parallel_map(array, f)` computes `[f(x) for x in array]` on all the machine's
+cores:
+
+```zix
+func fib(n int) int { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+print(parallel_map([25, 26, 27, 28], fib));      // in array order
+var stats = parallel_map(range(5), func(x int) { return Stat{n: x, square: x * x}; });
+```
+
+- **Deterministic**: results are in order; if several calls fail, the error
+  raised is the one with the smallest index (`parallel_map: division by zero`),
+  at the line of the call.
+- **f must be pure**: `print`, `spawn` and channels are forbidden in it
+  (`print is not allowed in a parallel function`); it may read enclosing
+  variables but must not modify shared values; it returns data (no function or
+  channel).
+- How it runs: the interpreter, VM and Go binary use one thread per core (one
+  interpreter or VM per thread); the C binary uses one process per core
+  (`fork`), results coming back serialized; `selfhost/zix.zix` computes
+  sequentially (same result). A nested `parallel_map` runs sequentially.
+- Measured speed-up (16 × fib(27), 16 cores): interpreter ×5, VM ×6.7, Go ×5, C ×4.5.
+
 ## 11. Modules
 
 ```zix

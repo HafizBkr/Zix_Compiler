@@ -787,7 +787,12 @@ static void zr_store(V *slot, V v, const char *name) {
 #define ARGC(k, msg) do { if (n != (k)) zthrow msg; } while (0)
 static V zcli_args;
 
+static int zparallel;                    /* > 0 : dans une fonction de parallel_map */
+static void zno_parallel(const char *name) {
+    if (zparallel) zthrow("%s is not allowed in a parallel function", name);
+}
 static void zprint_args(int64_t n, V *a) {
+    zno_parallel("print");
     ZBuf b = {0};
     for (int64_t i = 0; i < n; i++) { if (i) zb_putc(&b, ' '); zinspect(&b, a[i]); }
     zb_putc(&b, '\n');
@@ -1902,6 +1907,7 @@ static void ztask_entry(void) {
     ztask_finish(t, failed);
 }
 ZB(spawn) {
+    zno_parallel("spawn");
     (void)self;
     if (n < 1 || a[0].t != ZFUNC || ((ZFunc *)a[0].u.p)->builtin) zthrow("spawn expects a function");
     ZFunc *f = a[0].u.p;
@@ -1958,6 +1964,7 @@ ZB(channel) {
 }
 static void zchan_shift(ZChan *c) { memmove(c->buf, c->buf + 1, (size_t)(c->n - 1) * sizeof(V)); c->n--; }
 ZB(send) {
+    zno_parallel("send");
     (void)self; ZChan *c = zchan_arg("send", a, n, 2);
     if (c->closed) zthrow("send on closed channel");
     if (c->elem.t == ZSTR) {
@@ -1975,6 +1982,7 @@ ZB(send) {
     return ZNIL;
 }
 ZB(recv) {
+    zno_parallel("recv");
     (void)self; ZChan *c = zchan_arg("recv", a, n, 1);
     if (c->n > 0) {
         V v = c->buf[0]; zchan_shift(c);
@@ -1991,6 +1999,7 @@ ZB(recv) {
     return w->val;
 }
 ZB(close) {
+    zno_parallel("close");
     (void)self; ZChan *c = zchan_arg("close", a, n, 1);
     if (c->closed) zthrow("close of closed channel");
     c->closed = 1;
@@ -1999,6 +2008,7 @@ ZB(close) {
     return ZNIL;
 }
 ZB(select) {
+    zno_parallel("select");
     (void)self;
     if (n != 1) zthrow("select expects 1 argument(s), got %lld", (long long)n);
     if (a[0].t != ZARR) zthrow("select expects an array of channels");
@@ -2025,11 +2035,183 @@ ZB(select) {
     return res;
 }
 ZB(yield) {
+    zno_parallel("yield");
     (void)self; (void)a;
     if (n != 0) zthrow("yield expects 0 argument(s), got %lld", (long long)n);
     zrq_push(zcur);
     zsched_check(zswitch_from(zcur));
     return ZNIL;
+}
+
+/* ------------------------------------------------------------ parallel_map
+ * Vrai parallélisme sans rendre le GC multi-fils : un processus par cœur
+ * (fork). Chaque enfant calcule sa part et renvoie ses résultats sérialisés
+ * par un tube ; les pointeurs de noms de structs restent valables (même
+ * binaire, même espace d'adressage après fork). */
+static int zser(ZBuf *b, V v) {          /* 0 : valeur non transmissible */
+    v = zr_deref(v);
+    uint8_t t = (uint8_t)v.t; zb_put(b, (const char *)&t, 1);
+    switch (v.t) {
+    case ZNULL: return 1;
+    case ZBOOL: case ZINT: zb_put(b, (const char *)&v.u.i, 8); return 1;
+    case ZFLOAT: zb_put(b, (const char *)&v.u.f, 8); return 1;
+    case ZSTR: zb_put(b, (const char *)&ZS(v)->len, 8); zb_put(b, ZS(v)->s, (size_t)ZS(v)->len); return 1;
+    case ZARR: {
+        ZArr *a = ZA(v); zb_put(b, (const char *)&a->len, 8);
+        for (int64_t i = 0; i < a->len; i++) if (!zser(b, a->items[i])) return 0;
+        return 1;
+    }
+    case ZMAP: {
+        ZMap *m = ZM(v); zb_put(b, (const char *)&m->n, 8);
+        for (int64_t i = 0; i < m->n; i++) {
+            zb_put(b, (const char *)&m->keys[i]->len, 8); zb_put(b, m->keys[i]->s, (size_t)m->keys[i]->len);
+            if (!zser(b, m->vals[i])) return 0;
+        }
+        return 1;
+    }
+    case ZSTRUCT: {
+        ZStruct *st = v.u.p;
+        zb_put(b, (const char *)&st->name, sizeof st->name); zb_put(b, (const char *)&st->fields, sizeof st->fields);
+        zb_put(b, (const char *)&st->n, 8);
+        for (int64_t i = 0; i < st->n; i++) if (!zser(b, st->vals[i])) return 0;
+        return 1;
+    }
+    default: return 0;
+    }
+}
+static int64_t zrd64(const char **p) { int64_t x; memcpy(&x, *p, 8); *p += 8; return x; }
+static V zdeser(const char **p) {
+    uint8_t t = (uint8_t)**p; (*p)++;
+    V v = ZNIL;
+    switch (t) {
+    case ZNULL: return ZNIL;
+    case ZBOOL: return zr_bool(zrd64(p) != 0);
+    case ZINT: return zr_int(zrd64(p));
+    case ZFLOAT: { double f; memcpy(&f, *p, 8); *p += 8; return zr_float(f); }
+    case ZSTR: { int64_t n = zrd64(p); v = zr_str_n(*p, (size_t)n); *p += n; return v; }
+    case ZARR: {
+        int64_t n = zrd64(p); v = zr_arr(n);
+        for (int64_t i = 0; i < n; i++) { V e = zdeser(p); ZA(v)->items[i] = e; }
+        return v;
+    }
+    case ZMAP: {
+        int64_t n = zrd64(p); v = zr_map();
+        for (int64_t i = 0; i < n; i++) {
+            int64_t kl = zrd64(p); V k = zr_str_n(*p, (size_t)kl); *p += kl;
+            V e = zdeser(p); zmap_put(ZM(v), ZS(k), e);
+        }
+        return v;
+    }
+    case ZSTRUCT: {
+        const char *name; const char **fields;
+        memcpy(&name, *p, sizeof name); *p += sizeof name;
+        memcpy(&fields, *p, sizeof fields); *p += sizeof fields;
+        int64_t n = zrd64(p);
+        v = zr_struct(name, n, fields, 0, NULL, NULL);
+        for (int64_t i = 0; i < n; i++) { V e = zdeser(p); ((ZStruct *)v.u.p)->vals[i] = e; }
+        return v;
+    }
+    }
+    return v;
+}
+/* Exécute f(item) ; renvoie 1 et *out, ou 0 et *err (message sans ligne). */
+static int zpar_one(V f, V item, V *out, V *err) {
+    ZHandler h; h.prev = zh_top; zh_top = &h;
+    int stk = zstk_n;
+    if (setjmp(h.jb) == 0) {
+        *out = zr_call("parallel_map", f, 1, &item);
+        zh_top = h.prev;
+        return 1;
+    }
+    zstk_n = stk;
+    *err = zerr_msg;
+    return 0;
+}
+ZB(parallel_map) {
+    (void)self;
+    if (n != 2) zthrow("parallel_map expects 2 argument(s), got %lld", (long long)n);
+    if (a[0].t != ZARR) zthrow("parallel_map expects an array");
+    if (a[1].t != ZFUNC || (!((ZFunc *)a[1].u.p)->builtin && ((ZFunc *)a[1].u.p)->np != 1))
+        zthrow("parallel_map expects a function with 1 parameter");
+    V f = a[1];
+    ZArr *src = ZA(a[0]);
+    int64_t cnt = src->len;
+    V items = zr_arr(cnt);
+    for (int64_t k = 0; k < cnt; k++) ZA(items)->items[k] = src->items[k];
+    V res = zr_arr(cnt);
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    int64_t workers = ncpu < 1 ? 1 : ncpu;
+    if (workers > cnt) workers = cnt;
+    if (workers <= 1 || zparallel) {                /* en séquence (même résultat) */
+        zparallel++;
+        for (int64_t k = 0; k < cnt; k++) {
+            V out, err;
+            int ok = zpar_one(f, ZA(items)->items[k], &out, &err);
+            if (ok) { ZBuf tmp = {0}; ok = zser(&tmp, out); free(tmp.d); if (!ok) err = zr_cstr("a parallel function must return data"); }
+            if (!ok) { zparallel--; zthrow("parallel_map: %s", ZS(err)->s); }
+            ZA(res)->items[k] = out;
+        }
+        zparallel--;
+        return res;
+    }
+    fflush(stdout);
+    int fds[workers]; pid_t pids[workers];
+    for (int64_t w = 0; w < workers; w++) {
+        int pp[2];
+        if (pipe(pp) != 0) zthrow("parallel_map: pipe failed");
+        pid_t pid = fork();
+        if (pid < 0) zthrow("parallel_map: fork failed");
+        if (pid == 0) {                              /* enfant */
+            close(pp[0]);
+            zparallel = 1;
+            ZBuf b = {0};
+            for (int64_t k = w; k < cnt; k += workers) {
+                V out, err;
+                zb_put(&b, (const char *)&k, 8);
+                size_t mark = b.n;
+                uint8_t ok = (uint8_t)zpar_one(f, ZA(items)->items[k], &out, &err);
+                zb_put(&b, (const char *)&ok, 1);
+                if (ok && !zser(&b, out)) {
+                    b.n = mark; ok = 0; zb_put(&b, (const char *)&ok, 1);
+                    err = zr_cstr("a parallel function must return data");
+                }
+                if (!ok) { zb_put(&b, (const char *)&ZS(err)->len, 8); zb_put(&b, ZS(err)->s, (size_t)ZS(err)->len); }
+            }
+            for (size_t off = 0; off < b.n;) {
+                ssize_t m = write(pp[1], b.d + off, b.n - off);
+                if (m <= 0) _exit(1);
+                off += (size_t)m;
+            }
+            _exit(0);
+        }
+        close(pp[1]);
+        fds[w] = pp[0]; pids[w] = pid;
+    }
+    int64_t err_k = -1; V err_msg = ZNIL;
+    int8_t *done = calloc((size_t)cnt, 1);
+    for (int64_t w = 0; w < workers; w++) {
+        ZBuf b = {0}; char chunk[65536]; ssize_t m;
+        while ((m = read(fds[w], chunk, sizeof chunk)) > 0) zb_put(&b, chunk, (size_t)m);
+        close(fds[w]);
+        waitpid(pids[w], NULL, 0);
+        const char *p = b.d, *end = b.d + b.n;
+        while (p && p < end) {
+            int64_t k = zrd64(&p);
+            uint8_t ok = (uint8_t)*p++;
+            if (ok) ZA(res)->items[k] = zdeser(&p);
+            else {
+                int64_t l = zrd64(&p); V e = zr_str_n(p, (size_t)l); p += l;
+                if (err_k < 0 || k < err_k) { err_k = k; err_msg = e; }
+            }
+            done[k] = 1;
+        }
+        free(b.d);
+    }
+    for (int64_t k = 0; k < cnt; k++)
+        if (!done[k] && (err_k < 0 || k < err_k)) { err_k = k; err_msg = zr_cstr("worker process failed"); }
+    free(done);
+    if (err_k >= 0) zthrow("parallel_map: %s", ZS(err_msg)->s);
+    return res;
 }
 
 /* Table des builtins (valeurs fonction : builtin utilisé comme valeur). */

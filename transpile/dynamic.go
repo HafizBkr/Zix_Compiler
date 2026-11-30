@@ -332,7 +332,7 @@ func trackedLine(e ast.Expression) int {
 
 func (d *dyn) setLine(line int) {
 	if line > 0 {
-		d.line("zrt.Line = %d", line)
+		d.line("zrt.L(%d)", line)
 	}
 }
 

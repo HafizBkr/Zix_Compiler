@@ -341,6 +341,31 @@ func somme(c chan[int]) int { return recv(c) + recv(c); }
   l'usage) ; un débordement donne `stack overflow (too much recursion)`,
   rattrapable, au lieu d'un plantage.
 
+### Parallélisme : `parallel_map`
+
+`parallel_map(tableau, f)` calcule `[f(x) pour x dans tableau]` sur tous les
+cœurs de la machine :
+
+```zix
+func fib(n int) int { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+print(parallel_map([25, 26, 27, 28], fib));      // dans l'ordre du tableau
+var stats = parallel_map(range(5), func(x int) { return Stat{n: x, carre: x * x}; });
+```
+
+- **Déterministe** : les résultats sont dans l'ordre ; si plusieurs appels
+  échouent, l'erreur levée est celle du plus petit indice
+  (`parallel_map: division by zero`), à la ligne de l'appel.
+- **f doit être pure** : `print`, `spawn` et les canaux y sont interdits
+  (`print is not allowed in a parallel function`) ; elle peut lire les
+  variables englobantes mais ne doit pas modifier de valeur partagée ; elle
+  renvoie des données (pas de fonction ni de canal).
+- Fonctionnement : interpréteur, VM et binaire Go utilisent un fil
+  d'exécution par cœur (un interpréteur ou une VM par fil) ; le binaire C
+  utilise un processus par cœur (`fork`), les résultats revenant sérialisés ;
+  `selfhost/zix.zix` calcule en séquence (même résultat). Un `parallel_map`
+  imbriqué est calculé en séquence.
+- Gain mesuré (16 × fib(27), 16 cœurs) : interpréteur ×5, VM ×6,7, Go ×5, C ×4,5.
+
 ## 11. Modules
 
 ```zix
