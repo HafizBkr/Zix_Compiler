@@ -1,0 +1,44 @@
+// zix:shared
+// Cycles de références : sans ramasse-miettes, le runtime C les récupère
+// par suppression d'essai (collecteur de cycles synchrone).
+
+struct Noeud { val, suivant }
+
+var garde = [];          // quelques cycles restent vivants jusqu'à la fin
+var total = 0;
+var i = 0;
+while i < 100000 {
+    // deux maps qui se référencent
+    var a = map();
+    put(a, "n", i);
+    var b = map();
+    put(b, "autre", a);
+    put(a, "autre", b);
+    // un tableau qui se contient lui-même via une map
+    var m = map();
+    var t = [m, i];
+    put(m, "t", t);
+    // une fermeture qui capture la variable qui la contient
+    var f = func() int { return i; };
+    f = func() int { return f(); };
+    var g = f;
+    // un anneau de trois structs
+    var n1 = Noeud { val: 1, suivant: null };
+    var n2 = Noeud { val: 2, suivant: n1 };
+    var n3 = Noeud { val: 3, suivant: n2 };
+    n1.suivant = n3;
+    // un canal dont le tampon contient la map qui le référence
+    var c = channel(1);
+    var h = map();
+    put(h, "canal", c);
+    send(c, h);
+    if i % 10000 == 0 { garde = push(garde, a); garde = push(garde, n1); garde = push(garde, t); }
+    total = total + get(get(b, "autre"), "n") + len(t) + len(m) + n1.suivant.suivant.val;
+    i = i + 1;
+}
+var s = 0;
+for x in garde {
+    if type_of(x) == "map" { s = s + get(get(get(x, "autre"), "autre"), "n"); }
+}
+print("total =", total, "gardés =", len(garde), "somme =", s);
+print(garde[1].suivant.suivant.suivant.val, len(garde[2]), garde[2][1]);
