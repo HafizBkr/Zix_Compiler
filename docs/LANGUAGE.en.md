@@ -137,6 +137,22 @@ account.credit(10).credit(5);
 print("zix".upper(), [3, 1, 2].sort().len(), "a,b".split(","));
 ```
 
+**Methods of a type**: `func (r Type) name(...)` attaches `name` to the type. Two
+types can each have their own `show`; `x.show()` picks the method from the type
+of `x` at run time (a struct, or a basic type such as `string`):
+
+```zix
+struct Point { x int, y int }
+func (a Account) show() string { return a.name + ": " + str(a.balance); }
+func (p Point) show() string { return format("({}, {})", p.x, p.y); }
+for v in [account, Point{x: 1, y: 2}] { print(v.show()); }
+func (s string) shout() string { return s.upper() + "!"; }
+```
+
+Methods with the same name must have the same number of parameters, must not
+share a name with an ordinary function, and must be declared in the same file.
+On a type without that method: error `no method show for int`.
+
 ```zix
 func square(n int) int {
     return n * n;
@@ -324,7 +340,8 @@ Native functions available in the interpreter:
 if it fails), `date(ts)` (`"YYYY-MM-DD HH:MM:SS"`, UTC), `sleep(ms)`
 
 **Reflection & errors** — `type_of` (`"int"`, `"float"`, `"string"`, `"bool"`,
-`"array"`, `"map"`, `"struct"`, `"func"`, `"null"`), `raise` (raises an error
+`"array"`, `"map"`, `"struct"`, `"func"`, `"null"`), `type_name` (like
+`type_of`, but gives a struct's name: `"Compte"`), `raise` (raises an error
 that can be caught by `try`/`catch`)
 
 ```zix

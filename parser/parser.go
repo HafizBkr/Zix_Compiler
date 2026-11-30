@@ -58,6 +58,18 @@ type Parser struct {
 	aliases map[string]bool // alias de modules (`import "x" as m`) : m.nom -> m__nom
 	prefix  string          // module importé avec alias : préfixe de ses noms
 	renames map[string]bool // noms de premier niveau du module à préfixer
+
+	methodNames []string                // noms de méthodes, par ordre d'apparition
+	methods     map[string][]methodInfo // nom -> une entrée par type récepteur
+	methodOf    map[string]string       // Type__nom -> nom
+}
+
+// methodInfo : une méthode `func (r Type) nom(...)`, compilée en fonction
+// Type__nom(r, ...) ; un « répartiteur » nom(self_, ...) choisit selon le type.
+type methodInfo struct {
+	typ    string
+	line   int
+	params []*ast.Param // sans le récepteur
 }
 
 // RenameModule prépare l'analyse d'un module importé avec un alias : ses noms
@@ -142,7 +154,67 @@ func (p *Parser) ParseProgram() *ast.Program {
 		}
 		p.next()
 	}
+	if len(p.methodNames) > 0 && len(p.errors) == 0 {
+		disp := p.dispatchers(prog)
+		// Chaque répartiteur suit la première méthode de son nom (les fonctions
+		// sont définies à l'exécution, dans l'ordre du programme).
+		var stmts []ast.Statement
+		for _, s := range prog.Statements {
+			stmts = append(stmts, s)
+			if fn, ok := s.(*ast.FunctionDeclaration); ok {
+				if d, ok := disp[p.methodOf[fn.Name]]; ok {
+					stmts = append(stmts, d...)
+					delete(disp, p.methodOf[fn.Name])
+				}
+			}
+		}
+		prog.Statements = stmts
+	}
 	return prog
+}
+
+// dispatchers produit, pour chaque nom de méthode, la fonction qui appelle la
+// méthode du type de son premier argument. Elle est écrite en Zix et analysée
+// (aux lignes de la première méthode) : zix.zix produit exactement la même.
+func (p *Parser) dispatchers(prog *ast.Program) map[string][]ast.Statement {
+	out := map[string][]ast.Statement{}
+	for _, name := range p.methodNames {
+		infos := p.methods[name]
+		for _, s := range prog.Statements {
+			if fn, ok := s.(*ast.FunctionDeclaration); ok && fn.Name == name {
+				p.errorf("line %d: method '%s' conflicts with function '%s'", infos[0].line, name, name)
+				return nil
+			}
+		}
+		n := len(infos[0].params)
+		for _, m := range infos[1:] {
+			if len(m.params) != n {
+				p.errorf("line %d: methods '%s' have different numbers of parameters", m.line, name)
+				return nil
+			}
+		}
+		params, args := "self_", "self_"
+		for k, pr := range infos[0].params {
+			params += fmt.Sprintf(", a_%d", k+1)
+			mode := ""
+			if pr.Ref && pr.Mut {
+				mode = "ref mut "
+			} else if pr.Ref {
+				mode = "ref "
+			}
+			args += fmt.Sprintf(", %sa_%d", mode, k+1)
+		}
+		var b strings.Builder
+		b.WriteString(strings.Repeat("\n", infos[0].line-1))
+		fmt.Fprintf(&b, "func %s(%s) { var t_ = type_name(self_);", name, params)
+		for _, m := range infos {
+			fmt.Fprintf(&b, " if t_ == \"%s\" { return %s__%s(%s); }", m.typ, m.typ, name, args)
+		}
+		fmt.Fprintf(&b, " raise(\"no method %s for \" + t_); }", name)
+		sub := New(lexer.New(b.String()))
+		out[name] = sub.ParseProgram().Statements
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------
@@ -338,6 +410,23 @@ func (p *Parser) parseBlock() *ast.BlockStatement {
 }
 
 func (p *Parser) parseFunctionDeclaration() ast.Statement {
+	// Méthode : `func (r Type) nom(...)`.
+	var recv *ast.Param
+	line := p.cur.Pos.Line
+	if p.peekIs(token.LPAREN) {
+		p.next()
+		if !p.expectPeek(token.IDENT) {
+			return nil
+		}
+		recv = &ast.Param{Name: p.cur.Literal}
+		if !p.expectPeek(token.IDENT) {
+			return nil
+		}
+		recv.Type = p.cur.Literal
+		if !p.expectPeek(token.RPAREN) {
+			return nil
+		}
+	}
 	if !p.expectPeek(token.IDENT) {
 		return nil
 	}
@@ -346,6 +435,20 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 		return nil
 	}
 	fn.Parameters = p.parseParameters()
+	if recv != nil {
+		name := fn.Name
+		if p.methods == nil {
+			p.methods = map[string][]methodInfo{}
+			p.methodOf = map[string]string{}
+		}
+		p.methodOf[recv.Type+"__"+name] = name
+		if _, ok := p.methods[name]; !ok {
+			p.methodNames = append(p.methodNames, name)
+		}
+		p.methods[name] = append(p.methods[name], methodInfo{typ: recv.Type, line: line, params: fn.Parameters})
+		fn.Name = recv.Type + "__" + name
+		fn.Parameters = append([]*ast.Param{recv}, fn.Parameters...)
+	}
 	// Type de retour optionnel : un IDENT entre `)` et `{`.
 	if p.peekIs(token.IDENT) {
 		p.next()

@@ -1735,6 +1735,13 @@ ZB(parse_flags) {
     return m;
 }
 
+ZB(type_name) {
+    (void)self; ARGC(1, ("type_name expects 1 argument"));
+    V v = zr_deref(a[0]);
+    if (v.t == ZSTRUCT) return zr_cstr(((ZStruct *)v.u.p)->name);
+    return zbi_type_of(self, a, n);
+}
+
 /* Table des builtins (valeurs fonction : builtin utilisé comme valeur). */
 static V zbuiltin_value(const char *name, ZFn fn) { V v = zr_func(name, 0, NULL, fn, 0, NULL); ((ZFunc *)v.u.p)->builtin = 1; return v; }
 

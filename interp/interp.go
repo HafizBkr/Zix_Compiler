@@ -174,6 +174,7 @@ func New() *Interpreter {
 		"remove":      {Name: "remove", Fn: builtinRemove},
 		"date_format": {Name: "date_format", Fn: builtinDateFormat},
 		"parse_flags": {Name: "parse_flags", Fn: builtinParseFlags},
+		"type_name":   {Name: "type_name", Fn: builtinTypeName},
 	}
 	return i
 }
@@ -980,6 +981,22 @@ func builtinTypeOf(args ...object.Object) object.Object {
 		name = "func"
 	}
 	return &object.String{Value: name}
+}
+
+// builtinTypeName : nom du struct d'une valeur structure, sinon comme type_of
+// (sert à choisir la méthode d'un type).
+func builtinTypeName(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("type_name expects 1 argument")
+	}
+	v := args[0]
+	if r, ok := v.(*object.Reference); ok {
+		v = r.Deref()
+	}
+	if s, ok := v.(*object.Struct); ok {
+		return &object.String{Value: s.TypeName}
+	}
+	return builtinTypeOf(v)
 }
 
 // builtinRaise lève une erreur d'exécution (rattrapable par try/catch).

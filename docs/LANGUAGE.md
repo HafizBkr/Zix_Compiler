@@ -133,6 +133,22 @@ compte.crediter(10).crediter(5);
 print("zix".upper(), [3, 1, 2].sort().len(), "a,b".split(","));
 ```
 
+**Méthodes d'un type** : `func (r Type) nom(...)` attache `nom` au type. Deux
+types peuvent avoir chacun leur `afficher` ; `x.afficher()` choisit selon le
+type de `x` à l'exécution (struct, ou type de base comme `string`) :
+
+```zix
+struct Point { x int, y int }
+func (c Compte) afficher() string { return c.nom + " : " + str(c.solde); }
+func (p Point) afficher() string { return format("({}, {})", p.x, p.y); }
+for v in [compte, Point{x: 1, y: 2}] { print(v.afficher()); }
+func (s string) crier() string { return s.upper() + " !"; }
+```
+
+Les méthodes d'un même nom doivent avoir le même nombre de paramètres, ne pas
+avoir le nom d'une fonction ordinaire, et être déclarées dans un même fichier.
+Sur un type sans cette méthode : erreur `no method afficher for int`.
+
 ```zix
 func carre(n int) int {
     return n * n;
@@ -328,7 +344,8 @@ parents), `remove(p)` (supprime récursivement)
 `--nom` → `"nom": true`, le reste dans le tableau `"_"`
 
 **Réflexion & erreurs** — `type_of` (`"int"`, `"float"`, `"string"`, `"bool"`,
-`"array"`, `"map"`, `"struct"`, `"func"`, `"null"`), `raise` (lève une erreur
+`"array"`, `"map"`, `"struct"`, `"func"`, `"null"`), `type_name` (comme
+`type_of`, mais donne le nom d'un struct : `"Compte"`), `raise` (lève une erreur
 rattrapable par `try`/`catch`)
 
 ```zix

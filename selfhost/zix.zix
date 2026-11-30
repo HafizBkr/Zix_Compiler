@@ -189,7 +189,7 @@ for b in ["print", "len", "push", "str", "int", "float", "slice", "map",
     "random_int", "now", "getenv", "exit", "format", "json_parse",
     "json_str", "exists", "list_dir", "match", "find_all", "http_get",
     "type_of", "raise", "exec", "date", "sleep", "path_join", "path_base",
-    "path_dir", "path_ext", "mkdir", "remove", "date_format", "parse_flags"] {
+    "path_dir", "path_ext", "mkdir", "remove", "date_format", "parse_flags", "type_name"] {
     b_code = b_code + 1;
     BUILTINS[b] = b_code;
 }
@@ -398,6 +398,13 @@ func parse_stmts() {
 //
 // La signature complète est conservée pour l'analyse statique :
 // nv[f] = [types, refs, muts, type_retour] (comme ast.Param côté hôte).
+// Récepteur d'une méthode en cours d'analyse ([nom, type]) : premier paramètre.
+var RECV = [];
+// Méthodes du fichier : nom -> [[type, ligne, position des paramètres]].
+var METHODS = map();
+var METHOD_NAMES = [];
+var METHOD_OF = map();             // Type__nom -> nom
+
 func parse_func_rest(kind, line) int {
     eat("(");
     var params = [];
@@ -405,6 +412,14 @@ func parse_func_rest(kind, line) int {
     var ptypes = [];                   // analyse : type annoté ("" si absent)
     var prefs = [];                    //           paramètre `ref`
     var pmuts = [];                    //           paramètre `ref mut`
+    if len(RECV) > 0 {
+        params = push(params, RECV[0]);
+        refs = push(refs, 0);
+        ptypes = push(ptypes, RECV[1]);
+        prefs = push(prefs, false);
+        pmuts = push(pmuts, false);
+        RECV = [];
+    }
     if at(")") {
         p = p + 1;
     } else {
@@ -493,7 +508,25 @@ func parse_stmt() int {
         }
         if w == "func" {
             p = p + 1;
+            var recv_name = "";
+            var recv_type = "";
+            if at("(") {                   // méthode : func (r Type) nom(...)
+                p = p + 1;
+                recv_name = expect_id();
+                recv_type = expect_id();
+                eat(")");
+            }
             var fname = expect_id();
+            if recv_type != "" {
+                if !has(METHODS, fname) {
+                    METHODS[fname] = [];
+                    METHOD_NAMES = push(METHOD_NAMES, fname);
+                }
+                METHODS[fname] = push(METHODS[fname], [recv_type, line, p]);
+                METHOD_OF[recv_type + "__" + fname] = fname;
+                fname = recv_type + "__" + fname;
+                RECV = [recv_name, recv_type];
+            }
             var fd = node(29, 0, 0, 0, line); // nom lié avant le corps (récursion)
             ns[fd] = fname;
             bind_decl(fd, fname, 0);
@@ -893,14 +926,100 @@ func parse_file(path, alias) {
     var saved_dir = cur_dir;
     p = start;
     cur_dir = dirname(path);
+    var saved_methods = METHODS;
+    var saved_mnames = METHOD_NAMES;
+    METHODS = map();
+    METHOD_NAMES = [];
     var stmts = parse_stmts();
     if tk_kind[p] != "eof" { perr("unexpected expression near '" + tk_val[p] + "'"); }
+    if len(METHOD_NAMES) > 0 {
+        // chaque répartiteur suit la première méthode de son nom
+        var disp = dispatchers(stmts);
+        var with = [];
+        var done = map();
+        for st in stmts {
+            with = push(with, st);
+            if nk[st] == 29 && has(METHOD_OF, ns[st]) && !has(done, METHOD_OF[ns[st]]) {
+                var mname = METHOD_OF[ns[st]];
+                for d in disp[mname] { with = push(with, d); }
+                done[mname] = true;
+            }
+        }
+        stmts = with;
+    }
+    METHODS = saved_methods;
+    METHOD_NAMES = saved_mnames;
     p = saved_p;
     cur_dir = saved_dir;
     ALIASES = saved_aliases;
     MOD_PREFIX = saved_prefix;
     MOD_NAMES = saved_names;
     return stmts;
+}
+
+// Répartiteurs des méthodes : nom(self_, ...) appelle Type__nom selon le
+// type du premier argument (même texte que le parseur hôte).
+func dispatchers(stmts) {
+    var out = map();
+    for name in METHOD_NAMES {
+        var infos = METHODS[name];
+        for st in stmts {
+            if nk[st] == 29 && ns[st] == name {
+                perr_at(infos[0][1], "method '" + name + "' conflicts with function '" + name + "'");
+            }
+        }
+        var sigs = [];
+        for m in infos { sigs = push(sigs, method_params(m[2])); }
+        var k = 1;
+        while k < len(sigs) {
+            if len(sigs[k]) != len(sigs[0]) {
+                perr_at(infos[k][1], "methods '" + name + "' have different numbers of parameters");
+            }
+            k = k + 1;
+        }
+        var params = "self_";
+        var args = "self_";
+        k = 0;
+        while k < len(sigs[0]) {
+            params = params + ", a_" + str(k + 1);
+            args = args + ", " + sigs[0][k] + "a_" + str(k + 1);
+            k = k + 1;
+        }
+        var src = repeat("\n", infos[0][1] - 1) + "func " + name + "(" + params + ") { var t_ = type_name(self_);";
+        for m in infos {
+            src = src + " if t_ == \"" + m[0] + "\" { return " + m[0] + "__" + name + "(" + args + "); }";
+        }
+        src = src + " raise(\"no method " + name + " for \" + t_); }";
+        var start = len(tk_kind);
+        lex(src);
+        var saved = p;
+        p = start;
+        out[name] = parse_stmts();
+        p = saved;
+    }
+    return out;
+}
+
+// Modes de passage des paramètres d'une méthode ("", "ref ", "ref mut "),
+// relus dans les jetons à partir de la parenthèse ouvrante.
+func method_params(q) {
+    var modes = [];
+    q = q + 1;
+    if tk_val[q] == ")" { return modes; }
+    while true {
+        q = q + 1;                         // nom
+        var mode = "";
+        if tk_val[q] == "ref" {
+            mode = "ref ";
+            q = q + 1;
+            if tk_val[q] == "mut" { mode = "ref mut "; q = q + 1; }
+        }
+        modes = push(modes, mode);
+        while tk_val[q] != "," && tk_val[q] != ")" { q = q + 1; }
+        if tk_val[q] == ")" { return modes; }
+        q = q + 1;
+    }
+    return modes;
 }
 
 // Analyses statiques (types + ownership), écrites en Zix elles aussi.
@@ -1310,6 +1429,12 @@ func call_builtin(e, env) {
         case 62 { return remove(av[0]); }
         case 63 { return date_format(av[0], av[1]); }
         case 64 { return parse_flags(av[0]); }
+        case 65 {
+            var tv = av[0];
+            if type_of(tv) == "map" && has(tv, "__ref") { tv = deref(tv); }
+            if type_of(tv) == "map" && has(tv, "__struct") { return tv["__struct"]; }
+            return guest_type(tv);
+        }
     }
     return NULL;
 }
