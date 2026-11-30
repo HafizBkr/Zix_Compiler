@@ -35,7 +35,7 @@
 /* ---------------------------------------------------------------- valeurs */
 typedef enum { ZNULL, ZBOOL, ZINT, ZFLOAT, ZSTR, ZARR, ZMAP, ZSTRUCT, ZFUNC, ZPTR, ZCELL, ZCHAN } ZTag;
 typedef struct V { ZTag t; union { int64_t i; double f; void *p; } u; } V;
-static void zdrop(V v);
+static inline void zdrop(V v);
 
 typedef struct ZStr { int64_t len, nr; int64_t *off; int8_t ascii; char s[]; } ZStr;
 typedef struct ZArr { int64_t len, cap, shared; V *items; int extended; } ZArr;
@@ -56,198 +56,24 @@ static const V ZFALSE = {ZBOOL, {0}};
 
 static int zline = 0;                     /* ligne courante (messages d'erreur) */
 
-/* ------------------------------------------------- ramasse-miettes (GC) */
-enum { KRAW = 0, KSCAN = 1, KSTR = 2 };   /* contenu : sans pointeurs / à parcourir / chaîne */
-#define ZPAGE ((size_t)1 << 16)
-typedef struct ZPage {
-    char *base; size_t osize; int64_t nobj;
-    uint8_t *used, *mark, *kind; void *freelist; struct ZPage *next;
-} ZPage;
-typedef struct ZLarge { char *p; size_t size; uint8_t mark, kind; } ZLarge;
-
-static const size_t zclasses[] = {16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048, 4096, 8192};
-#define ZNCLASS ((int)(sizeof zclasses / sizeof zclasses[0]))
-static ZPage *zpages_by_class[ZNCLASS];
-static ZPage **zpage_tab; static size_t zpage_cap, zpage_count;   /* table de hachage des pages */
-static ZLarge *zlarge; static size_t zlarge_n, zlarge_cap;          /* gros objets, triés */
-static char *zstack_base;
-typedef struct { void *p; size_t n; } ZRoot;
-static ZRoot zroots[64]; static int zroot_n;
-static size_t zgc_allocated, zgc_threshold = (size_t)8 << 20, zgc_live;
-static void **zmark_stack; static size_t zmark_n, zmark_cap;
-
-static void zgc_root(void *p, size_t n) { zroots[zroot_n].p = p; zroots[zroot_n].n = n; zroot_n++; }
-
-static size_t zphash(uintptr_t base) { return (size_t)((base >> 16) * 11400714819323198485ull); }
-static void zpage_insert(ZPage *pg);
-static void zpage_grow(void) {
-    ZPage **old = zpage_tab; size_t oldcap = zpage_cap;
-    zpage_cap = zpage_cap ? zpage_cap * 2 : 256;
-    zpage_tab = calloc(zpage_cap, sizeof *zpage_tab);
-    zpage_count = 0;
-    for (size_t i = 0; i < oldcap; i++) if (old[i]) zpage_insert(old[i]);
-    free(old);
-}
-static void zpage_insert(ZPage *pg) {
-    if ((zpage_count + 1) * 2 > zpage_cap) zpage_grow();
-    size_t h = zphash((uintptr_t)pg->base) & (zpage_cap - 1);
-    while (zpage_tab[h]) h = (h + 1) & (zpage_cap - 1);
-    zpage_tab[h] = pg; zpage_count++;
-}
-static ZPage *zpage_find(uintptr_t base) {
-    if (!zpage_cap) return NULL;
-    size_t h = zphash(base) & (zpage_cap - 1);
-    while (zpage_tab[h]) {
-        if ((uintptr_t)zpage_tab[h]->base == base) return zpage_tab[h];
-        h = (h + 1) & (zpage_cap - 1);
-    }
-    return NULL;
-}
-
-static void zmark_push(void *p) {
-    if (zmark_n == zmark_cap) {
-        zmark_cap = zmark_cap ? zmark_cap * 2 : 4096;
-        zmark_stack = realloc(zmark_stack, zmark_cap * sizeof *zmark_stack);
-    }
-    zmark_stack[zmark_n++] = p;
-}
-
-/* Marque l'objet contenant l'adresse w, s'il y en a un (pointeurs intérieurs acceptés). */
-static void zmark_word(uintptr_t w) {
-    ZPage *pg = zpage_find(w & ~(uintptr_t)(ZPAGE - 1));
-    if (pg) {
-        int64_t idx = (int64_t)((w - (uintptr_t)pg->base) / pg->osize);
-        if (idx < pg->nobj && pg->used[idx] && !pg->mark[idx]) {
-            pg->mark[idx] = 1;
-            if (pg->kind[idx] != KRAW) zmark_push(pg->base + idx * pg->osize);
-        }
-        return;
-    }
-    if (!zlarge_n || w < (uintptr_t)zlarge[0].p) return;
-    size_t lo = 0, hi = zlarge_n;
-    while (hi - lo > 1) { size_t mid = (lo + hi) / 2; if ((uintptr_t)zlarge[mid].p <= w) lo = mid; else hi = mid; }
-    ZLarge *L = &zlarge[lo];
-    if (w < (uintptr_t)L->p + L->size && !L->mark) {
-        L->mark = 1;
-        if (L->kind != KRAW) zmark_push(L->p);
-    }
-}
-static void zscan(const void *from, const void *to) {
-    uintptr_t a = ((uintptr_t)from + 7) & ~(uintptr_t)7;
-    for (; a + sizeof(uintptr_t) <= (uintptr_t)to; a += sizeof(uintptr_t)) zmark_word(*(uintptr_t *)a);
-}
-static void zobj_bounds(void *p, size_t *size, uint8_t *kind) {
-    ZPage *pg = zpage_find((uintptr_t)p & ~(uintptr_t)(ZPAGE - 1));
-    if (pg) { *size = pg->osize; *kind = pg->kind[((char *)p - pg->base) / pg->osize]; return; }
-    size_t lo = 0, hi = zlarge_n;
-    while (hi - lo > 1) { size_t mid = (lo + hi) / 2; if (zlarge[mid].p <= (char *)p) lo = mid; else hi = mid; }
-    *size = zlarge[lo].size; *kind = zlarge[lo].kind;
-}
-
-static void ztasks_scan(void);
-static void zgc_collect(void) __attribute__((noinline));
-static void zgc_collect(void) {
-    jmp_buf regs;
-    setjmp(regs);                                  /* les registres passent sur la pile */
-    volatile char probe = 0;
-    zscan((const void *)&probe, zstack_base);
-    zscan(&regs, (char *)&regs + sizeof regs);
-    ztasks_scan();                                 /* piles des tâches suspendues */
-    for (int i = 0; i < zroot_n; i++) zscan(zroots[i].p, (char *)zroots[i].p + zroots[i].n);
-    while (zmark_n) {
-        void *p = zmark_stack[--zmark_n];
-        size_t size; uint8_t kind;
-        zobj_bounds(p, &size, &kind);
-        if (kind == KSTR) zmark_word((uintptr_t)((ZStr *)p)->off);
-        else zscan(p, (char *)p + size);
-    }
-    zgc_live = 0;
-    for (int c = 0; c < ZNCLASS; c++)
-        for (ZPage *pg = zpages_by_class[c]; pg; pg = pg->next)
-            for (int64_t i = 0; i < pg->nobj; i++) {
-                if (!pg->used[i]) continue;
-                if (pg->mark[i]) { pg->mark[i] = 0; zgc_live += pg->osize; continue; }
-                pg->used[i] = 0;
-                void *obj = pg->base + i * pg->osize;
-                *(void **)obj = pg->freelist; pg->freelist = obj;
-            }
-    size_t j = 0;
-    for (size_t i = 0; i < zlarge_n; i++) {
-        if (zlarge[i].mark) { zlarge[i].mark = 0; zgc_live += zlarge[i].size; zlarge[j++] = zlarge[i]; }
-        else free(zlarge[i].p);
-    }
-    zlarge_n = j;
-    zgc_allocated = 0;
-    zgc_threshold = zgc_live * 2 > ((size_t)8 << 20) ? zgc_live * 2 : ((size_t)8 << 20);
-}
-
-#ifdef ZNOGC
-/* Sans GC (zix -strict -nogc) : chaque objet a un en-tête avec un compteur.
- * Le code généré libère les valeurs à la fin de leur propriétaire ; le
- * compteur ne dépasse 1 que pour les valeurs immuables ou partagées par
- * nature (chaînes, closures, cellules, constantes). */
+/* ------------------------------------------------- mémoire (sans GC)
+ * Chaque objet est alloué par malloc, avec un en-tête qui porte un compteur.
+ * Le code généré libère les valeurs à la fin de leur propriétaire (mode
+ * strict : propriété unique, le compteur reste à 1 pour les données
+ * modifiables) ; en mode partagé, le compteur gère les valeurs partagées. */
+enum { KRAW = 0, KSCAN = 1, KSTR = 2 };   /* nature du contenu (informatif) */
+static char *zstack_base;                 /* base de la pile courante (débordement) */
 typedef struct { int64_t rc; int64_t kind; } ZHdr;
 #define ZHDR(p) ((ZHdr *)((char *)(p) - sizeof(ZHdr)))
 static int64_t znogc_live;                /* objets vivants (contrôle de fuites) */
-#endif
-static void zfree_raw(void *p) {          /* tampon interne remplacé ou libéré */
-#ifdef ZNOGC
+static void zfree_raw(void *p) {          /* tampon interne remplacé ou objet libéré */
     if (p) { znogc_live--; free(ZHDR(p)); }
-#else
-    (void)p;
-#endif
 }
 static void *zalloc(size_t n, int kind) {
-#ifdef ZNOGC
     ZHdr *h = calloc(1, sizeof(ZHdr) + (n ? n : 1));
     if (!h) { fputs("out of memory\n", stderr); exit(1); }
     h->rc = 1; h->kind = kind; znogc_live++;
     return h + 1;
-#endif
-    if (zgc_allocated > zgc_threshold) zgc_collect();
-    if (n == 0) n = 1;
-    zgc_allocated += n;
-    if (n > zclasses[ZNCLASS - 1]) {
-        char *p = calloc(1, n);
-        if (!p) { fputs("out of memory\n", stderr); exit(1); }
-        if (zlarge_n == zlarge_cap) {
-            zlarge_cap = zlarge_cap ? zlarge_cap * 2 : 64;
-            zlarge = realloc(zlarge, zlarge_cap * sizeof *zlarge);
-        }
-        size_t pos = zlarge_n;
-        while (pos > 0 && zlarge[pos - 1].p > p) pos--;
-        memmove(&zlarge[pos + 1], &zlarge[pos], (zlarge_n - pos) * sizeof *zlarge);
-        zlarge[pos].p = p; zlarge[pos].size = n; zlarge[pos].mark = 0; zlarge[pos].kind = (uint8_t)kind;
-        zlarge_n++;
-        return p;
-    }
-    int c = 0;
-    while (zclasses[c] < n) c++;
-    for (ZPage *pg = zpages_by_class[c]; pg; pg = pg->next) {
-        if (pg->freelist) {
-            void *obj = pg->freelist;
-            pg->freelist = *(void **)obj;
-            int64_t idx = (int64_t)(((char *)obj - pg->base) / pg->osize);
-            pg->used[idx] = 1; pg->kind[idx] = (uint8_t)kind;
-            memset(obj, 0, pg->osize);
-            /* page la plus récemment utile en tête de liste */
-            return obj;
-        }
-    }
-    ZPage *pg = calloc(1, sizeof *pg);
-    if (posix_memalign((void **)&pg->base, ZPAGE, ZPAGE) != 0) { fputs("out of memory\n", stderr); exit(1); }
-    pg->osize = zclasses[c];
-    pg->nobj = (int64_t)(ZPAGE / pg->osize);
-    pg->used = calloc((size_t)pg->nobj, 1); pg->mark = calloc((size_t)pg->nobj, 1); pg->kind = calloc((size_t)pg->nobj, 1);
-    for (int64_t i = pg->nobj - 1; i >= 1; i--) {
-        void *obj = pg->base + i * pg->osize;
-        *(void **)obj = pg->freelist; pg->freelist = obj;
-    }
-    pg->next = zpages_by_class[c]; zpages_by_class[c] = pg;
-    zpage_insert(pg);
-    pg->used[0] = 1; pg->kind[0] = (uint8_t)kind;
-    memset(pg->base, 0, pg->osize);
-    return pg->base;
 }
 
 /* ------------------------------------------------------------ sortie */
@@ -335,7 +161,6 @@ static void zthrow(const char *fmt, ...) {
     free(b.d);
     ZHandler *h = zh_top;
     zh_top = h->prev;
-#ifdef ZNOGC
     for (ZFrame *f = zframe_top; f && f != h->frame; f = f->prev)
         for (int i = f->n - 1; i >= 0; i--) { V v = *f->slots[i]; *f->slots[i] = ZNIL; zdrop(v); }
     if (h->frame) {
@@ -343,7 +168,6 @@ static void zthrow(const char *fmt, ...) {
         h->frame->n = h->fn;
     }
     zframe_top = h->frame;
-#endif
     longjmp(h->jb, 1);
 }
 
@@ -565,9 +389,7 @@ static V zr_func(const char *name, int64_t np, const char **params, ZFn fn, int6
     f->name = name; f->np = np; f->params = params; f->fn = fn; f->nfree = nfree;
     if (nfree) {
         f->free = zalloc((size_t)nfree * sizeof(ZCell *), KSCAN); memcpy(f->free, cells, (size_t)nfree * sizeof(ZCell *));
-#ifdef ZNOGC
         for (int64_t i = 0; i < nfree; i++) ZHDR(cells[i])->rc++;
-#endif
     }
     V v; v.t = ZFUNC; v.u.p = f; return v;
 }
@@ -575,23 +397,16 @@ static V zr_func(const char *name, int64_t np, const char **params, ZFn fn, int6
 /* ------------------------------------------------------------ propriété (sans GC) */
 static inline int zheap(V v) { return v.t >= ZSTR && v.t != ZBOOL && v.t != ZINT && v.t != ZFLOAT; }
 static inline void zretain(V v) {
-#ifdef ZNOGC
     if (zheap(v)) ZHDR(v.u.p)->rc++;
-#else
-    (void)v;
-#endif
 }
 static inline void zimmortal(V v) {
-#ifdef ZNOGC
     if (zheap(v)) ZHDR(v.u.p)->rc = (int64_t)1 << 60;
-#else
-    (void)v;
-#endif
 }
 static void zchan_free(void *c);
-static void zdrop(V v) {
-#ifdef ZNOGC
-    if (!zheap(v)) return;
+static void zdrop_heap(V v);
+/* Libère une valeur : rien pour un scalaire (chemin rapide, en ligne). */
+static inline void zdrop(V v) { if (zheap(v)) zdrop_heap(v); }
+static void zdrop_heap(V v) {
     ZHdr *h = ZHDR(v.u.p);
     if (--h->rc > 0) return;
     switch (v.t) {
@@ -613,9 +428,6 @@ static void zdrop(V v) {
     default: break;                        /* ZPTR : la boîte seule */
     }
     zfree_raw(v.u.p);
-#else
-    (void)v;
-#endif
 }
 /* Copie partagée d'éléments (le nouveau conteneur en devient copropriétaire). */
 static V zr_array_shared(int64_t n, const V *items) {
@@ -780,7 +592,6 @@ static inline V zr_not(V a) { return zr_bool(!zr_truthy(a)); }
 /* a + [v] en O(1) amorti, sans jamais modifier a (même règle que l'interpréteur). */
 static V zarr_append(V av, V x) {
     ZArr *a = ZA(av);
-#ifdef ZNOGC
     /* push prend le tableau : seul propriétaire, on l'agrandit en place. */
     if (ZHDR(a)->rc == 1) {
         if (a->len == a->cap) {
@@ -794,7 +605,6 @@ static V zarr_append(V av, V x) {
     }
     { V r = zr_array_shared(a->len, a->items); zdrop(av); av = r; a = ZA(r); }
     return zarr_append(av, x);
-#endif
     if (!a->extended && a->len < a->cap) {
         a->extended = 1;
         ZArr *n = zalloc(sizeof(ZArr), KSCAN);
@@ -887,13 +697,11 @@ static V zr_call(const char *name, V f, int64_t argc, V *args) {
     if (f.t != ZFUNC) zthrow("%s is not a function", name);
     ZFunc *fn = f.u.p;
     if (!fn->builtin && argc != fn->np) zthrow("%s expects %lld argument(s), got %lld", name, (long long)fn->np, (long long)argc);
-#ifdef ZNOGC
     if (fn->builtin) {                      /* un builtin emprunte : on rend les arguments */
         V r = fn->fn(fn, args, argc);
         for (int64_t i = 0; i < argc; i++) zdrop(args[i]);
         return r;
     }
-#endif
     return fn->fn(fn, args, argc);
 }
 static V zr_arity_error(const char *name, int64_t want, int64_t got) {
@@ -1928,6 +1736,7 @@ static V zclone(V v) {
     default: return zr_own(v);
     }
 }
+static inline V zclone_v(V v) { return zheap(v) ? zclone(v) : v; }
 ZB(clone) { (void)self; ARGC(1, ("clone expects 1 argument(s), got %lld", (long long)n)); return zclone(a[0]); }
 ZB(type_name) {
     (void)self; ARGC(1, ("type_name expects 1 argument"));
@@ -2007,12 +1816,6 @@ static void zrq_remove(ZTask *t) {
             memmove(zrunq + zrq_head + i, zrunq + zrq_head + i + 1, (zrq_n - i - 1) * sizeof *zrunq);
             zrq_n--; return;
         }
-}
-static void ztasks_scan(void) {
-    for (ZTask *t = zall; t; t = t->next_all) {
-        zscan(t, (char *)t + sizeof *t);               /* registres sauvés, fn, args */
-        if (t != zcur && t->sp_saved) zscan(t->sp_saved, t->base);
-    }
 }
 static void zfree_dead(void) {
     if (!zdead) return;
@@ -2459,13 +2262,8 @@ static void zrt_init(int argc, char **argv, char *stack_base) {
         zmain_task.limit = zstack_limit;
     }
     zmain_task.stk_name = zstk_name_main; zmain_task.stk_line = zstk_line_main;
-    zgc_root(&zfail_msg, sizeof zfail_msg);
     setvbuf(stdout, zoutbuf, _IOFBF, sizeof zoutbuf);
     srand48((long)time(NULL));
-    zgc_root(zint_cache, sizeof zint_cache);
-    zgc_root(zascii_chars, sizeof zascii_chars);
-    zgc_root(&zerr_msg, sizeof zerr_msg);
-    zgc_root(&zcli_args, sizeof zcli_args);
     for (int i = 0; i < 4096 + 257; i++) { zint_cache[i].t = ZINT; zint_cache[i].u.i = i - 256; }
     for (int c = 0; c < 128; c++) { char ch = (char)c; zascii_chars[c] = zr_str_n(&ch, 1); ZS(zascii_chars[c])->ascii = 1; }
     zcli_args = zr_arr(argc > 1 ? argc - 1 : 0);

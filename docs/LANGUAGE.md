@@ -272,13 +272,11 @@ dans l'ordre inverse de création. `zix -drops fichier.zix` trace ces libératio
 
 ---
 
-### Mode strict (`zix -strict`) : propriété unique
+### Propriété unique (mode strict, par défaut)
 
-Par défaut, structs, maps et éléments de tableau sont **partagés** entre
-variables (`var b = a; b.v = 2` modifie aussi `a`). Avec `-strict`, toute
-valeur non copiable (chaîne, tableau, map, struct, closure) a **un seul
-propriétaire** et aucun partage n'est observable — étape vers une mémoire
-libérée à la compilation, sans GC :
+Toute valeur non copiable (chaîne, tableau, map, struct, closure) a **un seul
+propriétaire** : aucun partage n'est observable entre deux variables. C'est ce
+qui permet au binaire C de libérer la mémoire sans ramasse-miettes.
 
 ```zix
 struct Compte { nom string, solde int }
@@ -295,26 +293,33 @@ var premier = comptes[0];   // extraire d'un conteneur donne une copie
 - Quand le type n'est pas connu à la compilation (élément de tableau, champ,
   paramètre non typé, variable de boucle, paramètre `ref`, globale lue depuis
   une fonction), la valeur est **copiée** au lieu d'être partagée.
+- Pour modifier une valeur de l'appelant : paramètre `ref mut` (et récepteur
+  de méthode `ref mut`), comme `&mut` en Rust.
 - Un emprunt (`ref x`) ne peut être ni stocké ni renvoyé.
 - Closure : une variable qu'elle modifie lui est transférée ; une variable
   qu'elle lit ne peut plus être modifiée à l'extérieur.
 - `put(m, k, v)` modifie `m` en place ; `push`, `send` et `spawn` prennent les
   valeurs qu'on leur passe.
-- Interpréteur, VM, binaires Go et C ; pas encore `selfhost/zix.zix`.
 
-**Sans GC : `zix -strict -nogc -build -c prog.zix`.** Le binaire C n'a plus de
-ramasse-miettes : chaque valeur est libérée par son propriétaire, à la fin de
-sa portée, à la réaffectation, ou quand un temporaire n'est pas utilisé ; une
-variable déplacée est vidée (pas de double libération). Un compteur
-n'intervient que pour les valeurs immuables ou partagées par nature (chaînes,
-closures, variables capturées). Vérifié par AddressSanitizer (aucun accès
-invalide, aucune fuite) sur 20 programmes, y compris quand des erreurs sont
-rattrapées (les valeurs des fonctions traversées sont alors libérées) ; sur un
-test de charge, 1,6 Mo de mémoire au lieu de 13 Mo, deux fois plus rapide.
-Tâches, canaux, `select` et
-`parallel_map` fonctionnent aussi sans GC (test de charge concurrent : 2,2 Mo au
-lieu de 14 Mo, 3× plus rapide). Limite : une closure qui se capture elle-même
-(cycle) n'est pas libérée.
+**Mode partagé.** Une ligne `// zix:shared` dans le fichier principal (ou
+l'option `-shared`) rétablit l'ancien comportement : structs, maps et éléments
+de tableau partagés entre variables. `selfhost/zix.zix` l'utilise (ses
+environnements de closures sont des tableaux partagés).
+
+**Mémoire sans ramasse-miettes (binaire C).** `zix -build -c` produit un
+binaire sans GC : chaque valeur est libérée par son propriétaire, à la fin de sa
+portée, à la réaffectation, ou quand un temporaire n'est pas utilisé ; une
+variable déplacée est vidée (pas de double libération) ; si une erreur est
+rattrapée par `try`, les valeurs des fonctions traversées sont libérées. Un
+compteur n'intervient que pour les valeurs immuables ou partagées par nature
+(chaînes, closures, variables capturées) — et, en mode partagé, pour toutes les
+valeurs (comptage de références : seuls les cycles ne sont pas libérés).
+Vérifié par AddressSanitizer (aucun accès invalide, aucune fuite) sur 24
+programmes. Comparé à l'ancien GC : mémoire de 1,6 à 3,5 Mo au lieu de 13 à
+15 Mo sur les tests de charge, 2 à 3× plus rapide ; `zix.zix` compilé en C se
+vérifie lui-même en 0,05 s / 11 Mo (au lieu de 0,09 s / 41 Mo). Les autres
+moteurs (interpréteur, VM, binaire Go) s'exécutent sur le ramasse-miettes de
+Go, leur langage hôte.
 
 ## 10. Gestion d'erreurs
 

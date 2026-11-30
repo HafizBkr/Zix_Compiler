@@ -12,10 +12,14 @@
 >   `malloc`/`free` sans mark-sweep ; compteur réservé aux valeurs immuables
 >   ou partagées par nature. `TestNoGC` : 17 programmes sous ASan (0 accès
 >   invalide, 0 double libération, 0 fuite hors erreurs rattrapées).
-> - **Reste** : libérer les valeurs en cours quand une erreur est rattrapée
->   (pile de nettoyage) ; `spawn`/canaux/`parallel_map` sans GC ; cycles de
->   closures ; mode strict dans `selfhost/check.zix` ; tableaux typés ;
->   `Rc`/`Weak` ; puis faire du mode strict sans GC le défaut (M5).
+> - **M5 fait (v2.0)** : mode strict par défaut (natif et auto-hébergé :
+>   check.zix porte les règles, zix.zix insère les copies), `// zix:shared`
+>   pour l'ancien mode ; erreurs rattrapées et concurrence sans fuite ; le
+>   ramasse-miettes du runtime C est **supprimé** (les programmes partagés,
+>   dont zix.zix, y sont gérés par comptage de références). Mémoire 4 à 7×
+>   plus basse, temps égal ou meilleur (fib : 0,07 s contre 0,06 s).
+> - **Reste** : cycles en mode partagé ; `Rc`/`Weak` explicites ; tableaux
+>   typés (moins de copies implicites) ; porter zix.zix au mode strict.
 
 # Supprimer le GC du backend C
 

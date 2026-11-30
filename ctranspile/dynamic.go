@@ -13,7 +13,8 @@ package ctranspile
 //     un try sont volatile, comme l'exige la norme C) ;
 //   - la ligne courante (messages d'erreur) est notée aux mêmes nœuds et au
 //     même moment que dans l'interpréteur ;
-//   - mémoire : ramasse-miettes conservatif du runtime.
+//   - mémoire : sans GC ; chaque valeur est libérée par son propriétaire
+//     (mode strict), ou par comptage de références en mode partagé.
 
 import (
 	_ "embed"
@@ -76,6 +77,7 @@ type cdyn struct {
 	drops    [][]string // par portée : variables à libérer en sortie
 	fnBase   int        // première portée de la fonction en cours
 	noDrop   bool       // declare : variable empruntée (boucle for)
+	unwind   bool       // le programme rattrape des erreurs (try) : cadres de nettoyage
 	slots    int        // variables possédées enregistrées (cadre de la fonction)
 	slotMax  int
 	slotMark []int // par portée : nombre de variables enregistrées à son entrée
@@ -88,13 +90,15 @@ func GenerateNoGC(prog *ast.Program) (string, []string) {
 	return generateDynamicMode(prog, true)
 }
 
-// generateDynamic produit un programme C complet et autonome.
+// generateDynamic produit un programme C complet et autonome, sans GC : en
+// mode strict (propriété unique) les libérations suivent les propriétaires ;
+// un programme en mode partagé est géré par comptage de références.
 func generateDynamic(prog *ast.Program) (string, []string) {
-	return generateDynamicMode(prog, false)
+	return generateDynamicMode(prog, true)
 }
 
 func generateDynamicMode(prog *ast.Program, nogc bool) (string, []string) {
-	g := &cdyn{nogc: nogc,
+	g := &cdyn{nogc: nogc, unwind: nogc && anyTry(prog.Statements),
 		constIdx: map[string]int{},
 		globals:  map[string]*cvar{},
 		structs:  map[string]*ast.StructDeclaration{},
@@ -156,9 +160,6 @@ func generateDynamicMode(prog *ast.Program, nogc bool) (string, []string) {
 	}
 
 	var out strings.Builder
-	if g.nogc {
-		out.WriteString("#define ZNOGC 1\n")
-	}
 	out.WriteString(runtimeC)
 	out.WriteString("\n/* ======== programme généré par zix -c (mode dynamique) ======== */\n")
 	fmt.Fprintf(&out, "static V zk[%d];\nstatic V zg[%d];\n", max1(len(g.consts)), max1(g.nglobals))
@@ -168,7 +169,6 @@ func generateDynamicMode(prog *ast.Program, nogc bool) (string, []string) {
 	out.WriteString(g.funcs.String())
 	out.WriteString("int main(int argc, char **argv) {\n")
 	out.WriteString("\tzrt_init(argc, argv, (char *)__builtin_frame_address(0) + 256);\n")
-	out.WriteString("\tzgc_root(zk, sizeof zk);\n\tzgc_root(zg, sizeof zg);\n")
 	for k, c := range g.consts {
 		fmt.Fprintf(&out, "\tzk[%d] = %s;\n", k, c)
 		if g.nogc {
@@ -212,6 +212,83 @@ func sortedNames(m map[string]*ast.StructDeclaration) []string {
 		}
 	}
 	return out
+}
+
+// anyTry : le programme (fonctions et lambdas comprises) contient-il un try ?
+func anyTry(stmts []ast.Statement) bool {
+	found := false
+	var walkS func([]ast.Statement)
+	var walkE func(ast.Expression)
+	walkE = func(e ast.Expression) {
+		switch n := e.(type) {
+		case *ast.FunctionLiteral:
+			walkS(n.Body.Statements)
+		case *ast.CallExpression:
+			for _, a := range n.Arguments {
+				walkE(a)
+			}
+		case *ast.InfixExpression:
+			walkE(n.Left)
+			walkE(n.Right)
+		case *ast.PrefixExpression:
+			walkE(n.Right)
+		case *ast.ArrayLiteral:
+			for _, x := range n.Elements {
+				walkE(x)
+			}
+		case *ast.StructLiteral:
+			for _, f := range n.Fields {
+				walkE(f.Value)
+			}
+		case *ast.IndexExpression:
+			walkE(n.Left)
+			walkE(n.Index)
+		case *ast.FieldAccess:
+			walkE(n.Target)
+		}
+	}
+	walkS = func(list []ast.Statement) {
+		for _, s := range list {
+			switch n := s.(type) {
+			case *ast.TryStatement:
+				found = true
+			case *ast.FunctionDeclaration:
+				walkS(n.Body.Statements)
+			case *ast.VariableDeclaration:
+				walkE(n.Value)
+			case *ast.AssignStatement:
+				walkE(n.Value)
+			case *ast.ExpressionStatement:
+				walkE(n.Expression)
+			case *ast.ReturnStatement:
+				if n.Value != nil {
+					walkE(n.Value)
+				}
+			case *ast.IfStatement:
+				walkE(n.Condition)
+				walkS(n.Consequence.Statements)
+				if n.Alternative != nil {
+					walkS(n.Alternative.Statements)
+				}
+			case *ast.WhileStatement:
+				walkE(n.Condition)
+				walkS(n.Body.Statements)
+			case *ast.ForStatement:
+				walkE(n.Iterable)
+				walkS(n.Body.Statements)
+			case *ast.SwitchStatement:
+				for _, c := range n.Cases {
+					walkS(c.Body.Statements)
+				}
+			case *ast.FieldAssignStatement:
+				walkE(n.Value)
+			case *ast.IndexAssignStatement:
+				walkE(n.Value)
+			}
+		}
+	}
+	walkS(stmts)
+	return found
 }
 
 // hasTry : la fonction (hors fonctions imbriquées) contient-elle un try ?
@@ -364,6 +441,9 @@ func (g *cdyn) temp(cexpr string) string {
 
 // register inscrit une variable C possédée dans le cadre de la fonction.
 func (g *cdyn) register(cname string) {
+	if !g.unwind {
+		return // sans try, une erreur termine le programme : rien à nettoyer
+	}
 	g.line("zsl[%d] = (V *)&%s; zfr.n = %d;", g.slots, cname, g.slots+1)
 	g.slots++
 	if g.slots > g.slotMax {
@@ -418,7 +498,7 @@ func (g *cdyn) flush(m tmark) {
 	if len(g.pending) > m.p {
 		g.pending = g.pending[:m.p]
 	}
-	if g.slots > m.s {
+	if g.unwind && g.slots > m.s {
 		g.line("zfr.n = %d;", m.s)
 		g.slots = m.s
 	}
@@ -532,7 +612,7 @@ func (g *cdyn) pop() {
 	g.drops = g.drops[:len(g.drops)-1]
 	mark := g.slotMark[len(g.slotMark)-1]
 	g.slotMark = g.slotMark[:len(g.slotMark)-1]
-	if g.nogc && g.slots != mark { // les variables de la portée ne sont plus vivantes
+	if g.unwind && g.slots != mark { // les variables de la portée ne sont plus vivantes
 		g.line("zfr.n = %d;", mark)
 		g.slots = mark
 	}
@@ -543,7 +623,7 @@ func (g *cdyn) pop() {
 const frameMarker = "\t/*@ZFRAME@*/\n"
 
 func (g *cdyn) frameDecl(body string, volatile bool) string {
-	if !g.nogc {
+	if !g.unwind {
 		return strings.Replace(body, frameMarker, "", 1)
 	}
 	q := ""
@@ -556,7 +636,7 @@ func (g *cdyn) frameDecl(body string, volatile bool) string {
 
 // leaveFrame : la fonction se termine, son cadre n'est plus le cadre courant.
 func (g *cdyn) leaveFrame() {
-	if g.nogc {
+	if g.unwind {
 		g.line("zframe_top = zfr.prev;")
 	}
 }
@@ -964,7 +1044,7 @@ func (g *cdyn) stmt1(s ast.Statement, mark tmark) tmark {
 		g.popTries(g.fn.loops[len(g.fn.loops)-1].tryDepth)
 		lp := g.fn.loops[len(g.fn.loops)-1]
 		g.dropFrom(lp.dropDepth)
-		if g.nogc && lp.dropDepth < len(g.slotMark) && g.slots != g.slotMark[lp.dropDepth] {
+		if g.unwind && lp.dropDepth < len(g.slotMark) && g.slots != g.slotMark[lp.dropDepth] {
 			g.line("zfr.n = %d;", g.slotMark[lp.dropDepth])
 		}
 		if _, ok := s.(*ast.BreakStatement); ok {
@@ -1070,7 +1150,7 @@ func (g *cdyn) tryStmt(n *ast.TryStatement) {
 	g.line("{")
 	g.indent++
 	g.line("ZHandler zh_%d; zh_%d.prev = zh_top; zh_top = &zh_%d; int zsd_%d = zstk_n;", id, id, id, id)
-	if g.nogc {
+	if g.unwind {
 		g.line("zh_%d.frame = zframe_top; zh_%d.fn = zframe_top ? zframe_top->n : 0;", id, id)
 	} else {
 		g.line("zh_%d.frame = NULL;", id)
@@ -1117,6 +1197,12 @@ func (g *cdyn) args(list []ast.Expression) (string, int) {
 		vals[k] = g.expr(e)
 	}
 	return "(V[]){" + strings.Join(vals, ", ") + "}", len(list)
+}
+
+// scalarOp : opérateurs dont le résultat est un scalaire (jamais à libérer).
+var scalarOp = map[string]bool{
+	"-": true, "*": true, "/": true, "%": true, "==": true, "!=": true,
+	"<": true, "<=": true, ">": true, ">=": true,
 }
 
 // argsOwned : comme args, chaque valeur appartenant ensuite à l'appelé.
@@ -1191,9 +1277,9 @@ func (g *cdyn) expr(e ast.Expression) string {
 	case *ast.PrefixExpression:
 		r := g.expr(n.Right)
 		if n.Operator == "-" {
-			return g.temp("zr_neg(" + r + ")")
+			return g.btemp("zr_neg(" + r + ")") // scalaires : rien à libérer
 		}
-		return g.temp("zr_not(" + r + ")")
+		return g.btemp("zr_not(" + r + ")")
 	case *ast.InfixExpression:
 		switch n.Operator {
 		case "&&", "||":
@@ -1218,6 +1304,9 @@ func (g *cdyn) expr(e ast.Expression) string {
 		}
 		l := g.expr(n.Left)
 		r := g.expr(n.Right)
+		if scalarOp[n.Operator] { // comparaison ou calcul numérique : rien à libérer
+			return g.btemp(fmt.Sprintf("%s(%s, %s)", infixC[n.Operator], l, r))
+		}
 		return g.temp(fmt.Sprintf("%s(%s, %s)", infixC[n.Operator], l, r))
 	case *ast.ArrayLiteral:
 		list, cnt := g.argsOwned(n.Elements)
@@ -1297,6 +1386,9 @@ func (g *cdyn) call(n *ast.CallExpression) string {
 	if interp.IsBuiltin(n.Callee) {
 		if g.nogc && noGCUnsupported[n.Callee] {
 			g.errorf("%s is not supported without GC yet (-nogc)", n.Callee)
+		}
+		if n.Callee == "clone" && len(n.Arguments) == 1 && g.nogc { // copie en ligne (scalaire : rien)
+			return g.temp("zclone_v(" + g.expr(n.Arguments[0]) + ")")
 		}
 		// Un builtin emprunte ses arguments, sauf ceux qu'il garde (push...).
 		vals := make([]string, len(n.Arguments))

@@ -55,8 +55,9 @@ func main() {
 	showAST := flag.Bool("ast", false, "print the AST and exit")
 	checkOnly := flag.Bool("check", false, "stop after semantic analysis")
 	showDrops := flag.Bool("drops", false, "trace drops at end of scope")
-	strict := flag.Bool("strict", false, "strict ownership: unique owner for every non-copy value (no sharing)")
-	noGC := flag.Bool("nogc", false, "with -strict and -c: C without garbage collector (memory freed by owners)")
+	flag.Bool("strict", true, "strict ownership (default): unique owner for every non-copy value")
+	shared := flag.Bool("shared", false, "shared mode: values may be shared between variables (also: a `// zix:shared` line)")
+	flag.Bool("nogc", true, "C without garbage collector (always the case now)")
 	useVM := flag.Bool("vm", false, "run via the compiled backend (bytecode + VM)")
 	showBytecode := flag.Bool("bytecode", false, "compile and print the bytecode, then exit")
 	emitGo := flag.Bool("go", false, "transpile to Go source and print it, then exit")
@@ -157,9 +158,11 @@ func main() {
 	}
 
 	// -- Étape 4 : analyse d'ownership (propriété / déplacements) ----------
-	own := ownership.New()
-	if *strict {
-		own = ownership.NewStrict() // vérifie et réécrit (copies implicites)
+	// Mode strict par défaut (vérifie et réécrit : déplacements, copies) ;
+	// mode partagé sur demande (-shared ou une ligne `// zix:shared`).
+	own := ownership.NewStrict()
+	if *shared || SharedPragma(filename) {
+		own = ownership.New()
 	}
 	if !own.Check(program) {
 		reportErrors("Ownership errors", own.Errors())
@@ -176,18 +179,12 @@ func main() {
 	if *dynamic {
 		generate = transpile.GenerateDynamic
 	}
-	if *noGC && (!*strict || !*emitC) {
-		fmt.Fprintln(os.Stderr, "-nogc requires -strict and -c (C backend)")
-		os.Exit(1)
-	}
 	if *build && *emitC {
 		cgen := ctranspile.Generate
 		if *dynamic {
 			cgen = ctranspile.GenerateDynamic
 		}
-		if *noGC {
-			cgen = ctranspile.GenerateNoGC
-		}
+
 		src, errs := cgen(program)
 		if len(errs) > 0 {
 			reportErrors("C transpiler errors", errs)
@@ -233,9 +230,7 @@ func main() {
 		if *dynamic {
 			cgen = ctranspile.GenerateDynamic
 		}
-		if *noGC {
-			cgen = ctranspile.GenerateNoGC
-		}
+
 		src, errs := cgen(program)
 		if len(errs) > 0 {
 			reportErrors("C transpiler errors", errs)
@@ -574,4 +569,23 @@ func reportErrors(title string, errs []string) {
 	for _, e := range errs {
 		fmt.Fprintf(os.Stderr, "  - %s\n", e)
 	}
+}
+
+// SharedPragma : le fichier demande le mode partagé par une ligne
+// `// zix:shared` (programmes écrits avant le mode strict, comme zix.zix).
+func SharedPragma(path string) bool {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return sharedSource(string(src))
+}
+
+func sharedSource(src string) bool {
+	for _, l := range strings.Split(src, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "// zix:shared") {
+			return true
+		}
+	}
+	return false
 }

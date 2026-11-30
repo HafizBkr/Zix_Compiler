@@ -57,7 +57,7 @@ Les deux transpileurs ont deux modes, choisis automatiquement :
   (scalaires de types connus, fonctions typées, boucles) ;
 - un mode **dynamique** qui couvre tout (closures, `try`, maps, structs,
   flottants, bibliothèque standard…) en s'appuyant sur un runtime : `zrt` en Go,
-  `zrt.c` en C (valeurs Zix, ramasse-miettes conservatif, `setjmp`/`longjmp`).
+  `zrt.c` en C (valeurs Zix, mémoire sans ramasse-miettes, `setjmp`/`longjmp`).
 
 La VM et le runtime Go partagent avec l'interpréteur l'implémentation des
 opérateurs et de la bibliothèque standard ; le runtime C la réimplémente, avec
@@ -71,14 +71,16 @@ zix -go prog.zix                 # voir le Go généré   ·   zix -c prog.zix :
 
 ## Modèle mémoire (ownership)
 
-> **Ce que garantit Zix, précisément.** L'analyse d'ownership refuse à la
-> compilation les usages d'une chaîne ou d'un tableau après son déplacement, les
-> moves dans une boucle et les emprunts mutables en conflit. Elle est
-> **partielle** : les structs et les maps ne sont pas suivies, et les builtins
-> ne prennent jamais leurs arguments. À l'exécution, la mémoire est gérée par un
-> **ramasse-miettes** dans les quatre moteurs (celui de Go, ou celui du runtime
-> C) ; la libération « en fin de portée » est seulement tracée par `-drops`.
-> Zix n'offre donc pas la gestion mémoire sans ramasse-miettes de Rust.
+> **Ce que garantit Zix, précisément.** Par défaut (mode strict), toute valeur
+> non copiable — chaîne, tableau, map, struct, closure — a un seul propriétaire :
+> le compilateur refuse l'usage après déplacement, les emprunts mutables en
+> conflit, les emprunts stockés ou renvoyés, et copie (au lieu de partager)
+> quand le type n'est pas connu. Le **binaire C n'a pas de ramasse-miettes** :
+> les libérations sont insérées à la compilation (vérifié par AddressSanitizer).
+> L'interpréteur, la VM et le binaire Go s'exécutent sur le ramasse-miettes de
+> Go. Une ligne `// zix:shared` garde l'ancien mode partagé (comptage de
+> références dans le binaire C ; les cycles n'y sont pas libérés). Détails :
+> [docs/LANGUAGE.md](docs/LANGUAGE.md), « Propriété unique ».
 
 - Types **Copy** (`int`, `bool`) : copiés, réutilisables librement.
 - Types **Move** (`string`, `array`) : un **unique propriétaire**. Les lier à une

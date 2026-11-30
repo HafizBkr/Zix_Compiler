@@ -21,7 +21,7 @@ import (
 // réécriture) ; renvoie aussi le rapport d'erreurs ("" si valide).
 func loadStrict(t *testing.T, path string) (*ast.Program, string) {
 	t.Helper()
-	prog := load(t, path)
+	prog := loadRaw(t, path)
 	if c := checker.New(); !c.Check(prog) {
 		t.Fatalf("%s: %v", path, c.Errors())
 	}
@@ -55,8 +55,15 @@ func TestStrictParity(t *testing.T) {
 			}
 		}
 		want := m.Output()
-		if normal, _ := run(t, path); path != "examples/strict.zix" && normal != want {
-			t.Errorf("%s : sortie différente du mode normal\n--- normal ---\n%s\n--- strict ---\n%s", path, normal, want)
+		if path != "examples/strict.zix" { // sans partage observable : même sortie qu'en mode partagé
+			sp := loadRaw(t, path)
+			checker.New().Check(sp)
+			ownership.New().Check(sp)
+			sm := interp.New()
+			sm.Run(sp)
+			if sm.Output() != want {
+				t.Errorf("%s : sortie différente du mode partagé\n--- partagé ---\n%s\n--- strict ---\n%s", path, sm.Output(), want)
+			}
 		}
 		comp := compiler.New()
 		if err := comp.Compile(prog); err != nil {

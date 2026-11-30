@@ -1059,3 +1059,13 @@ go run . -drops <fichier.zix>     # trace les libérations (drop)
 ## v1.14.0
 
 - Mémoire sans GC (étapes M2 + M3) : `zix -strict -nogc -build -c` produit un binaire C sans ramasse-miettes ; les libérations sont insérées à la compilation (fin de portée, réaffectation, temporaires, return/break/continue, variables déplacées vidées). Vérifié par AddressSanitizer sur 17 programmes (`TestNoGC`) ; test de charge : 1,6 Mo au lieu de 13 Mo, 2× plus rapide.
+
+## v2.0.0
+
+Changement majeur de sémantique : **propriété unique par défaut**.
+
+- Mode strict par défaut sur tous les moteurs (natif et `selfhost/zix.zix`, dont le checker `check.zix` porte toutes les règles) ; `// zix:shared` ou `-shared` pour l'ancien mode partagé.
+- **Ramasse-miettes supprimé du runtime C** : libérations insérées à la compilation ; une erreur rattrapée libère les valeurs en cours ; tâches, canaux, `select`, `parallel_map` sans fuite ; mode partagé géré par comptage de références (zix.zix compilé en C).
+- Mesures (C, ancien GC → sans GC) : test de charge 0,16 s / 13 Mo → 0,08 s / 1,7 Mo ; concurrence 0,21 s / 14 Mo → 0,06 s / 2,2 Mo ; zix.zix -check zix.zix 0,09 s / 41 Mo → 0,05 s / 11 Mo ; fib(34) 0,06 s → 0,07 s.
+- AddressSanitizer : 24 programmes sans accès invalide ni fuite (`TestNoGC`).
+- Exemples portés (récepteurs `ref`/`ref mut`, `clone`).

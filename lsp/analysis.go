@@ -119,7 +119,13 @@ func Diagnostics(src string) []Diagnostic {
 		}
 		out = append(out, mkDiag(src, e))
 	}
-	own := ownership.New()
+	own := ownership.NewStrict() // mode strict par défaut, comme zix
+	for _, l := range strings.Split(src, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "// zix:shared") {
+			own = ownership.New()
+			break
+		}
+	}
 	own.Check(prog)
 	for _, e := range own.Errors() {
 		if skip && isUndefined(e) {

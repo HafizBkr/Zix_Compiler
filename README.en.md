@@ -99,13 +99,15 @@ zix selfhost/zix.zix selfhost/zix.zix selfhost/demo.zix   # Zix -> Zix -> Zix
 
 ## Memory model: an honest note
 
-The ownership analysis rejects, at compile time, uses of a string or array
-after it has been moved, moves inside loops, and conflicting mutable borrows. It
-is **partial**: structs and maps are not tracked, and builtins never take their
-arguments. At run time, memory is managed by a **garbage collector** in all four
-engines (Go's, or the C runtime's); releasing values "at end of scope" is only
-traced by `-drops`. Zix therefore does not provide Rust's garbage-collector-free
-memory management.
+By default (strict mode), every non-copy value — string, array, map, struct,
+closure — has a single owner: the compiler rejects use after move, conflicting
+mutable borrows, and stored or returned borrows, and copies (instead of
+sharing) when the type is not known. The **C binary has no garbage collector**:
+memory is freed by code inserted at compile time (checked with
+AddressSanitizer). The interpreter, VM and Go binary run on Go's garbage
+collector. A `// zix:shared` line keeps the former shared mode (reference
+counting in the C binary; cycles are not freed there). Details:
+[docs/LANGUAGE.en.md](docs/LANGUAGE.en.md), "Unique ownership".
 
 ## Editor support and tests
 

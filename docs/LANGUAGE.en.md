@@ -4,10 +4,9 @@ Zix is a small language that is **as readable as Go** with **Rust-like safe memo
 management** (ownership + move, without a garbage collector), and that can be used
 as a **scripting language** (REPL, standard library, JSON, etc.).
 
-> Note: see the "Memory model" section of [`README.en.md`](../README.en.md) for
-> the precise guarantees. At run time, memory is in practice managed by a garbage
-> collector in all four engines, and the ownership analysis is a partial
-> compile-time check.
+> Note: memory is freed without a garbage collector by the C binary (see
+> "Unique ownership"); the interpreter, VM and Go binary run on Go's garbage
+> collector, their host language.
 
 - [1. Getting started](#1-getting-started)
 - [2. Types and literals](#2-types-and-literals)
@@ -275,12 +274,11 @@ reverse order of creation. `zix -drops file.zix` traces these releases.
 
 ---
 
-### Strict mode (`zix -strict`): unique ownership
+### Unique ownership (strict mode, the default)
 
-By default, structs, maps and array elements are **shared** between variables
-(`var b = a; b.v = 2` also changes `a`). With `-strict`, every non-copy value
-(string, array, map, struct, closure) has **a single owner** and no sharing is
-observable — a step towards memory freed at compile time, without a GC:
+Every non-copy value (string, array, map, struct, closure) has **a single
+owner**: no sharing is observable between two variables. This is what lets the
+C binary free memory without a garbage collector.
 
 ```zix
 struct Account { name string, balance int }
@@ -297,24 +295,31 @@ var first = accounts[0];    // taking from a container gives a copy
 - When the type is not known at compile time (array element, field, untyped
   parameter, loop variable, `ref` parameter, global read from a function), the
   value is **copied** instead of shared.
+- To modify a caller's value: a `ref mut` parameter (and `ref mut` method
+  receiver), like `&mut` in Rust.
 - A borrow (`ref x`) can be neither stored nor returned.
 - Closure: a variable it modifies is moved into it; a variable it reads can no
   longer be modified outside.
 - `put(m, k, v)` modifies `m` in place; `push`, `send` and `spawn` take the
   values passed to them.
-- Interpreter, VM, Go and C binaries; not yet `selfhost/zix.zix`.
 
-**Without GC: `zix -strict -nogc -build -c prog.zix`.** The C binary has no
-garbage collector: each value is freed by its owner, at the end of its scope,
+**Shared mode.** A `// zix:shared` line in the main file (or the `-shared`
+option) restores the old behaviour: structs, maps and array elements shared
+between variables. `selfhost/zix.zix` uses it (its closure environments are
+shared arrays).
+
+**Memory without a garbage collector (C binary).** `zix -build -c` produces a
+binary without a GC: each value is freed by its owner, at the end of its scope,
 on reassignment, or when a temporary is not used; a moved variable is cleared
-(no double free). A counter is only involved for immutable or inherently
-shared values (strings, closures, captured variables). Checked with
-AddressSanitizer (no invalid access, no leak) on 20 programs, including when
-errors are caught (the values of the functions unwound are then freed); on a
-stress test, 1.6 MB of memory instead of 13 MB, twice as fast. Tasks,
-channels, `select` and `parallel_map` also work without GC (concurrent stress
-test: 2.2 MB instead of 14 MB, 3× faster). Limit: a closure capturing itself
-(cycle) is not freed.
+(no double free); if an error is caught by `try`, the values of the functions
+unwound are freed. A counter is only involved for immutable or inherently
+shared values (strings, closures, captured variables) — and, in shared mode,
+for all values (reference counting: only cycles are not freed). Checked with
+AddressSanitizer (no invalid access, no leak) on 24 programs. Compared to the
+former GC: 1.6 to 3.5 MB of memory instead of 13 to 15 MB on the stress tests,
+2 to 3× faster; `zix.zix` compiled to C checks itself in 0.05 s / 11 MB
+(instead of 0.09 s / 41 MB). The other engines (interpreter, VM, Go binary)
+run on the garbage collector of Go, their host language.
 
 ## 10. Error handling
 

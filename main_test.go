@@ -20,6 +20,18 @@ import (
 // exitSignal interrompt un programme qui appelle exit() pendant un test.
 type exitSignal struct{ code int }
 
+// loadRaw charge un fichier (imports résolus), sans analyse ni réécriture.
+func loadRaw(t *testing.T, path string) *ast.Program {
+	t.Helper()
+	names := map[string]bool{}
+	collectStructNames(path, map[string]bool{}, names)
+	stmts, errs := loadFile(path, map[string]bool{}, names)
+	if len(errs) > 0 {
+		t.Fatalf("%s: erreurs de syntaxe : %v", path, errs)
+	}
+	return &ast.Program{Statements: stmts}
+}
+
 // load charge un fichier (imports résolus) avec la pipeline native.
 func load(t *testing.T, path string) *ast.Program {
 	t.Helper()
@@ -29,7 +41,9 @@ func load(t *testing.T, path string) *ast.Program {
 	if len(errs) > 0 {
 		t.Fatalf("%s: erreurs de syntaxe : %v", path, errs)
 	}
-	return &ast.Program{Statements: stmts}
+	prog := &ast.Program{Statements: stmts}
+	nativeDiagnosticsMode(prog, SharedPragma(path)) // réécriture du mode strict
+	return prog
 }
 
 // nativeReport renvoie le rapport d'erreurs complet du Zix natif pour un
@@ -41,12 +55,15 @@ func nativeReport(path string) string {
 	if len(errs) > 0 {
 		return "Syntax errors:\n  - " + strings.Join(errs, "\n  - ") + "\n"
 	}
-	return nativeDiagnostics(&ast.Program{Statements: stmts})
+	return nativeDiagnosticsMode(&ast.Program{Statements: stmts}, SharedPragma(path))
 }
 
 // nativeDiagnostics renvoie le rapport d'erreurs du Zix natif (même texte que
-// celui de la commande zix), ou "" si le programme est valide.
-func nativeDiagnostics(prog *ast.Program) string {
+// celui de la commande zix), ou "" si le programme est valide. Comme zix, le
+// mode strict (par défaut) réécrit le programme (déplacements, copies).
+func nativeDiagnostics(prog *ast.Program) string { return nativeDiagnosticsMode(prog, false) }
+
+func nativeDiagnosticsMode(prog *ast.Program, shared bool) string {
 	report := func(title string, errs []string) string {
 		var b strings.Builder
 		b.WriteString(title + ":\n")
@@ -58,7 +75,11 @@ func nativeDiagnostics(prog *ast.Program) string {
 	if c := checker.New(); !c.Check(prog) {
 		return report("Semantic errors", c.Errors())
 	}
-	if o := ownership.New(); !o.Check(prog) {
+	o := ownership.NewStrict()
+	if shared {
+		o = ownership.New()
+	}
+	if !o.Check(prog) {
 		return report("Ownership errors", o.Errors())
 	}
 	return ""
@@ -67,10 +88,10 @@ func nativeDiagnostics(prog *ast.Program) string {
 // run exécute un programme valide et renvoie sa sortie (et le code d'exit()).
 func run(t *testing.T, path string, args ...string) (out string, code int) {
 	t.Helper()
-	prog := load(t, path)
-	if d := nativeDiagnostics(prog); d != "" {
+	if d := nativeReport(path); d != "" {
 		t.Fatalf("%s: programme invalide :\n%s", path, d)
 	}
+	prog := load(t, path)
 	m := interp.New()
 	m.Args = args
 	m.ExitFunc = func(c int) { panic(exitSignal{c}) }
@@ -92,10 +113,10 @@ func run(t *testing.T, path string, args ...string) (out string, code int) {
 // runVM exécute un programme valide avec le backend bytecode (-vm).
 func runVM(t *testing.T, path string, args ...string) (out string, code int) {
 	t.Helper()
-	prog := load(t, path)
-	if d := nativeDiagnostics(prog); d != "" {
+	if d := nativeReport(path); d != "" {
 		t.Fatalf("%s: programme invalide :\n%s", path, d)
 	}
+	prog := load(t, path)
 	comp := compiler.New()
 	if err := comp.Compile(prog); err != nil {
 		t.Fatalf("%s: compilation : %v", path, err)

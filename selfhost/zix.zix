@@ -26,6 +26,9 @@
 //                  (sémantique identique par construction)
 // =====================================================================
 
+// zix:shared — cet interpréteur partage ses tableaux et ses environnements
+// (closures) entre fonctions : il reste en mode partagé.
+
 var NULL = get(map(), "_");        // la valeur null de l'hôte
 
 // =====================================================================
@@ -1990,6 +1993,14 @@ func exec_try(st, env) {
 // =====================================================================
 //  4. PROGRAMME PRINCIPAL
 // =====================================================================
+// Le programme demande le mode partagé (ligne `// zix:shared`), comme l'hôte.
+func shared_pragma(src) bool {
+    for l in split(src, "\n") {
+        if starts_with(trim(l), "// zix:shared") { return true; }
+    }
+    return false;
+}
+
 // Affiche les erreurs d'une analyse comme l'hôte, puis arrête.
 func report(title, errs) {
     print(title + ":");
@@ -2000,8 +2011,13 @@ func report(title, errs) {
 var argv = cli_args();
 var check_only = false;
 var emit_go = false;
-if len(argv) > 0 && argv[0] == "-strict" {      // propriété unique (comme zix -strict)
-    STRICT = true;
+// Mode strict par défaut (comme zix) ; -shared, ou une ligne `// zix:shared`
+// dans le programme, pour le mode partagé.
+STRICT = true;
+var force_shared = false;
+if len(argv) > 0 && argv[0] == "-strict" { argv = slice(argv, 1, len(argv)); }
+if len(argv) > 0 && argv[0] == "-shared" {
+    force_shared = true;
     argv = slice(argv, 1, len(argv));
 }
 if len(argv) > 0 && argv[0] == "-check" {
@@ -2012,12 +2028,13 @@ if len(argv) > 0 && argv[0] == "-check" {
     argv = slice(argv, 1, len(argv));
 }
 if len(argv) == 0 {
-    print("usage: zix selfhost/zix.zix [-strict] [-check | -go] <programme.zix> [arguments...]");
+    print("usage: zix selfhost/zix.zix [-shared] [-check | -go] <programme.zix> [arguments...]");
     exit(1);
 }
 GUEST_ARGS = slice(argv, 1, len(argv));
 try {
     var programme = parse_file(argv[0], "");
+    if force_shared || shared_pragma(read_file(argv[0])) { STRICT = false; }
     // Comme l'hôte : on refuse un programme invalide AVANT de l'exécuter.
     if !tc_check(programme) { report("Semantic errors", TC_ERR); }
     if !oc_check(programme) { report("Ownership errors", OC_ERR); }
