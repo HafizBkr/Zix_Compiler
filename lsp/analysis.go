@@ -54,7 +54,8 @@ var Builtins = []string{
 	"ord", "chr", "sqrt", "floor", "ceil", "round", "pow", "random",
 	"random_int", "now", "getenv", "exit", "format", "json_parse", "json_str",
 	"exists", "list_dir", "match", "find_all", "http_get", "type_of", "exec",
-	"date", "sleep", "raise",
+	"date", "sleep", "raise", "path_join", "path_base", "path_dir", "path_ext",
+	"mkdir", "remove", "date_format", "parse_flags",
 }
 
 // splitLine extrait « line N: msg » ; sans préfixe, renvoie la ligne 1.
