@@ -1,6 +1,6 @@
 // Démonstration de l'ownership (déplacement / move).
 
-var s = "un gros buffer";   // string => type Move
+var s = [1, 2, 3];          // tableau => type Move (une chaîne, elle, se copie)
 var t = s;                  // la propriété de s est DÉPLACÉE dans t
 
 print(t);   // OK : t est le propriétaire

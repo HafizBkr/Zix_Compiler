@@ -103,21 +103,23 @@ func (l *Lexer) Next() token.Token {
 		}
 		l.readChar()
 		return tok(token.GT, ">")
-	case '+':
+	case '+', '-', '*', '/', '%':
+		c := l.ch
+		if l.peekChar() == '=' { // +=, -=, *=, /=, %=
+			l.readChar()
+			l.readChar()
+			return tok(compoundTok[c], string(c)+"=")
+		}
+		if (c == '+' || c == '-') && l.peekChar() == c { // ++, --
+			l.readChar()
+			l.readChar()
+			if c == '+' {
+				return tok(token.INC, "++")
+			}
+			return tok(token.DEC, "--")
+		}
 		l.readChar()
-		return tok(token.PLUS, "+")
-	case '-':
-		l.readChar()
-		return tok(token.MINUS, "-")
-	case '*':
-		l.readChar()
-		return tok(token.STAR, "*")
-	case '/':
-		l.readChar()
-		return tok(token.SLASH, "/")
-	case '%':
-		l.readChar()
-		return tok(token.PERCENT, "%")
+		return tok(simpleTok[c], string(c))
 	case '(':
 		l.readChar()
 		return tok(token.LPAREN, "(")
@@ -261,3 +263,7 @@ func isLetter(ch rune) bool {
 func isDigit(ch rune) bool {
 	return ch >= '0' && ch <= '9'
 }
+
+var simpleTok = map[rune]token.Type{'+': token.PLUS, '-': token.MINUS, '*': token.STAR, '/': token.SLASH, '%': token.PERCENT}
+var compoundTok = map[rune]token.Type{'+': token.PLUS_ASSIGN, '-': token.MINUS_ASSIGN, '*': token.STAR_ASSIGN,
+	'/': token.SLASH_ASSIGN, '%': token.PERCENT_ASSIGN}

@@ -1,0 +1,46 @@
+// Paramètres empruntés par défaut : une fonction qui ne fait que LIRE un
+// paramètre l'emprunte ; l'appelant garde sa variable (sans copie).
+struct Personne { nom string, age int, amis array }
+
+func presente(p Personne) {
+    print(p.nom, "a", p.age, "ans et", len(p.amis), "amis");
+}
+func plus_age(gens array) string {               // lit seulement
+    var best = gens[0];
+    for g in gens { if g.age > best.age { best = g; } }
+    return best.nom;
+}
+func somme(t array) int {                        // récursive, lit seulement
+    if len(t) == 0 { return 0; }
+    return t[0] + somme(slice(t, 1, len(t)));
+}
+func garde(t array, x int) array {               // consomme t (le renvoie)
+    return push(t, x);
+}
+func vieillit(p ref mut Personne) { p.age = p.age + 1; }
+
+var alice = Personne{nom: "Alice", age: 30, amis: ["Bob"]};
+presente(alice);
+presente(alice);                                 // alice est toujours là
+vieillit(ref mut alice);
+presente(alice);
+var bob = Personne{nom: "Bob", age: 41, amis: []};
+var gens = [clone(alice), bob];                  // mettre alice dans un tableau la déplacerait
+print("plus âgé :", plus_age(gens), len(gens));
+var t = [1, 2, 3, 4];
+print("somme :", somme(t), t);
+t = garde(t, 5);                                 // t est pris puis remplacé
+print("après garde :", t);
+var nom = "Zix";
+var copie = nom;                                 // une chaîne se copie
+print(nom, copie, len(nom));
+
+// Une closure qui lit le paramètre : il est pris (la closure peut survivre).
+func compteur(depart array) {
+    return func() int { return len(depart); };
+}
+var c = compteur([1, 2]);
+print("closure :", c());
+// Méthode avec récepteur par valeur qui ne fait que lire.
+func (p Personne) resume() string { return p.nom + " (" + str(p.age) + ")"; }
+print(alice.resume(), alice.resume());

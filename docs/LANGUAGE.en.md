@@ -74,11 +74,15 @@ Mixed arithmetic: an `int` is promoted to `float` when combined with a `float`
 ```zix
 var x = 10;         // inferred type
 var name = "Zix";
+var t array[int] = [];  // annotated type (checked, see §7)
 x = x + 1;          // reassignment
+x += 2;             // also -=, *=, /=, %= (on t[i] and p.field too)
+x++;                // x--
 ```
 
-Variables are block-scoped. A `Move` variable (string, array, struct) becomes
-invalid once it has been moved (see §9).
+Variables are block-scoped. A single-owner variable (array, map, struct)
+becomes invalid once it has been moved (see §9). `t[f()] += 1` is rejected
+(the index would be computed twice): write `var i = f(); t[i] += 1;`.
 
 ---
 
@@ -202,6 +206,35 @@ a[0] = 100;           // modifies an element in place (m["key"] = v for a map)
 print(slice(a, 1, 3)); // sub-array [2, 3]
 ```
 
+### Typed arrays: `array[T]`
+
+The element type can be annotated: `array[int]`, `array[string]`,
+`array[Point]`, `array[array[float]]`. Annotations are allowed on parameters,
+return types, struct fields and `var`:
+
+```zix
+struct Point { x int, y int, name string }
+func sum(t ref array[int]) int {
+    var s = 0;
+    for v in t { s = s + v; }        // v: int
+    return s;
+}
+var c array[int] = [];
+c = push(c, 4);                      // push(c, "x"): error
+print(sum(ref c));
+var pts array[Point] = [Point{x: 1, y: 2, name: "a"}];
+print(pts[0].x + 1);                 // pts[0].x: int
+```
+
+The checker verifies literal elements, `push`, `t[i] = v`, assignments,
+arguments and returns (`array[int]` does not fit `array[string]`). An untyped
+`array` stays compatible with any typed array. Struct field types are checked
+the same way (`p.x = "one"` is rejected if `x` is an `int`).
+
+In strict mode a typed array is a known type: it is **moved** (pass it by `ref`
+to lend it), and reading a copyable element or field (`int`, `float`, `bool`)
+never copies it. Types do not change execution: they are erased after checking.
+
 ### Maps (dictionaries)
 
 ```zix
@@ -276,8 +309,9 @@ reverse order of creation. `zix -drops file.zix` traces these releases.
 
 ### Unique ownership (strict mode, the default)
 
-Every non-copy value (string, array, map, struct, closure) has **a single
-owner**: no sharing is observable between two variables. This is what lets the
+Every non-copy value (array, map, struct, closure) has **a single
+owner**: no sharing is observable between two variables (numbers, booleans and
+immutable strings are copied freely). This is what lets the
 C binary free memory without a garbage collector.
 
 ```zix
@@ -290,8 +324,13 @@ var c = a;                  // move: `a` can no longer be used
 var first = accounts[0];    // taking from a container gives a copy
 ```
 
-- Assigning, passing by value, returning or storing a value of a known
-  non-copy type **moves** it; `clone(x)` makes a deep copy.
+- Assigning, returning or storing a value of a known non-copy type **moves**
+  it; `clone(x)` makes a deep copy.
+- **Parameters are borrowed by default**: a function that only reads a
+  parameter borrows it; the caller keeps its variable, without a copy. The
+  parameter is taken (moved) if the function reassigns it, modifies its
+  contents, returns it, stores it, passes it to a function that keeps it or
+  captures it in a closure.
 - When the type is not known at compile time (array element, field, untyped
   parameter, loop variable, `ref` parameter, global read from a function), the
   value is **copied** instead of shared.
@@ -539,6 +578,17 @@ Zix shares a single AST between four execution backends:
 > regular expressions (not RE2: `\d`, `\w`, `\s` are translated, but an
 > alternation takes the longest match), upper/lower-casing of Unicode limited to
 > the Latin, Greek and Cyrillic alphabets, `https` only if libcurl is installed.
+
+**Native loops (C backend).** A numeric loop (integers, floats, booleans,
+arrays of those, `int`/`float`/`bool` struct fields, `len`, `range`, `push`)
+is compiled twice: as native C (`int64_t`, `double`, unboxed element reads)
+and as generic code. On entry the binary checks the actual types of the
+variables and that the arrays are homogeneous (cached: O(1) from one loop to
+the next), then picks the version. Annotations (`array[int]`, `x float`) are
+only hints; if they are wrong the generic version runs, with the same result.
+Examples: sum of an `array[int]` 0.54 s → 0.04 s (Go: 0.04 s), energy of an
+`array[Point]` 0.17 s → 0.02 s. A loop that calls a function or handles
+strings stays generic.
 
 Other options:
 

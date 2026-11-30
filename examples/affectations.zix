@@ -1,0 +1,29 @@
+// Affectations composées : x += v, -=, *=, /=, %=, x++ et x-- (réécrits en x = x op v).
+var x = 1;
+x += 2;
+x *= 5
+x -= 1
+x /= 2
+x %= 4
+x++
+x++;
+x--
+print(x)
+var t = [1, 2, 3];
+var i = 1;
+t[i + 1] += 10;
+t[0]++;
+print(t)
+struct P { n int, s string }
+var p = P{n: 1, s: "a"};
+p.n += 41;
+p.s += "bc";
+print(p)
+var f = 1.5;
+f *= 2;
+print(f, 7 - -3, 5 - 1)
+var total = 0;
+for k in range(10) { total += k; }
+var n = 0;
+while n < 5 { n++; }
+print(total, n);

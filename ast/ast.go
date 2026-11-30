@@ -50,6 +50,7 @@ func (p *Program) String() string {
 // VariableDeclaration : `var x = <expr>;`
 type VariableDeclaration struct {
 	Name  string
+	Type  string // type annoté ("" si absent), ex. "array[int]"
 	Value Expression
 	Line  int
 }
@@ -186,8 +187,9 @@ func (i *ImportStatement) String() string {
 
 // StructDeclaration : `struct Nom { champ1, champ2 }`
 type StructDeclaration struct {
-	Name   string
-	Fields []string
+	Name       string
+	Fields     []string
+	FieldTypes []string // type annoté de chaque champ ("" si absent)
 }
 
 func (*StructDeclaration) statementNode() {}

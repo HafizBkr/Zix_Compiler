@@ -46,6 +46,7 @@ type binding struct {
 	refMut     bool // ... et il est mutable (ref mut T)
 	borrowed   bool // strict : variable de boucle (emprunte un élément)
 	frozenLine int  // strict : lue par une closure (ligne) : plus modifiable
+	reported   int  // déplacement (ligne) déjà signalé : une seule erreur par déplacement
 }
 
 // scope est une portée lexicale chaînée (pas de shadowing dans cette version).
@@ -56,9 +57,10 @@ type scope struct {
 
 // paramInfo décrit un paramètre pour les contrôles d'emprunt.
 type paramInfo struct {
-	typ types.Type
-	ref bool
-	mut bool
+	typ    types.Type
+	ref    bool
+	mut    bool
+	borrow bool // strict : seulement lu, emprunté à l'appel (voir borrow.go)
 }
 
 // sig est la signature d'une fonction : paramètres et type de retour.
@@ -69,12 +71,13 @@ type sig struct {
 
 // Checker exécute l'analyse d'ownership sur un programme.
 type Checker struct {
-	Strict    bool                              // mode strict (voir strict.go)
-	lastUse   map[*ast.Identifier]bool          // strict : lectures « dernière utilisation »
+	Strict    bool                             // mode strict (voir strict.go)
+	lastUse   map[*ast.Identifier]bool         // strict : lectures « dernière utilisation »
 	roDecl    map[*ast.VariableDeclaration]int // strict : extractions en lecture seule
-	funcScope *scope                            // portée des paramètres de la fonction en cours (nil : programme)
+	funcScope *scope                           // portée des paramètres de la fonction en cours (nil : programme)
 	cur       *scope
 	funcs     map[string]sig
+	fieldTyps map[string]map[string]types.Type // structure -> champ -> type annoté
 	builtins  map[string]bool
 	errors    []string
 }
@@ -82,7 +85,8 @@ type Checker struct {
 // New crée un vérificateur d'ownership.
 func New() *Checker {
 	return &Checker{
-		funcs: map[string]sig{},
+		funcs:     map[string]sig{},
+		fieldTyps: map[string]map[string]types.Type{},
 		builtins: map[string]bool{
 			"print": true, "len": true, "push": true, "slice": true,
 			"map": true, "put": true, "get": true, "has": true, "keys": true, "read_file": true,
@@ -109,10 +113,24 @@ func (c *Checker) Errors() []string { return c.errors }
 func (c *Checker) Check(prog *ast.Program) bool {
 	// Pré-passe : enregistrer les signatures des fonctions top-level
 	// (permet d'appeler une fonction définie plus bas).
+	var fns []*ast.FunctionDeclaration
 	for _, stmt := range prog.Statements {
-		if fn, ok := stmt.(*ast.FunctionDeclaration); ok {
-			c.registerFunc(fn)
+		switch s := stmt.(type) {
+		case *ast.FunctionDeclaration:
+			c.registerFunc(s)
+			fns = append(fns, s)
+		case *ast.StructDeclaration:
+			ft := map[string]types.Type{}
+			for k, f := range s.Fields {
+				if k < len(s.FieldTypes) && s.FieldTypes[k] != "" {
+					ft[f] = types.Type(s.FieldTypes[k])
+				}
+			}
+			c.fieldTyps[s.Name] = ft
 		}
+	}
+	if c.Strict {
+		c.inferBorrows(fns)
 	}
 	c.push()
 	if c.Strict {
@@ -182,6 +200,9 @@ func (c *Checker) stmt(s ast.Statement) {
 		}
 		var t types.Type
 		n.Value, t = c.own(n.Value)
+		if n.Type != "" {
+			t = types.Type(n.Type) // type annoté
+		}
 		c.define(n.Name, t)
 	case *ast.AssignStatement:
 		c.checkModify(n.Name, n.Line)
@@ -265,7 +286,11 @@ func (c *Checker) checkFor(n *ast.ForStatement) {
 	c.read(n.Iterable)
 	snap := c.snapshot()
 	c.push()
-	c.define(n.Var, types.Unknown)
+	vt := types.Unknown
+	if el, ok := elemType(c.typeOf(n.Iterable)); ok && c.Strict {
+		vt = el // tableau typé : type des éléments
+	}
+	c.define(n.Var, vt)
 	c.cur.vars[n.Var].borrowed = c.Strict // emprunte l'élément courant
 	for _, s := range n.Body.Statements {
 		c.stmt(s)
@@ -298,6 +323,9 @@ func (c *Checker) checkWhile(n *ast.WhileStatement) {
 func (c *Checker) checkFunctionBody(fn *ast.FunctionDeclaration) {
 	if _, ok := c.funcs[fn.Name]; !ok {
 		c.registerFunc(fn)
+		if c.Strict {
+			c.inferBorrows([]*ast.FunctionDeclaration{fn})
+		}
 	}
 	savedFn, savedLast, savedRO := c.funcScope, c.lastUse, c.roDecl
 	defer func() { c.funcScope, c.lastUse, c.roDecl = savedFn, savedLast, savedRO }()
@@ -307,13 +335,16 @@ func (c *Checker) checkFunctionBody(fn *ast.FunctionDeclaration) {
 	}
 	c.push()
 	c.funcScope = c.cur
-	for _, p := range fn.Parameters {
+	for k, p := range fn.Parameters {
 		if p.Ref {
 			// Une référence est Copy (jamais déplacée) ; on note sa mutabilité.
 			b := &binding{typ: types.Unknown, st: live, ref: true, refMut: p.Mut}
 			c.cur.vars[p.Name] = b
 		} else {
 			c.define(p.Name, types.ParamType(p.Type)) // paramètre possédé
+			if s := c.funcs[fn.Name]; c.Strict && k < len(s.params) && s.params[k].borrow {
+				c.cur.vars[p.Name].borrowed = true // seulement lu : emprunté à l'appelant
+			}
 		}
 	}
 	for _, s := range fn.Body.Statements {
@@ -640,6 +671,10 @@ func (c *Checker) analyzeCall(call *ast.CallExpression) {
 				}
 				c.errorf("line %d: '%s' expects a reference as argument %d (use %s)", call.Line, call.Callee, idx+1, kw)
 			}
+			if id, ok := a.(*ast.Identifier); ok && c.Strict && hasSig && idx < len(s.params) && s.params[idx].borrow {
+				c.useVar(id.Name, id.Line) // paramètre seulement lu : emprunt implicite
+				continue
+			}
 			call.Arguments[idx], _ = c.own(a) // argument par valeur : prend la propriété
 		}
 	}
@@ -676,9 +711,10 @@ func (c *Checker) useVar(name string, line int) *binding {
 	if b == nil {
 		return nil // variable inconnue : déjà signalée par le type-checker
 	}
-	if b.st == moved {
+	if b.st == moved && b.reported != b.movedLine {
 		c.errorf("line %d: use of '%s' after it was moved (moved at line %d)",
 			line, name, b.movedLine)
+		b.reported = b.movedLine // les usages suivants ont la même cause
 	}
 	return b
 }
@@ -748,6 +784,14 @@ func (c *Checker) typeOf(e ast.Expression) types.Type {
 	}
 	if c.Strict {
 		switch n := e.(type) {
+		case *ast.IndexExpression:
+			if el, ok := elemType(c.typeOf(n.Left)); ok {
+				return el
+			}
+		case *ast.FieldAccess:
+			if ft, ok := c.fieldTyps[string(c.typeOf(n.Target))][n.Field]; ok {
+				return ft
+			}
 		case *ast.FloatLiteral:
 			return types.Float
 		case *ast.StructLiteral:

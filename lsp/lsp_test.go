@@ -27,7 +27,7 @@ func TestDiagnosticsSyntax(t *testing.T) {
 }
 
 func TestDiagnosticsOwnership(t *testing.T) {
-	d := Diagnostics("var s = \"a\";\nvar t = s;\nprint(s);\n")
+	d := Diagnostics("var s = [1];\nvar t = s;\nprint(s);\n")
 	if len(d) == 0 {
 		t.Fatal("expected ownership error")
 	}

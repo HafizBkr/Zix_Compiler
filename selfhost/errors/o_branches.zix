@@ -1,17 +1,17 @@
 // Ownership : retour anticipé (accepté) vs break et branches qui continuent.
-func prend(v string) { print(v); }
-func choisir(s string, c bool) string {
+func prend(v array) { print(push(v, 0)); }   // prend la propriété de v
+func choisir(s array, c bool) array {
     if c { return s; }
     return s;
 }
-func trier(s string, k int) string {
+func trier(s array, k int) array {
     switch k {
         case 1 { return s; }
         case 2 { prend(s); }
     }
     return s;
 }
-var t = "t";
+var t = ["t"];
 while true {
     if true { prend(t); break; }
 }

@@ -1,4 +1,4 @@
-// code.hz — programme d'exemple par défaut
+// code.zix — petit programme d'exemple (tokens, AST, analyses : zix -tokens / -ast / -check)
 
 func salutation(nom string) {
     print("Bonjour", nom);
