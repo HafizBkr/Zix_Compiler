@@ -3,226 +3,118 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>zix — une valeur, un propriétaire</title>
+<title>Zix — une valeur, un propriétaire</title>
 <meta name="description" content="Zix : un petit langage qui se lit comme une recette et range sa mémoire tout seul. Garanti sans ramasse-miettes.">
 <link rel="icon" href="favicon.svg">
 <link rel="stylesheet" href="style.css">
 <style>
-	/* Accueil : ambiance terminal (toujours sombre). */
-	:root {
-		--t-bg: #0b0d0c;
-		--t-panel: #111513;
-		--t-line: #1f2723;
-		--t-text: #cfdad3;
-		--t-dim: #6f7f76;
-		--t-green: #4ff0a8;
-		--t-amber: #ffb454;
-		--t-red: #ff6b6b;
-		--t-blue: #6cb8ff;
-		--t-pink: #ff8fc7;
-		--hl-k: #c792ea; --hl-s: #a5e075; --hl-n: #ffb454; --hl-c: #5f6f66;
-		--hl-t: #6cb8ff; --hl-b: #ff8fc7; --hl-f: #82aaff;
-		--muted: #6f7f76; --code-bg: #111513; --line: #1f2723; --text: #cfdad3; --accent: #4ff0a8;
-	}
-	html { background: var(--t-bg); }
-	body { background: var(--t-bg); color: var(--t-text); font: 15px/1.65 var(--mono); }
-	::selection { background: var(--t-green); color: var(--t-bg); }
-	a { color: var(--t-green); text-decoration: none; }
-	a:hover { text-decoration: underline; }
-	.wrap { max-width: 960px; margin: 0 auto; padding: 0 22px; }
-
-	/* barre d'état façon tmux */
-	.status-bar { position: sticky; top: 0; z-index: 5; background: var(--t-panel); border-bottom: 1px solid var(--t-line); }
-	.status-bar .wrap { display: flex; align-items: center; gap: 18px; height: 44px; font-size: 14px; flex-wrap: wrap; }
-	.prompt-host { color: var(--t-green); font-weight: 700; }
-	.prompt-host b { color: var(--t-dim); font-weight: 400; }
-	.status-bar nav { display: flex; gap: 16px; }
-	.status-bar nav a { color: var(--t-dim); }
-	.status-bar nav a:hover { color: var(--t-text); text-decoration: none; }
-	.status-bar nav a::before { content: "./"; color: var(--t-line); }
-	.status-bar .right { margin-left: auto; color: var(--t-dim); }
-
-	/* héros */
-	.hero { padding: 56px 0 24px; }
-	.logo { color: var(--t-green); font-size: clamp(9px, 1.9vw, 17px); line-height: 1.05; margin: 0; white-space: pre; text-shadow: 0 0 18px rgba(79, 240, 168, 0.35); background: none; border: 0; padding: 0; overflow: visible; }
-	.tagline { font-size: clamp(20px, 3.2vw, 30px); line-height: 1.3; margin: 26px 0 10px; color: #fff; font-weight: 700; letter-spacing: -0.01em; }
-	.tagline .cur { display: inline-block; width: 0.55em; height: 1em; background: var(--t-green); vertical-align: -0.12em; margin-left: 4px; animation: blink 1.05s steps(1) infinite; }
-	@keyframes blink { 50% { opacity: 0; } }
-	.sub { color: var(--t-dim); max-width: 680px; margin: 0; }
-	.sub em { color: var(--t-amber); font-style: normal; }
-	.actions { display: flex; gap: 12px; flex-wrap: wrap; margin: 28px 0 8px; }
-	.key { display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border: 1px solid var(--t-line); border-radius: 4px; color: var(--t-text); background: var(--t-panel); font: 600 14px var(--mono); cursor: pointer; }
-	.key:hover { border-color: var(--t-green); color: var(--t-green); text-decoration: none; }
-	.key.go { background: var(--t-green); color: var(--t-bg); border-color: var(--t-green); }
-	.key.go:hover { background: #7af7c1; color: var(--t-bg); }
-	.key kbd { font-size: 11px; color: inherit; opacity: 0.7; border: 1px solid currentColor; border-radius: 3px; padding: 0 4px; }
-
-	/* fenêtre de terminal */
-	.term { border: 1px solid var(--t-line); border-radius: 8px; background: var(--t-panel); margin: 30px 0; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45); overflow: hidden; }
-	.term-bar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--t-line); color: var(--t-dim); font-size: 13px; }
-	.term-bar i { width: 11px; height: 11px; border-radius: 50%; background: #2a332e; display: inline-block; }
+	/* Terminal de démonstration (toujours sombre, comme un vrai terminal). */
+	.term { --hl-k: #c792ea; --hl-s: #a5e075; --hl-n: #ffb454; --hl-c: #5f6f66; --hl-t: #6cb8ff; --hl-b: #ff8fc7; --hl-f: #82aaff;
+		border: 1px solid #1f2723; border-radius: 8px; background: #111513; color: #cfdad3; margin: 24px 0;
+		box-shadow: 0 14px 40px rgba(0, 0, 0, 0.18); overflow: hidden; }
+	.term-bar { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-bottom: 1px solid #1f2723; color: #6f7f76; font: 13px var(--mono); }
+	.term-bar i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
 	.term-bar i:nth-child(1) { background: #ff5f57; } .term-bar i:nth-child(2) { background: #febc2e; } .term-bar i:nth-child(3) { background: #28c840; }
 	.term-bar span { margin-left: 8px; }
-	.term-bar button { margin-left: auto; background: none; border: 1px solid var(--t-line); color: var(--t-dim); font: 12px var(--mono); padding: 2px 8px; border-radius: 3px; cursor: pointer; }
-	.term-bar button:hover { color: var(--t-text); }
-	.term-body { margin: 0; border: 0; border-radius: 0; background: none; padding: 16px 18px; min-height: 430px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow: auto; }
-	.ps1 { color: var(--t-green); } .ps1 b { color: var(--t-blue); font-weight: 400; }
-	.err { color: var(--t-red); } .hint { color: var(--t-dim); } .ok { color: var(--t-green); }
-	.typing::after { content: "▋"; color: var(--t-green); animation: blink 1s steps(1) infinite; }
-
-	/* sections « commande + sortie » */
-	section { margin: 64px 0; }
-	h2 { font: 700 15px var(--mono); color: var(--t-dim); margin: 0 0 14px; letter-spacing: 0; border: 0; }
-	h2 .ps1 { margin-right: 8px; }
-	h2 .cmd { color: var(--t-text); }
-	.out { border-left: 2px solid var(--t-line); padding: 4px 0 4px 18px; }
-	.features { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; }
-	.features .tag { color: var(--t-green); }
-	.features .tag::before { content: "[+] "; color: var(--t-dim); }
-	.features div:nth-child(4n+2), .features div:nth-child(4n+4) { color: var(--t-text); }
-	.man td, .man th { border-bottom: 1px dashed var(--t-line); padding: 7px 12px 7px 0; font-size: 14px; }
-	.man th { color: var(--t-amber); font-weight: 400; text-transform: uppercase; font-size: 12px; letter-spacing: 0.08em; }
-	.man code { background: none; color: var(--t-green); padding: 0; }
-	.cmdline { display: flex; align-items: center; gap: 12px; background: var(--t-panel); border: 1px solid var(--t-line); border-radius: 6px; padding: 12px 14px; margin: 10px 0; overflow-x: auto; }
-	.cmdline code { background: none; padding: 0; color: #fff; white-space: nowrap; flex: 1; }
-	.cmdline code::before { content: "$ "; color: var(--t-green); }
-	.cmdline.ps code::before { content: "PS> "; color: var(--t-blue); }
-	.copy { background: none; border: 1px solid var(--t-line); color: var(--t-dim); font: 12px var(--mono); padding: 3px 9px; border-radius: 3px; cursor: pointer; flex: none; }
-	.copy:hover { color: var(--t-green); border-color: var(--t-green); }
-	.tabs2 { display: flex; gap: 4px; margin-top: 10px; }
-	.tabs2 button { background: none; border: 1px solid var(--t-line); color: var(--t-dim); font: 13px var(--mono); padding: 4px 10px; border-radius: 3px; cursor: pointer; }
-	.tabs2 button.on { color: var(--t-bg); background: var(--t-green); border-color: var(--t-green); }
-	.ls { font-size: 14px; }
-	.ls div { display: grid; grid-template-columns: 110px 1fr; gap: 12px; }
-	.ls .perm { color: var(--t-dim); }
-	.dim { color: var(--t-dim); }
-	.links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-	.links a { display: block; border: 1px solid var(--t-line); background: var(--t-panel); border-radius: 6px; padding: 14px 16px; color: var(--t-text); }
-	.links a:hover { border-color: var(--t-green); text-decoration: none; }
-	.links a b { color: var(--t-green); display: block; font-weight: 600; }
-	.links a span { color: var(--t-dim); font-size: 13px; }
-	footer.tfoot { border-top: 1px solid var(--t-line); color: var(--t-dim); font-size: 13px; padding: 22px 0 40px; }
-	footer.tfoot .wrap { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
-	@media (max-width: 640px) {
-		.features { grid-template-columns: 1fr; gap: 2px; }
-		.features .tag { margin-top: 10px; }
-		.status-bar .right { display: none; }
-		.links { grid-template-columns: 1fr; }
-	}
-	@media (prefers-reduced-motion: reduce) { .tagline .cur, .typing::after { animation: none; } }
+	.term-bar button { margin-left: auto; background: none; border: 1px solid #1f2723; color: #6f7f76; font: 12px var(--mono); padding: 2px 8px; border-radius: 3px; cursor: pointer; }
+	.term-bar button:hover { color: #cfdad3; }
+	.term-body { margin: 0; border: 0; border-radius: 0; background: none; color: #cfdad3; padding: 14px 18px; height: 430px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow: auto; }
+	.term .ps1 { color: #4ff0a8; } .term .ps1 b { color: #6cb8ff; font-weight: 400; }
+	.term .err { color: #ff6b6b; } .term .hint { color: #6f7f76; }
+	.term .typing::after { content: "▋"; color: #4ff0a8; animation: blink 1s steps(1) infinite; }
+	@keyframes blink { 50% { opacity: 0; } }
+	@media (prefers-reduced-motion: reduce) { .term .typing::after { animation: none; } }
 </style>
 </head>
 <body>
-<header class="status-bar">
-	<div class="wrap">
-		<span class="prompt-host">zix<b>@</b>accueil<b>:~$</b></span>
-		<nav>
-			<a href="play/">playground</a>
-			<a href="docs/">docs</a>
-			<a href="#installer">installer</a>
-			<a href="@FEEDBACK_URL@">retour</a>
-		</nav>
-		<span class="right">v@VERSION@</span>
-	</div>
+<header class="top">
+	<a class="brand" href="./">Zi<span>x</span></a>
+	<nav>
+		<a class="on" href="./">Accueil</a>
+		<a href="play/">Playground</a>
+		<a href="docs/">Documentation</a>
+		<a href="#installer">Installer</a>
+	</nav>
+	<div class="spacer"></div>
+	<a class="btn" href="@FEEDBACK_URL@">Donner un retour</a>
 </header>
 
-<main class="wrap">
-	<div class="hero">
-<pre class="logo" aria-label="ZIX">███████╗██╗██╗  ██╗
-╚══███╔╝██║╚██╗██╔╝
-  ███╔╝ ██║ ╚███╔╝
- ███╔╝  ██║ ██╔██╗
-███████╗██║██╔╝ ██╗
-╚══════╝╚═╝╚═╝  ╚═╝</pre>
-		<p class="tagline">Une valeur, un propriétaire.<br>Fini la garde alternée.<span class="cur" aria-hidden="true"></span></p>
-		<p class="sub">Un petit langage qui se lit comme une recette et range sa mémoire tout seul.
-		Il refuse tes bêtises à la compilation, pour que tu puisses en faire ailleurs.
-		<em>Garanti sans ramasse-miettes</em> : ici, on ne mange pas au-dessus du clavier.</p>
-		<div class="actions">
-			<a class="key go" href="play/">▶ essayer dans le navigateur <kbd>P</kbd></a>
-			<a class="key" href="#installer">$ installer <kbd>I</kbd></a>
-			<a class="key" href="docs/">man zix <kbd>D</kbd></a>
-		</div>
+<main class="page">
+	<h1>Une valeur, un propriétaire.<br>Fini la garde alternée.</h1>
+	<p class="lead">Zix est un petit langage qui se lit comme une recette et range sa
+	mémoire tout seul. Il refuse tes bêtises à la compilation, pour que tu puisses
+	en faire ailleurs.</p>
+	<p class="muted">Garanti sans ramasse-miettes : chez nous, on ne mange pas au-dessus du clavier.</p>
+	<div class="cta">
+		<a class="btn primary" href="play/">Essayer dans le navigateur</a>
+		<a class="btn" href="#installer">Installer Zix</a>
+		<a class="btn" href="docs/">Lire le guide</a>
 	</div>
+	<p class="muted" style="font-size:14px">Version @VERSION@</p>
 
 	<div class="term" aria-label="Démonstration dans un terminal">
 		<div class="term-bar"><i></i><i></i><i></i><span>~/chats — zsh</span><button id="replay" type="button">↻ rejouer</button></div>
 		<pre class="term-body" id="term"></pre>
 	</div>
 
-	<section>
-		<h2><span class="ps1">$</span><span class="cmd">zix --features</span></h2>
-		<div class="out features">
-			<div class="tag">lisible</div><div>Si tu sais lire une recette, tu sais lire du Zix. Structs, méthodes, interfaces, closures, <code>try</code>/<code>catch</code>.</div>
-			<div class="tag">sûr</div><div>Le compilateur dit « non » avant que ta prod dise « aïe ». Propriété unique, emprunts <code>ref</code> et <code>ref mut</code>.</div>
-			<div class="tag">rapide</div><div>Compilé en C, il finit ses boucles avant que ton café refroidisse.</div>
-			<div class="tag">concurrent</div><div><code>spawn</code>, canaux, <code>select</code> : des tâches qui avancent en parallèle. Contrairement à certaines réunions.</div>
-			<div class="tag">sans gc</div><div>Personne ne passe derrière toi ramasser les miettes : chaque valeur est libérée par son propriétaire.</div>
-			<div class="tag">portable</div><div>Un seul binaire, quatre façons d'exécuter. Il tient sur une clé USB, avec de la place pour tes mèmes.</div>
-		</div>
-	</section>
-
-	<section id="installer">
-		<h2><span class="ps1">$</span><span class="cmd">./install</span> <span class="dim"># un seul fichier, quatre modes</span></h2>
-		<div class="out">
-			<div class="tabs2" role="tablist">
-				<button class="on" data-tab="unix">linux / macos</button>
-				<button data-tab="win">windows</button>
-			</div>
-			<div class="cmdline" data-pane="unix"><code>curl -fsSL @SITE_URL@/install.sh | sh</code><button class="copy" type="button">copier</button></div>
-			<div class="cmdline ps" data-pane="win" hidden><code>irm @SITE_URL@/install.ps1 | iex</code><button class="copy" type="button">copier</button></div>
-			<p class="dim">Installe <code>zix</code> dans <code>~/.local/bin</code> (Windows : <code>%LOCALAPPDATA%\zix</code>),
-			vérifie l'empreinte SHA-256 et te dit quels modes sont prêts. Ensuite :</p>
-			<div class="cmdline"><code>zix -version &amp;&amp; zix bonjour.zix</code><button class="copy" type="button">copier</button></div>
-		</div>
-	</section>
-
-	<section>
-		<h2><span class="ps1">$</span><span class="cmd">ls -l dl/</span> <span class="dim"># ou à la main</span></h2>
-		<div class="out ls">
-			<div><span class="perm">-rwxr-xr-x</span><span><a href="dl/zix-linux-amd64">zix-linux-amd64</a></span></div>
-			<div><span class="perm">-rwxr-xr-x</span><span><a href="dl/zix-linux-arm64">zix-linux-arm64</a></span></div>
-			<div><span class="perm">-rwxr-xr-x</span><span><a href="dl/zix-darwin-arm64">zix-darwin-arm64</a> <span class="dim"># macOS Apple Silicon</span></span></div>
-			<div><span class="perm">-rwxr-xr-x</span><span><a href="dl/zix-darwin-amd64">zix-darwin-amd64</a> <span class="dim"># macOS Intel</span></span></div>
-			<div><span class="perm">-rwxr-xr-x</span><span><a href="dl/zix-windows-amd64.exe">zix-windows-amd64.exe</a></span></div>
-			<div><span class="perm">-rw-r--r--</span><span><a href="dl/SHA256SUMS">SHA256SUMS</a> <span class="dim"># les empreintes, pour les paranos (bravo)</span></span></div>
-		</div>
-	</section>
-
-	<section>
-		<h2><span class="ps1">$</span><span class="cmd">zix --help | grep -i mode</span></h2>
-		<div class="out">
-			<table class="man">
-				<thead><tr><th>commande</th><th>mode</th><th>il te faut</th></tr></thead>
-				<tbody>
-					<tr><td><code>zix prog.zix</code></td><td>interpréteur</td><td class="dim">rien</td></tr>
-					<tr><td><code>zix -vm prog.zix</code></td><td>machine virtuelle, plus rapide</td><td class="dim">rien</td></tr>
-					<tr><td><code>zix -build prog.zix -o prog</code></td><td>exécutable natif</td><td class="dim"><a href="https://go.dev/dl/">Go 1.23+</a></td></tr>
-					<tr><td><code>zix -build -c prog.zix -o prog</code></td><td>exécutable natif en C, sans ramasse-miettes</td><td class="dim">gcc ou clang</td></tr>
-				</tbody>
-			</table>
-			<p class="dim">Les quatre donnent la même sortie, au caractère près. Bonus : <code>-check</code>, <code>-fmt</code>, <code>-c</code> pour voir le C généré.</p>
-		</div>
-	</section>
-
-	<section>
-		<h2><span class="ps1">$</span><span class="cmd">cd la-suite/</span></h2>
-		<div class="links">
-			<a href="play/"><b>./playground</b><span>Code dans le navigateur. Rien à installer, rien à casser.</span></a>
-			<a href="docs/?doc=LANGUAGE"><b>man zix</b><span>Le guide complet : syntaxe, mémoire, concurrence, bibliothèque.</span></a>
-			<a href="docs/?doc=TESTER"><b>cat TESTER.md</b><span>Quoi essayer en 30 minutes, et comment nous le dire.</span></a>
-			<a href="@FEEDBACK_URL@"><b>echo "ton avis" &gt; /dev/zix</b><span>Un bug, un message obscur, une idée : on lit tout.</span></a>
-		</div>
-	</section>
-</main>
-
-<footer class="tfoot">
-	<div class="wrap">
-		<span>[processus terminé avec le code 0]</span>
-		<span>zix v@VERSION@ · aucun pointeur n'a été maltraité pendant la réalisation de ce site</span>
+	<div class="cols">
+		<div class="card"><h3>Lisible</h3><p>Si tu sais lire une recette, tu sais lire du Zix. Structs, méthodes, interfaces, closures, <code>try</code>/<code>catch</code>.</p></div>
+		<div class="card"><h3>Sûr</h3><p>Le compilateur dit « non » avant que ta prod dise « aïe ». Propriété unique, emprunts <code>ref</code> et <code>ref mut</code>.</p></div>
+		<div class="card"><h3>Rapide</h3><p>Compilé en C, il finit ses boucles avant que ton café refroidisse.</p></div>
+		<div class="card"><h3>Concurrent</h3><p><code>spawn</code>, canaux, <code>select</code> : des tâches qui avancent en parallèle. Contrairement à certaines réunions.</p></div>
 	</div>
-</footer>
 
+	<h2 id="installer">Installer</h2>
+	<p>Un seul fichier, <code>zix</code>, contient le langage entier et ses quatre modes d'exécution.</p>
+	<div class="tabs" role="tablist">
+		<button class="on" data-tab="unix">Linux / macOS</button>
+		<button data-tab="win">Windows (PowerShell)</button>
+	</div>
+<pre data-pane="unix"><code>curl -fsSL @SITE_URL@/install.sh | sh</code></pre>
+<pre data-pane="win" hidden><code>irm @SITE_URL@/install.ps1 | iex</code></pre>
+	<p>Le script installe <code>zix</code> dans <code>~/.local/bin</code> (Windows :
+	<code>%LOCALAPPDATA%\zix</code>, ajouté au PATH) et vérifie son empreinte SHA-256.
+	Ensuite :</p>
+<pre><code>zix -version
+zix bonjour.zix          # exécute un programme
+zix                      # REPL interactif (Ctrl-D pour quitter)</code></pre>
+
+	<h3>Téléchargement manuel</h3>
+	<table>
+		<thead><tr><th>Système</th><th>Fichier</th></tr></thead>
+		<tbody>
+			<tr><td>Linux x86-64</td><td><a href="dl/zix-linux-amd64">zix-linux-amd64</a></td></tr>
+			<tr><td>Linux ARM64</td><td><a href="dl/zix-linux-arm64">zix-linux-arm64</a></td></tr>
+			<tr><td>macOS Apple Silicon</td><td><a href="dl/zix-darwin-arm64">zix-darwin-arm64</a></td></tr>
+			<tr><td>macOS Intel</td><td><a href="dl/zix-darwin-amd64">zix-darwin-amd64</a></td></tr>
+			<tr><td>Windows x86-64</td><td><a href="dl/zix-windows-amd64.exe">zix-windows-amd64.exe</a></td></tr>
+		</tbody>
+	</table>
+	<p class="muted">Empreintes : <a href="dl/SHA256SUMS">SHA256SUMS</a>. Sous Linux et macOS :
+	<code>chmod +x zix-* &amp;&amp; mv zix-* ~/.local/bin/zix</code>.</p>
+
+	<h2>Quatre façons d'exécuter</h2>
+	<table>
+		<thead><tr><th>Commande</th><th>Mode</th><th>Il faut</th></tr></thead>
+		<tbody>
+			<tr><td><code>zix prog.zix</code></td><td>Interpréteur</td><td>rien</td></tr>
+			<tr><td><code>zix -vm prog.zix</code></td><td>Machine virtuelle (bytecode), plus rapide</td><td>rien</td></tr>
+			<tr><td><code>zix -build prog.zix -o prog</code></td><td>Exécutable natif via Go</td><td><a href="https://go.dev/dl/">Go 1.23+</a></td></tr>
+			<tr><td><code>zix -build -c prog.zix -o prog</code></td><td>Exécutable natif via C, sans ramasse-miettes</td><td>gcc ou clang (Linux, macOS)</td></tr>
+		</tbody>
+	</table>
+	<p>Les quatre modes donnent la même sortie. Autres outils : <code>zix -check</code>
+	(vérifier sans exécuter), <code>zix -fmt</code> (reformater), <code>zix -c</code> /
+	<code>zix -go</code> (voir le code généré).</p>
+
+	<h2>Pour aller plus loin</h2>
+	<div class="cols">
+		<a class="card" href="docs/?doc=LANGUAGE" style="text-decoration:none;color:inherit"><h3>Guide du langage</h3><p>Toute la syntaxe, la mémoire, la concurrence, la bibliothèque.</p></a>
+		<a class="card" href="docs/?doc=TESTER" style="text-decoration:none;color:inherit"><h3>Tester Zix</h3><p>Quoi essayer en 30 minutes et comment signaler un problème.</p></a>
+		<a class="card" href="@FEEDBACK_URL@" style="text-decoration:none;color:inherit"><h3>Donner un retour</h3><p>Un bug, un message obscur, une idée : dis-le nous.</p></a>
+	</div>
+</main>
+<footer class="foot">Zix @VERSION@</footer>
 <script src="zixhl.js"></script>
 <script>
 (() => {
@@ -277,29 +169,11 @@ print(croquettes);`;
 	// démarre quand le terminal devient visible
 	new IntersectionObserver((es, obs) => { if (es[0].isIntersecting) { obs.disconnect(); play(); } }, { threshold: 0.3 }).observe(term);
 
-	// ------------------------------------------------ onglets, copier, raccourcis
-	document.querySelectorAll(".tabs2 button").forEach((b) => b.onclick = () => {
-		document.querySelectorAll(".tabs2 button").forEach((x) => x.classList.toggle("on", x === b));
+})();
+	document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+		document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
 		document.querySelectorAll("[data-pane]").forEach((p) => p.hidden = p.dataset.pane !== b.dataset.tab);
 	});
-	document.querySelectorAll(".copy").forEach((b) => b.onclick = async () => {
-		const text = b.parentElement.querySelector("code").textContent;
-		try { await navigator.clipboard.writeText(text); b.textContent = "copié ✓"; }
-		catch (e) { b.textContent = "Ctrl+C"; }
-		setTimeout(() => (b.textContent = "copier"), 1600);
-	});
-	document.addEventListener("keydown", (e) => {
-		if (e.ctrlKey || e.metaKey || e.altKey || /input|textarea/i.test(e.target.tagName)) return;
-		const k = e.key.toLowerCase();
-		if (k === "p") location.href = "play/";
-		else if (k === "d") location.href = "docs/";
-		else if (k === "i") document.getElementById("installer").scrollIntoView({ behavior: reduce ? "auto" : "smooth" });
-	});
-
-	// ------------------------------------------------ pour qui ouvre la console
-	console.log("%c\n  zix  \n", "background:#4ff0a8;color:#0b0d0c;font:700 20px monospace");
-	console.log("Tu lis la console ? Tu es des nôtres.\nEssaie Zix sans rien installer : " + new URL("play/", location.href));
-})();
 </script>
 </body>
 </html>
