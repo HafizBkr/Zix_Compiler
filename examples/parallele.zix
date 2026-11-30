@@ -1,0 +1,41 @@
+// parallel_map : vrai parallélisme sur plusieurs cœurs, résultat déterministe.
+func fib(n int) int {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+print(parallel_map([20, 21, 22, 23, 24, 25], fib));
+
+// La fonction peut lire les variables englobantes et renvoyer des données
+// composées (tableaux, maps, structs).
+struct Stat { n int, carre int }
+var decalage = 100;
+var stats = parallel_map(range(5), func(x int) {
+    return Stat{n: x + decalage, carre: x * x};
+});
+print(stats);
+print(parallel_map(["a", "bb", "ccc"], func(s string) {
+    var m = map();
+    m["long"] = len(s);
+    m["mot"] = s;
+    return m;
+}));
+print(parallel_map([], fib), parallel_map(["x", "y"], func(s string) { return s.upper(); }));
+
+// Imbriqué : calculé en séquence à l'intérieur (même résultat).
+print(parallel_map([[1, 2], [3, 4]], func(ligne) {
+    return parallel_map(ligne, func(v int) { return v * 10; });
+}));
+
+// Erreurs : celle du plus petit indice, quel que soit l'ordre de calcul.
+try {
+    parallel_map([1, 0, 2, 0], func(d int) { return 10 / d; });
+} catch e { print("erreur:", e); }
+try {
+    parallel_map([1, 2], func(x) { print(x); return x; });
+} catch e { print("erreur:", e); }
+try {
+    parallel_map([1], func(x) { return func() { return x; }; });
+} catch e { print("erreur:", e); }
+try {
+    parallel_map([1], func(a, b) { return a; });
+} catch e { print("erreur:", e); }

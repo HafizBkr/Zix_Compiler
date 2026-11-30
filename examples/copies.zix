@@ -1,0 +1,46 @@
+// Moins de copies implicites, même sens : rien n'est partagé de façon visible.
+struct Point { x int, y int }
+struct Trace { pts array, n int }
+
+// Dernière utilisation : p est déplacé (pas copié) vers le résultat.
+func decale(p, d int) {
+    p.x = p.x + d;
+    return p;
+}
+
+// s.f = push(s.f, x) : ajout en place, sans recopier le tableau.
+func (t ref mut Trace) ajoute(p Point) {
+    t.pts = push(t.pts, p);
+    t.n = t.n + 1;
+}
+
+// Extraction lue seulement : pas de copie ; puis conteneur modifié : copie.
+func resume(pts array) string {
+    var premier = pts[0];              // seulement lu : partage invisible
+    var s = format("({}, {})", premier.x, premier.y);
+    var dernier = pts[len(pts) - 1];   // pts modifié ensuite : copié
+    pts[len(pts) - 1] = Point{x: -1, y: -1};
+    return s + format(" ({}, {})", dernier.x, dernier.y) + format(" -> ({}, {})", pts[len(pts) - 1].x, pts[len(pts) - 1].y);
+}
+
+var t = Trace{pts: [], n: 0};
+var k = 0;
+while k < 5 {
+    t.ajoute(decale(Point{x: k, y: k * 10}, 100));
+    k = k + 1;
+}
+print(t.n, len(t.pts), t.pts[0], t.pts[4]);
+print(resume(clone(t.pts)));
+print(t.pts[4]);                       // l'original n'a pas changé
+
+// acc = push(acc, x) sur un paramètre non typé : ajout en place.
+func remplit(acc, n int) {
+    var i = 0;
+    while i < n {
+        acc = push(acc, i * i);
+        i = i + 1;
+    }
+    return acc;
+}
+var carres = remplit([], 6);
+print(carres);

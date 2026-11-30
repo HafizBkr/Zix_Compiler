@@ -1,0 +1,4 @@
+// Méthode et fonction de même nom.
+struct P { x int }
+func (p P) montrer() { print(p.x); }
+func montrer(v) { print(v); }

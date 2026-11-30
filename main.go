@@ -31,6 +31,7 @@ import (
 	"hafizbkrcompiler/object"
 	"hafizbkrcompiler/ownership"
 	"hafizbkrcompiler/parser"
+	"hafizbkrcompiler/pkg"
 	"hafizbkrcompiler/token"
 	"hafizbkrcompiler/transpile"
 	"hafizbkrcompiler/vm"
@@ -39,14 +40,25 @@ import (
 // runtimeFS : les sources du runtime des programmes compilés en Go, embarquées
 // dans le binaire zix pour que `zix -build` produise un exécutable autonome.
 //
-//go:embed go.mod ast/*.go object/*.go interp/*.go zrt/*.go
+//go:embed go.mod ast/*.go object/*.go interp/*.go zrt/*.go sched/*.go
 var runtimeFS embed.FS
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "get" { // zix get <git-url> [nom]
+		if err := pkg.Get(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "zix get: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	showTokens := flag.Bool("tokens", false, "print tokens and exit")
 	showAST := flag.Bool("ast", false, "print the AST and exit")
 	checkOnly := flag.Bool("check", false, "stop after semantic analysis")
 	showDrops := flag.Bool("drops", false, "trace drops at end of scope")
+	flag.Bool("strict", true, "strict ownership (default): unique owner for every non-copy value")
+	shared := flag.Bool("shared", false, "shared mode: values may be shared between variables (also: a `// zix:shared` line)")
+	flag.Bool("nogc", true, "C without garbage collector (always the case now)")
+	migrate := flag.Bool("migrate", false, "check a program written for the shared mode; add `// zix:shared` if it needs it")
 	useVM := flag.Bool("vm", false, "run via the compiled backend (bytecode + VM)")
 	showBytecode := flag.Bool("bytecode", false, "compile and print the bytecode, then exit")
 	emitGo := flag.Bool("go", false, "transpile to Go source and print it, then exit")
@@ -147,9 +159,22 @@ func main() {
 	}
 
 	// -- Étape 4 : analyse d'ownership (propriété / déplacements) ----------
-	own := ownership.New()
+	// Mode strict par défaut (vérifie et réécrit : déplacements, copies) ;
+	// mode partagé sur demande (-shared ou une ligne `// zix:shared`).
+	own := ownership.NewStrict()
+	if *shared || SharedPragma(filename) {
+		own = ownership.New()
+	}
+	if *migrate {
+		os.Exit(migrateFile(filename, string(src), program, own))
+	}
 	if !own.Check(program) {
 		reportErrors("Ownership errors", own.Errors())
+		if own.Strict {
+			fmt.Fprintln(os.Stderr, "hint: strict mode (unique owner). Modify a caller's value with a `ref mut` parameter,")
+			fmt.Fprintln(os.Stderr, "      copy it with clone(x), or keep the former shared mode with a `// zix:shared` line")
+			fmt.Fprintln(os.Stderr, "      at the top of the file (zix -migrate adds it).")
+		}
 		os.Exit(1)
 	}
 
@@ -168,6 +193,7 @@ func main() {
 		if *dynamic {
 			cgen = ctranspile.GenerateDynamic
 		}
+
 		src, errs := cgen(program)
 		if len(errs) > 0 {
 			reportErrors("C transpiler errors", errs)
@@ -213,6 +239,7 @@ func main() {
 		if *dynamic {
 			cgen = ctranspile.GenerateDynamic
 		}
+
 		src, errs := cgen(program)
 		if len(errs) > 0 {
 			reportErrors("C transpiler errors", errs)
@@ -249,6 +276,9 @@ func main() {
 		fmt.Print(machine.Output())
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err) // même format que l'interpréteur
+			if re, ok := err.(*vm.RuntimeError); ok {
+				fmt.Fprint(os.Stderr, re.Trace)
+			}
 			pprof.StopCPUProfile()
 			os.Exit(1)
 		}
@@ -263,7 +293,7 @@ func main() {
 	result := machine.Run(program)
 	fmt.Print(machine.Output())
 	if errObj, ok := result.(*object.Error); ok {
-		fmt.Fprintf(os.Stderr, "%s\n", errObj.Message)
+		fmt.Fprintf(os.Stderr, "%s\n%s", errObj.Message, errObj.Trace)
 		pprof.StopCPUProfile()
 		os.Exit(1)
 	}
@@ -368,9 +398,104 @@ func collectStructNames(path string, scanned, names map[string]bool) {
 	}
 }
 
+// resolveImport : `import "x.zix"` est relatif au fichier importateur ;
+// `import "nom"` (sans .zix) désigne un paquet installé par `zix get`.
+func resolveImport(dir, path string) (string, error) {
+	if pkg.IsPackageImport(path) {
+		return pkg.Resolve(path)
+	}
+	return filepath.Join(dir, path), nil
+}
+
+// loadModule charge un module importé ; avec un alias, ses noms de premier
+// niveau (fonctions, variables) sont préfixés (m__nom) : `m.nom` y accède, et
+// ils n'entrent jamais en collision avec ceux du programme.
+func loadModule(path, alias string, seen, structNames map[string]bool, reg *parser.Registry) ([]ast.Statement, []string) {
+	if alias == "" {
+		return loadFileReg(path, seen, structNames, reg)
+	}
+	abs, _ := filepath.Abs(path)
+	key := abs + " as " + alias
+	if seen[key] {
+		return nil, nil
+	}
+	seen[key] = true
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("cannot read %s: %v", path, err)}
+	}
+	p := parser.New(lexer.New(string(src)))
+	for n := range structNames {
+		p.RegisterStruct(n)
+	}
+	p.RenameModule(alias, topLevelNames(string(src)))
+	p.UseRegistry(reg)
+	prog := p.ParseProgram()
+	if errs := p.Errors(); len(errs) > 0 {
+		return nil, errs
+	}
+	var out []ast.Statement
+	for _, s := range prog.Statements {
+		if imp, ok := s.(*ast.ImportStatement); ok {
+			ipath, err := resolveImport(filepath.Dir(path), imp.Path)
+			if err != nil {
+				return nil, []string{err.Error()}
+			}
+			sub, errs := loadModule(ipath, imp.Alias, seen, structNames, reg)
+			if len(errs) > 0 {
+				return nil, errs
+			}
+			out = append(out, sub...)
+		} else {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// topLevelNames : fonctions et variables déclarées au premier niveau d'une source.
+func topLevelNames(src string) map[string]bool {
+	names := map[string]bool{}
+	l := lexer.New(src)
+	depth := 0
+	var prev token.Token
+	for {
+		t := l.Next()
+		if t.Type == token.EOF {
+			return names
+		}
+		switch t.Type {
+		case token.LBRACE:
+			depth++
+		case token.RBRACE:
+			depth--
+		case token.IDENT:
+			if depth == 0 && (prev.Type == token.FUNC || prev.Type == token.VAR) {
+				names[t.Literal] = true
+			}
+		}
+		prev = t
+	}
+}
+
 // loadFile parse un fichier et insère récursivement les fichiers importés
 // (dédupliqués par chemin absolu), produisant la liste d'instructions combinée.
+// loadFile charge le programme principal et ses imports ; implements() (les
+// interfaces) est produit une fois, avec les méthodes de tous les fichiers.
 func loadFile(path string, seen, structNames map[string]bool) ([]ast.Statement, []string) {
+	reg := parser.NewRegistry()
+	stmts, errs := loadFileReg(path, seen, structNames, reg)
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	impl, errs := reg.Finish(stmts)
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	return append(impl, stmts...), nil
+}
+
+func loadFileReg(path string, seen, structNames map[string]bool, reg *parser.Registry) ([]ast.Statement, []string) {
 	abs, _ := filepath.Abs(path)
 	if seen[abs] {
 		return nil, nil // déjà importé
@@ -385,6 +510,7 @@ func loadFile(path string, seen, structNames map[string]bool) ([]ast.Statement, 
 	for n := range structNames {
 		p.RegisterStruct(n)
 	}
+	p.UseRegistry(reg)
 	prog := p.ParseProgram()
 	if errs := p.Errors(); len(errs) > 0 {
 		return nil, errs
@@ -394,7 +520,11 @@ func loadFile(path string, seen, structNames map[string]bool) ([]ast.Statement, 
 	var out []ast.Statement
 	for _, s := range prog.Statements {
 		if imp, ok := s.(*ast.ImportStatement); ok {
-			sub, errs := loadFile(filepath.Join(dir, imp.Path), seen, structNames)
+			ipath, err := resolveImport(dir, imp.Path)
+			if err != nil {
+				return nil, []string{err.Error()}
+			}
+			sub, errs := loadModule(ipath, imp.Alias, seen, structNames, reg)
 			if len(errs) > 0 {
 				return nil, errs
 			}
@@ -448,4 +578,67 @@ func reportErrors(title string, errs []string) {
 	for _, e := range errs {
 		fmt.Fprintf(os.Stderr, "  - %s\n", e)
 	}
+}
+
+// SharedPragma : le fichier demande le mode partagé par une ligne
+// `// zix:shared` (programmes écrits avant le mode strict, comme zix.zix).
+func SharedPragma(path string) bool {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return sharedSource(string(src))
+}
+
+func sharedSource(src string) bool {
+	for _, l := range strings.Split(src, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "// zix:shared") {
+			return true
+		}
+	}
+	return false
+}
+
+// migrateFile : un programme écrit pour le mode partagé. S'il passe le mode
+// strict, rien à faire ; sinon, s'il passe le mode partagé, la ligne
+// `// zix:shared` est ajoutée en tête (et les points à porter sont listés).
+func migrateFile(path, src string, program *ast.Program, own *ownership.Checker) int {
+	if !own.Strict {
+		fmt.Println("already in shared mode (// zix:shared): nothing to do.")
+		return 0
+	}
+	if own.Check(program) {
+		fmt.Println("OK: the program is valid in strict mode, nothing to change.")
+		return 0
+	}
+	strictErrs := own.Errors()
+	// Le mode partagé est vérifié sur un programme rechargé (le strict réécrit).
+	names := map[string]bool{}
+	collectStructNames(path, map[string]bool{}, names)
+	stmts, errs := loadFile(path, map[string]bool{}, names)
+	if len(errs) > 0 {
+		reportErrors("Syntax errors", errs)
+		return 1
+	}
+	if sh := ownership.New(); !sh.Check(&ast.Program{Statements: stmts}) {
+		reportErrors("Ownership errors (also in shared mode)", sh.Errors())
+		return 1
+	}
+	lines := strings.SplitAfter(src, "\n")
+	at := 0
+	if len(lines) > 0 && strings.HasPrefix(lines[0], "#!") {
+		at = 1 // après le shebang
+	}
+	pragma := "// zix:shared — values may be shared between variables (zix -migrate)\n"
+	out := strings.Join(lines[:at], "") + pragma + strings.Join(lines[at:], "")
+	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "cannot write %s: %v\n", path, err)
+		return 1
+	}
+	fmt.Printf("%s: added `// zix:shared` (the program relies on sharing).\n", path)
+	fmt.Println("To port it to strict mode instead, fix these points and remove the line:")
+	for _, e := range strictErrs {
+		fmt.Println("  - " + e)
+	}
+	return 0
 }

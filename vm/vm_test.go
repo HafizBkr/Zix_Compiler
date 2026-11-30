@@ -286,7 +286,7 @@ func TestVMTryCatch(t *testing.T) {
 		while true { try { break; } catch e { } }
 		try { var z = 1 / 0; } catch e { print(e); }
 		print(sortie(), "fin");
-	`, "2\npris: line 4: zéro\npris: line 5: index out of bounds: 7 (size 2)\nline 12: division by zero\n42 fin\n")
+	`, "2\npris: zéro\npris: index out of bounds: 7 (size 2)\ndivision by zero\n42 fin\n")
 }
 
 // Flottants, chaînes accentuées, maps, switch, bibliothèque standard, et les

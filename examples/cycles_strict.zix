@@ -1,0 +1,16 @@
+// Fermeture récursive (elle capture la variable qui la contient) créée dans
+// une boucle : sans ramasse-miettes, le collecteur de cycles du runtime C
+// rend chaque paire fermeture <-> cellule.
+
+var total = 0;
+var i = 0;
+while i < 100000 {
+    var fact = func(n int) int { return 1; };
+    fact = func(n int) int {
+        if n < 2 { return 1; }
+        return n * fact(n - 1);
+    };
+    total = total + fact(i % 10);
+    i = i + 1;
+}
+print("total =", total);

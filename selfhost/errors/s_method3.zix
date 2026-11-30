@@ -1,0 +1,5 @@
+// Méthodes de même nom, nombres de paramètres différents.
+struct P { x int }
+struct Q { y int }
+func (p P) montrer() { print(p.x); }
+func (q Q) montrer(n int) { print(q.y + n); }

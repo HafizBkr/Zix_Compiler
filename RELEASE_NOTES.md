@@ -1,5 +1,24 @@
 # Notes de version — Zix
 
+## v1.10.0 — 2026-11-30
+
+Rendre Zix plus utilisable au quotidien.
+
+- **Méthodes** : `x.f(a)` est l'appel `f(x, a)` (syntaxe d'appel uniforme), avec
+  les fonctions de l'utilisateur comme avec les builtins
+  (`"zix".upper()`, `liste.sort().len()`).
+- **Modules avec espace de noms** : `import "geo.zix" as geo;` puis
+  `geo.aire(2.0)` ; les noms du module ne collisionnent plus avec ceux du
+  programme.
+- **Bibliothèque** : `exec(cmd)`, `date(ts)`, `sleep(ms)`.
+- Les cinq moteurs (interpréteur, VM, Go, C, `zix.zix`) donnent la même
+  sortie ; les nouveautés sont dans le banc d'essai `selfhost/full.zix`.
+- **README corrigée** : la mémoire est gérée par un ramasse-miettes ; l'analyse
+  d'ownership est une vérification partielle à la compilation, pas la gestion
+  mémoire sans ramasse-miettes de Rust.
+
+---
+
 ## v1.9.0 — 2026-11-30
 
 Tout est complet : les quatre backends couvrent tout le langage, et Zix se
@@ -1014,3 +1033,46 @@ go run . -drops <fichier.zix>     # trace les libérations (drop)
 - Boucles `while` / `for`, indexation de tableaux.
 - Inférence du type de retour des fonctions.
 - Drop récursif (en profondeur) des tableaux.
+
+## v1.11.0
+
+- Typage plus strict (types de retour, arguments, return, réaffectations) ; erreurs du checker avec numéro de ligne ; `push(a, x);` seul est signalé.
+- Vraies méthodes `func (r Type) nom(...)`, choisies selon le type à l'exécution ; builtin `type_name`.
+- Pile d'appels affichée pour une erreur non rattrapée ; dans un `catch`, le message n'a plus le préfixe `line N:`.
+- Emprunts : ré-emprunt d'un paramètre `ref mut` ; erreur claire quand `ref` manque à l'appel.
+- Bibliothèque : `path_join/base/dir/ext`, `mkdir`, `remove`, `date_format`, `parse_flags`, `starts_with`, `ends_with`, `is_dir`, `matches`, `json_pretty`.
+- Paquets : `zix get <url>`, `zix.mod`, `import "nom" as m;`.
+- Outils : serveur de langage `zix-lsp` et client VS Code ; documentation en anglais.
+- Plans de conception : génériques/interfaces, concurrence, mémoire sans GC (`docs/design/`).
+
+## v1.12.0
+
+- Interfaces (satisfaction implicite, `implements`) et génériques `[T Contrainte]` : contraintes vérifiées à l'appel, `T` vérifié par le checker.
+- Concurrence : `spawn`, `channel`, `send`, `recv`, `close`, `yield` ; ordonnancement coopératif et déterministe, identique sur les 5 moteurs (coroutines ucontext dans le backend C, GC compris) ; une valeur envoyée à une tâche est déplacée.
+- Littéral `null` ; `select` sur plusieurs canaux ; canaux typés `channel[T]` / paramètres `chan[T]` (vérifiés par le checker et à l'exécution) ; backend C : piles de tâches de 8 Mo à la demande et débordement rattrapable.
+- Vrai parallélisme : `parallel_map(tableau, f)` sur tous les cœurs (fils d'exécution pour l'interpréteur, la VM et Go ; processus pour C), résultat déterministe ; aucune course de données détectée (`-race`).
+
+## v1.13.0
+
+- Mode strict `-strict` : propriété unique pour toute valeur non copiable (struct, map, tableau, chaîne, closure), aucun partage observable ; copies implicites quand le type est inconnu ; `clone(x)` (copie profonde, 5 moteurs) ; récepteurs de méthode `ref` / `ref mut` (natif et zix.zix), empruntés automatiquement en mode strict. Étape M1 de la mémoire sans GC.
+
+## v1.14.0
+
+- Mémoire sans GC (étapes M2 + M3) : `zix -strict -nogc -build -c` produit un binaire C sans ramasse-miettes ; les libérations sont insérées à la compilation (fin de portée, réaffectation, temporaires, return/break/continue, variables déplacées vidées). Vérifié par AddressSanitizer sur 17 programmes (`TestNoGC`) ; test de charge : 1,6 Mo au lieu de 13 Mo, 2× plus rapide.
+
+## v2.0.0
+
+Changement majeur de sémantique : **propriété unique par défaut**.
+
+- Mode strict par défaut sur tous les moteurs (natif et `selfhost/zix.zix`, dont le checker `check.zix` porte toutes les règles) ; `// zix:shared` ou `-shared` pour l'ancien mode partagé.
+- **Ramasse-miettes supprimé du runtime C** : libérations insérées à la compilation ; une erreur rattrapée libère les valeurs en cours ; tâches, canaux, `select`, `parallel_map` sans fuite ; mode partagé géré par comptage de références (zix.zix compilé en C).
+- Mesures (C, ancien GC → sans GC) : test de charge 0,16 s / 13 Mo → 0,08 s / 1,7 Mo ; concurrence 0,21 s / 14 Mo → 0,06 s / 2,2 Mo ; zix.zix -check zix.zix 0,09 s / 41 Mo → 0,05 s / 11 Mo ; fib(34) 0,06 s → 0,07 s.
+- AddressSanitizer : 24 programmes sans accès invalide ni fuite (`TestNoGC`).
+- Exemples portés (récepteurs `ref`/`ref mut`, `clone`).
+
+## v2.1.0 (en cours)
+
+- Cycles libérés dans le binaire C : détecteur synchrone (suppression d'essai, Bacon-Rajan), limité aux conteneurs dont le compteur baisse ; 100 000 cycles : 4,5 Mo au lieu de 276 Mo, ASan propre.
+- Moins de copies implicites en mode strict : déplacement à la dernière utilisation, `s.f = push(s.f, x)` en place (20 000 ajouts : 1,71 s → 0 s), extraction lue seulement sans copie.
+- `zix -migrate` et indications dans les erreurs d'ownership strictes.
+- La référence de test `examples/strict_errors/partage.out` est versionnée (elle était exclue par `*.out`).

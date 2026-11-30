@@ -8,6 +8,7 @@ package checker
 
 import (
 	"fmt"
+	"strings"
 
 	"hafizbkrcompiler/ast"
 	"hafizbkrcompiler/types"
@@ -18,10 +19,13 @@ type Checker struct {
 	scope     *types.Scope
 	errors    []string
 	inFunc    bool                       // sommes-nous dans le corps d'une fonction ? (pour return)
+	fnName    string                     // fonction en cours (pour vérifier ses return)
+	fnRet     types.Type                 // ... et son type de retour déclaré
 	loopDepth int                        // profondeur de boucle (pour break/continue)
 	builtins  map[string]int             // nom -> arité (-1 = variadique)
 	structs   map[string][]string        // nom de structure -> champs
 	enums     map[string]map[string]bool // nom d'énum -> membres
+	line      int                        // ligne courante (dernier nœud situé visité)
 }
 
 // New crée un checker avec la portée globale et les builtins connus.
@@ -40,7 +44,9 @@ func New() *Checker {
 			"random": 0, "random_int": 1, "now": 0, "getenv": 1, "exit": -1,
 			"format": -1, "json_parse": 1, "json_str": 1,
 			"exists": 1, "list_dir": 1, "match": 2, "find_all": 2, "http_get": 1,
-			"type_of": 1, "raise": 1,
+			"type_of": 1, "type_name": 1, "select": 1, "parallel_map": 2, "clone": 1, "spawn": -1, "channel": -1, "send": 2, "recv": 1, "close": 1, "yield": 0, "starts_with": 2, "ends_with": 2, "is_dir": 1, "matches": 2, "json_pretty": 1, "raise": 1, "exec": 1, "date": 1, "sleep": 1,
+			"path_join": 2, "path_base": 1, "path_dir": 1, "path_ext": 1,
+			"mkdir": 1, "remove": 1, "date_format": 2, "parse_flags": 1,
 		},
 		structs: map[string][]string{},
 		enums:   map[string]map[string]bool{},
@@ -52,7 +58,7 @@ func New() *Checker {
 func (c *Checker) Errors() []string { return c.errors }
 
 func (c *Checker) errorf(format string, args ...any) {
-	c.errors = append(c.errors, fmt.Sprintf(format, args...))
+	c.errors = append(c.errors, fmt.Sprintf("line %d: ", c.line)+fmt.Sprintf(format, args...))
 }
 
 // Check analyse un programme et renvoie true s'il est sémantiquement valide.
@@ -62,7 +68,7 @@ func (c *Checker) Check(prog *ast.Program) bool {
 	for _, stmt := range prog.Statements {
 		switch s := stmt.(type) {
 		case *ast.FunctionDeclaration:
-			c.scope.Define(types.Symbol{Name: s.Name, Type: types.Func, Arity: len(s.Parameters)})
+			c.scope.Define(funcSymbol(s))
 		case *ast.StructDeclaration:
 			c.structs[s.Name] = s.Fields
 		case *ast.EnumDeclaration:
@@ -75,25 +81,72 @@ func (c *Checker) Check(prog *ast.Program) bool {
 	return len(c.errors) == 0
 }
 
+// stmtLine : ligne d'une instruction qui en porte une (0 sinon). Miroir de
+// tc_stmt_line dans selfhost/check.zix.
+func stmtLine(stmt ast.Statement) int {
+	switch s := stmt.(type) {
+	case *ast.VariableDeclaration:
+		return s.Line
+	case *ast.AssignStatement:
+		return s.Line
+	case *ast.FieldAssignStatement:
+		return s.Line
+	case *ast.IndexAssignStatement:
+		return s.Line
+	case *ast.ReturnStatement:
+		return s.Line
+	case *ast.BreakStatement:
+		return s.Line
+	case *ast.ContinueStatement:
+		return s.Line
+	case *ast.WhileStatement:
+		return s.Line
+	case *ast.ForStatement:
+		return s.Line
+	case *ast.SwitchStatement:
+		return s.Line
+	}
+	return 0
+}
+
 func (c *Checker) checkStatement(stmt ast.Statement) {
+	line := stmtLine(stmt)
+	if line > 0 {
+		c.line = line
+	}
 	switch s := stmt.(type) {
 	case *ast.VariableDeclaration:
 		t := c.checkExpression(s.Value)
 		c.scope.Define(types.Symbol{Name: s.Name, Type: t})
 	case *ast.AssignStatement:
-		if _, ok := c.scope.Resolve(s.Name); !ok {
+		sym, ok := c.scope.Resolve(s.Name)
+		if !ok {
 			c.errorf("assignment to undeclared variable: %s", s.Name)
 		}
-		c.checkExpression(s.Value)
+		vt := c.checkExpression(s.Value)
+		c.line = line
+		// Une variable garde son type (un entier peut aller dans un flottant).
+		if ok && scalarType(sym.Type) && scalarType(vt) && vt != sym.Type &&
+			!(sym.Type == types.Float && vt == types.Int) {
+			c.errorf("cannot assign %s to %s (%s)", vt, s.Name, sym.Type)
+		}
 	case *ast.ReturnStatement:
 		if !c.inFunc {
 			c.errorf("'return' outside a function")
 		}
 		if s.Value != nil {
-			c.checkExpression(s.Value)
+			rt := c.checkExpression(s.Value)
+			c.line = line
+			if tp, ok := typeParam(c.fnRet); ok && scalarType(rt) {
+				c.errorf("%s must return %s, got %s", strings.TrimSuffix(c.fnName, "__g"), tp, rt)
+			} else if c.inFunc && scalarType(c.fnRet) && scalarType(rt) && rt != c.fnRet &&
+				!(c.fnRet == types.Float && rt == types.Int) {
+				c.errorf("%s must return %s, got %s", c.fnName, c.fnRet, rt)
+			}
 		}
 	case *ast.ExpressionStatement:
 		c.checkExpression(s.Expression)
+		c.checkUnusedPush(s.Expression)
 	case *ast.BreakStatement:
 		if c.loopDepth == 0 {
 			c.errorf("'break' outside a loop")
@@ -161,6 +214,26 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 	}
 }
 
+// checkUnusedPush : `push(a, x);` seul ne fait rien (les tableaux sont des
+// valeurs) ; il faut réaffecter le résultat.
+func (c *Checker) checkUnusedPush(e ast.Expression) {
+	call, ok := e.(*ast.CallExpression)
+	if !ok || call.Callee != "push" {
+		return
+	}
+	if _, shadowed := c.scope.Resolve("push"); shadowed {
+		return
+	}
+	c.line = call.Line
+	if len(call.Arguments) > 0 {
+		if id, ok := call.Arguments[0].(*ast.Identifier); ok {
+			c.errorf("result of push is unused (write %s = push(%s, ...))", id.Name, id.Name)
+			return
+		}
+	}
+	c.errorf("result of push is unused (assign the result)")
+}
+
 func (c *Checker) registerEnum(e *ast.EnumDeclaration) {
 	members := map[string]bool{}
 	for _, m := range e.Members {
@@ -172,11 +245,13 @@ func (c *Checker) registerEnum(e *ast.EnumDeclaration) {
 func (c *Checker) checkFunction(fn *ast.FunctionDeclaration) {
 	// S'assure que la fonction est visible dans sa propre portée (récursivité)
 	// même si elle est imbriquée.
-	c.scope.Define(types.Symbol{Name: fn.Name, Type: types.Func, Arity: len(fn.Parameters)})
+	c.scope.Define(funcSymbol(fn))
 
 	outerScope, outerInFunc := c.scope, c.inFunc
+	outerName, outerRet := c.fnName, c.fnRet
 	c.scope = types.NewEnclosedScope(outerScope)
 	c.inFunc = true
+	c.fnName, c.fnRet = fn.Name, declType(fn, fn.ReturnType)
 	for _, p := range fn.Parameters {
 		c.scope.Define(types.Symbol{Name: p.Name, Type: types.ParamType(p.Type)})
 	}
@@ -184,6 +259,7 @@ func (c *Checker) checkFunction(fn *ast.FunctionDeclaration) {
 		c.checkStatement(s)
 	}
 	c.scope, c.inFunc = outerScope, outerInFunc
+	c.fnName, c.fnRet = outerName, outerRet
 }
 
 func (c *Checker) checkBlock(b *ast.BlockStatement) {
@@ -207,12 +283,15 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 		return types.String
 	case *ast.BooleanLiteral:
 		return types.Bool
+	case *ast.NullLiteral:
+		return types.Unknown
 	case *ast.ArrayLiteral:
 		for _, el := range e.Elements {
 			c.checkExpression(el)
 		}
 		return types.Array
 	case *ast.Identifier:
+		c.line = e.Line
 		if sym, ok := c.scope.Resolve(e.Name); ok {
 			return sym.Type
 		}
@@ -236,19 +315,24 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 	case *ast.InfixExpression:
 		return c.checkInfix(e)
 	case *ast.CallExpression:
+		c.line = e.Line
 		return c.checkCall(e)
 	case *ast.IndexExpression:
+		c.line = e.Line
 		c.checkExpression(e.Left)
 		c.checkExpression(e.Index)
 		return types.Unknown // type d'élément non inféré dans cette version
 	case *ast.StructLiteral:
+		c.line = e.Line
 		c.checkStructLiteral(e)
 		return types.Unknown
 	case *ast.FunctionLiteral:
 		outer := c.scope
 		c.scope = types.NewEnclosedScope(outer)
 		wasInFunc := c.inFunc
+		outerName, outerRet := c.fnName, c.fnRet
 		c.inFunc = true
+		c.fnName, c.fnRet = "lambda", types.ParamType(e.ReturnType)
 		for _, p := range e.Parameters {
 			c.scope.Define(types.Symbol{Name: p.Name, Type: types.ParamType(p.Type)})
 		}
@@ -256,8 +340,10 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 			c.checkStatement(s)
 		}
 		c.scope, c.inFunc = outer, wasInFunc
+		c.fnName, c.fnRet = outerName, outerRet
 		return types.Func
 	case *ast.FieldAccess:
+		c.line = e.Line
 		// Cas énum : `Nom.MEMBRE` — on valide le membre, la cible n'est pas une variable.
 		if id, ok := e.Target.(*ast.Identifier); ok {
 			if members, ok := c.enums[id.Name]; ok {
@@ -336,12 +422,19 @@ func (c *Checker) checkInfix(e *ast.InfixExpression) types.Type {
 }
 
 func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
-	for _, a := range e.Arguments {
-		c.checkExpression(a)
+	argTypes := make([]types.Type, len(e.Arguments))
+	for k, a := range e.Arguments {
+		argTypes[k] = c.checkExpression(a)
 	}
 	if arity, ok := c.builtins[e.Callee]; ok {
 		if arity >= 0 && len(e.Arguments) != arity {
 			c.errorf("%s expects %d argument(s), got %d", e.Callee, arity, len(e.Arguments))
+		}
+		if t, ok := c.chanCall(e, argTypes); ok {
+			return t
+		}
+		if t, ok := builtinResult[e.Callee]; ok {
+			return t
 		}
 		return types.Unknown
 	}
@@ -363,5 +456,113 @@ func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
 	if sym.Arity > 0 && len(e.Arguments) != sym.Arity {
 		c.errorf("%s expects %d argument(s), got %d", e.Callee, sym.Arity, len(e.Arguments))
 	}
+	bound := map[types.Type]types.Type{} // paramètre de type -> type de l'argument
+	for k, pt := range sym.Params {
+		if tp, ok := typeParam(pt); ok && k < len(argTypes) && scalarType(argTypes[k]) {
+			if b, seen := bound[pt]; seen && b != argTypes[k] {
+				c.errorf("%s: %s cannot be both %s and %s", e.Callee, tp, b, argTypes[k])
+			}
+			bound[pt] = argTypes[k]
+		}
+		if k < len(argTypes) && strings.HasPrefix(string(pt), "chan[") &&
+			strings.HasPrefix(string(argTypes[k]), "chan[") && pt != argTypes[k] {
+			c.errorf("%s expects %s as argument %d, got %s", e.Callee, pt, k+1, argTypes[k])
+		}
+		if k < len(argTypes) && scalarType(pt) && scalarType(argTypes[k]) && argTypes[k] != pt &&
+			!(pt == types.Float && argTypes[k] == types.Int) {
+			c.errorf("%s expects %s as argument %d, got %s", e.Callee, pt, k+1, argTypes[k])
+		}
+	}
+	if _, ok := typeParam(sym.Ret); ok {
+		if b, seen := bound[sym.Ret]; seen {
+			return b
+		}
+		return types.Unknown
+	}
+	if sym.Ret != "" {
+		return sym.Ret
+	}
 	return types.Unknown
+}
+
+// chanCall : types des canaux typés (channel[T] = channel(n, "T")).
+func (c *Checker) chanCall(e *ast.CallExpression, argTypes []types.Type) (types.Type, bool) {
+	elemOf := func(t types.Type) (types.Type, bool) {
+		s, ok := strings.CutPrefix(string(t), "chan[")
+		if !ok {
+			return "", false
+		}
+		return types.Type(strings.TrimSuffix(s, "]")), true
+	}
+	switch e.Callee {
+	case "channel":
+		if len(e.Arguments) == 2 {
+			if s, ok := e.Arguments[1].(*ast.StringLiteral); ok {
+				return types.Type("chan[" + s.Value + "]"), true
+			}
+		}
+	case "send":
+		if len(argTypes) == 2 {
+			if el, ok := elemOf(argTypes[0]); ok && scalarType(el) && scalarType(argTypes[1]) && el != argTypes[1] {
+				c.errorf("send: channel of %s, got %s", el, argTypes[1])
+			}
+		}
+	case "recv":
+		if len(argTypes) == 1 {
+			if el, ok := elemOf(argTypes[0]); ok && scalarType(el) {
+				return el, true
+			}
+		}
+	case "select":
+		return types.Array, true
+	}
+	return "", false
+}
+
+// declType : type déclaré ; un paramètre de type T devient "type:T".
+func declType(fn *ast.FunctionDeclaration, t string) types.Type {
+	for _, tp := range fn.TypeParams {
+		if tp == t {
+			return types.Type("type:" + t)
+		}
+	}
+	return types.ParamType(t)
+}
+
+// typeParam : le type est-il un paramètre de type (et lequel) ?
+func typeParam(t types.Type) (string, bool) {
+	return strings.CutPrefix(string(t), "type:")
+}
+
+// funcSymbol : symbole d'une fonction déclarée (arité, types déclarés).
+func funcSymbol(fn *ast.FunctionDeclaration) types.Symbol {
+	sym := types.Symbol{Name: fn.Name, Type: types.Func, Arity: len(fn.Parameters),
+		Ret: declType(fn, fn.ReturnType)}
+	for _, p := range fn.Parameters {
+		sym.Params = append(sym.Params, declType(fn, p.Type))
+	}
+	return sym
+}
+
+// scalarType : types dont on vérifie la cohérence (les autres annotations,
+// comme un nom de struct, ne sont pas vérifiées).
+func scalarType(t types.Type) bool {
+	return t == types.Int || t == types.Float || t == types.String || t == types.Bool || t == types.Array
+}
+
+// builtinResult : type du résultat des builtins dont il est toujours le même.
+var builtinResult = map[string]types.Type{
+	"len": types.Int, "str": types.String, "int": types.Int, "float": types.Float,
+	"upper": types.String, "lower": types.String, "trim": types.String, "join": types.String,
+	"replace": types.String, "repeat": types.String, "chr": types.String, "format": types.String,
+	"read_file": types.String, "json_str": types.String, "date": types.String, "exec": types.String,
+	"contains": types.Bool, "has": types.Bool, "exists": types.Bool, "match": types.Bool,
+	"ord": types.Int, "now": types.Int, "random_int": types.Int, "floor": types.Int,
+	"ceil": types.Int, "round": types.Int, "sqrt": types.Float, "pow": types.Float,
+	"random": types.Float, "split": types.Array, "keys": types.Array, "range": types.Array,
+	"sort": types.Array, "push": types.Array, "read_lines": types.Array, "find_all": types.Array,
+	"list_dir": types.Array, "cli_args": types.Array, "type_of": types.String,
+	"type_name": types.String, "parallel_map": types.Array,
+	"json_pretty": types.String, "starts_with": types.Bool, "ends_with": types.Bool,
+	"is_dir": types.Bool, "matches": types.Bool,
 }

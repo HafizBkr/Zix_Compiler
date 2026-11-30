@@ -14,14 +14,20 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"hafizbkrcompiler/ast"
 	"hafizbkrcompiler/object"
+	"hafizbkrcompiler/sched"
 )
 
 // Singletons : évite d'allouer à chaque littéral booléen / null.
@@ -86,17 +92,41 @@ type Interpreter struct {
 	// pas revenir (les tests l'utilisent pour arrêter proprement le programme,
 	// la sortie restant dans le tampon).
 	ExitFunc func(code int)
+	// Caller (optionnel) appelle une valeur fonction propre au moteur (VM,
+	// runtime Go) : utilisé par spawn.
+	Caller func(fn object.Object, args []object.Object) object.Object
+	// ParallelCaller (optionnel) fournit, pour chaque fil de parallel_map, une
+	// fonction d'appel indépendante (VM, runtime Go).
+	ParallelCaller func() func(fn object.Object, args []object.Object) object.Object
 }
 
 // New crée un interpréteur. La sortie de `print` est capturée dans un buffer
 // récupérable via Output(), ce qui rend l'exécution testable.
 func New() *Interpreter {
+	sched.Reset() // nouveau programme : seule la tâche main existe
 	i := &Interpreter{
 		out:     &strings.Builder{},
 		structs: map[string][]string{},
 		enums:   map[string]map[string]bool{},
 		retVal:  &object.ReturnValue{},
 	}
+	i.initBuiltins()
+	return i
+}
+
+// worker : un interpréteur pour un fil de parallel_map (sortie, valeur de
+// retour et recyclage des portées à lui ; structures et réglages partagés).
+func (i *Interpreter) worker() *Interpreter {
+	w := &Interpreter{
+		out: &strings.Builder{}, structs: i.structs, enums: i.enums,
+		retVal: &object.ReturnValue{}, Args: i.Args, Caller: i.Caller,
+		ParallelCaller: i.ParallelCaller,
+	}
+	w.initBuiltins()
+	return w
+}
+
+func (i *Interpreter) initBuiltins() {
 	i.builtins = map[string]*object.Builtin{
 		"print":     {Name: "print", Fn: i.builtinPrint},
 		"len":       {Name: "len", Fn: builtinLen},
@@ -158,9 +188,36 @@ func New() *Interpreter {
 		"http_get": {Name: "http_get", Fn: builtinHTTPGet},
 		// --- réflexion & erreurs ---
 		"type_of": {Name: "type_of", Fn: builtinTypeOf},
-		"raise":   {Name: "raise", Fn: builtinRaise},
+		// --- système ---
+		"exec":  {Name: "exec", Fn: builtinExec},
+		"date":  {Name: "date", Fn: builtinDate},
+		"sleep": {Name: "sleep", Fn: builtinSleep},
+		"raise": {Name: "raise", Fn: builtinRaise},
+		// --- chemins, dossiers, dates formatées, options ---
+		"path_join":   {Name: "path_join", Fn: builtinPathJoin},
+		"path_base":   {Name: "path_base", Fn: builtinPathFn("path_base", filepath.Base)},
+		"path_dir":    {Name: "path_dir", Fn: builtinPathFn("path_dir", filepath.Dir)},
+		"path_ext":    {Name: "path_ext", Fn: builtinPathFn("path_ext", filepath.Ext)},
+		"mkdir":       {Name: "mkdir", Fn: builtinMkdir},
+		"remove":      {Name: "remove", Fn: builtinRemove},
+		"date_format": {Name: "date_format", Fn: builtinDateFormat},
+		"parse_flags": {Name: "parse_flags", Fn: builtinParseFlags},
+		"type_name":   {Name: "type_name", Fn: builtinTypeName},
+		"spawn":       {Name: "spawn", Fn: i.builtinSpawn},
+		"channel":     {Name: "channel", Fn: builtinChannel},
+		"send":        {Name: "send", Fn: builtinSend},
+		"recv":        {Name: "recv", Fn: builtinRecv},
+		"close":       {Name: "close", Fn: builtinClose},
+		"yield":       {Name: "yield", Fn: builtinYield},
+		"select":      {Name: "select", Fn: builtinSelect},
+		"starts_with": {Name: "starts_with", Fn: builtinStartsWith},
+		"ends_with":   {Name: "ends_with", Fn: builtinEndsWith},
+		"is_dir":      {Name: "is_dir", Fn: builtinIsDir},
+		"matches":     {Name: "matches", Fn: builtinMatches},
+		"json_pretty": {Name: "json_pretty", Fn: builtinJSONPretty},
 	}
-	return i
+	i.builtins["parallel_map"] = &object.Builtin{Name: "parallel_map", Fn: i.builtinParallelMap}
+	i.builtins["clone"] = &object.Builtin{Name: "clone", Fn: builtinClone}
 }
 
 func (i *Interpreter) builtinCliArgs(args ...object.Object) object.Object {
@@ -195,6 +252,9 @@ func (i *Interpreter) EvalLine(prog *ast.Program, env *object.Environment) objec
 }
 
 func (i *Interpreter) builtinPrint(args ...object.Object) object.Object {
+	if InParallel() {
+		return newError("print is not allowed in a parallel function")
+	}
 	parts := make([]string, len(args))
 	for j, a := range args {
 		parts[j] = a.Inspect()
@@ -932,6 +992,75 @@ func builtinJSONStr(args ...object.Object) object.Object {
 	return &object.String{Value: string(data)}
 }
 
+// builtinJSONPretty : comme json_str, indenté de 2 espaces.
+func builtinJSONPretty(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("json_pretty expects 1 argument")
+	}
+	v, err := objectToJSON(args[0])
+	if err != nil {
+		return newError("%v", err)
+	}
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return newError("json_pretty: %v", err)
+	}
+	return &object.String{Value: string(data)}
+}
+
+func twoStrings(name, what string, args []object.Object) (string, string, *object.Error) {
+	if len(args) != 2 {
+		return "", "", newError("%s expects 2 arguments (%s)", name, what)
+	}
+	a, ok1 := args[0].(*object.String)
+	b, ok2 := args[1].(*object.String)
+	if !ok1 || !ok2 {
+		return "", "", newError("%s expects two strings", name)
+	}
+	return a.Value, b.Value, nil
+}
+
+func builtinStartsWith(args ...object.Object) object.Object {
+	s, p, e := twoStrings("starts_with", "string, prefix", args)
+	if e != nil {
+		return e
+	}
+	return boolToObj(strings.HasPrefix(s, p))
+}
+
+func builtinEndsWith(args ...object.Object) object.Object {
+	s, p, e := twoStrings("ends_with", "string, suffix", args)
+	if e != nil {
+		return e
+	}
+	return boolToObj(strings.HasSuffix(s, p))
+}
+
+// builtinMatches : comme match, mais la chaîne d'abord (s.matches(motif)).
+func builtinMatches(args ...object.Object) object.Object {
+	s, pat, e := twoStrings("matches", "string, pattern", args)
+	if e != nil {
+		return e
+	}
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return newError("matches: invalid pattern: %v", err)
+	}
+	return boolToObj(re.MatchString(s))
+}
+
+func builtinIsDir(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("is_dir expects 1 argument")
+	}
+	path, ok := args[0].(*object.String)
+	if !ok {
+		return newError("is_dir expects a string")
+	}
+	st, err := os.Stat(path.Value)
+	return boolToObj(err == nil && st.IsDir())
+}
+
 // --- Réflexion & erreurs ----------------------------------------------------
 
 // builtinTypeOf renvoie le nom du type dynamique d'une valeur :
@@ -963,8 +1092,436 @@ func builtinTypeOf(args ...object.Object) object.Object {
 	case *object.Function, *object.Builtin, *object.CompiledFunction, *object.Closure,
 		*object.NativeFunction:
 		name = "func"
+	case *sched.Chan:
+		name = "chan"
 	}
 	return &object.String{Value: name}
+}
+
+// StripLine retire le préfixe « line N: » d'un message d'erreur : la variable
+// d'un catch reçoit le message seul (le préfixe sert à l'erreur non rattrapée).
+func StripLine(msg string) string {
+	if !strings.HasPrefix(msg, "line ") {
+		return msg
+	}
+	k := 5
+	for k < len(msg) && msg[k] >= '0' && msg[k] <= '9' {
+		k++
+	}
+	if k > 5 && strings.HasPrefix(msg[k:], ": ") {
+		return msg[k+2:]
+	}
+	return msg
+}
+
+// --- concurrence (voir le paquet sched) ---------------------------------------
+
+func init() {
+	// Ligne courante et pile d'appels sont propres à chaque tâche.
+	sched.Register(sched.Hook{
+		Save: func() any { return [2]any{curLine, callStack} },
+		Restore: func(v any) {
+			st := v.([2]any)
+			curLine, callStack = st[0].(int), st[1].([]callFrame)
+		},
+		Init: func() { callStack = nil },
+	})
+}
+
+// schedErr convertit une erreur de l'ordonnanceur en erreur Zix.
+func schedErr(err error) object.Object { return newError("%s", err.Error()) }
+
+// CallValue appelle une valeur fonction (spawn) ; Caller (VM, runtime Go)
+// prend en charge les fonctions que l'interpréteur ne connaît pas.
+func (i *Interpreter) CallValue(fn object.Object, args []object.Object) object.Object {
+	if f, ok := fn.(*object.Function); ok {
+		if len(args) != len(f.Parameters) {
+			return newError("spawn: function expects %d argument(s), got %d", len(f.Parameters), len(args))
+		}
+		local := object.NewEnclosed(f.Env)
+		for k, p := range f.Parameters {
+			local.Set(p, args[k])
+		}
+		res := i.execScope(f.Body.Statements, local)
+		if rv, ok := res.(*object.ReturnValue); ok {
+			return rv.Value
+		}
+		return res
+	}
+	if b, ok := fn.(*object.Builtin); ok {
+		return b.Fn(args...)
+	}
+	if i.Caller != nil {
+		return i.Caller(fn, args)
+	}
+	return newError("spawn expects a function")
+}
+
+// spawn(f, args...) : lance f(args...) dans une nouvelle tâche.
+func (i *Interpreter) builtinSpawn(args ...object.Object) object.Object {
+	if InParallel() {
+		return newError("spawn is not allowed in a parallel function")
+	}
+	if len(args) < 1 {
+		return newError("spawn expects a function")
+	}
+	fn, rest := args[0], append([]object.Object(nil), args[1:]...)
+	want := -1
+	switch f := fn.(type) {
+	case *object.Function:
+		want = len(f.Parameters)
+	case *object.Closure:
+		want = f.Fn.NumParams
+	case *object.CompiledFunction:
+		want = f.NumParams
+	case *object.NativeFunction:
+		want = len(f.Params)
+	default:
+		return newError("spawn expects a function")
+	}
+	if want != len(rest) {
+		return newError("spawn: function expects %d argument(s), got %d", want, len(rest))
+	}
+	sched.Spawn(func() error {
+		if e, ok := i.CallValue(fn, rest).(*object.Error); ok {
+			return sched.Failure{Msg: StripLine(e.Message)}
+		}
+		return nil
+	})
+	return NULL
+}
+
+// select(canaux) : [indice, valeur] du premier canal qui donne une valeur.
+func builtinSelect(args ...object.Object) object.Object {
+	if InParallel() {
+		return newError("select is not allowed in a parallel function")
+	}
+	if len(args) != 1 {
+		return newError("select expects 1 argument(s), got %d", len(args))
+	}
+	arr, ok := args[0].(*object.Array)
+	if !ok {
+		return newError("select expects an array of channels")
+	}
+	chans := make([]*sched.Chan, len(arr.Elements))
+	for k, e := range arr.Elements {
+		c, ok := e.(*sched.Chan)
+		if !ok {
+			return newError("select expects an array of channels")
+		}
+		chans[k] = c
+	}
+	idx, v, err := sched.Select(chans)
+	if err != nil {
+		return schedErr(err)
+	}
+	if v == nil {
+		v = NULL
+	}
+	return &object.Array{Elements: []object.Object{makeInt(int64(idx)), v}}
+}
+
+// channel([capacité [, type]]) ; channel[T](n) s'écrit channel(n, "T").
+func builtinChannel(args ...object.Object) object.Object {
+	if len(args) > 2 {
+		return newError("channel expects 0 to 2 arguments (capacity, type)")
+	}
+	elem := ""
+	if len(args) == 2 {
+		t, ok := args[1].(*object.String)
+		if !ok {
+			return newError("channel type must be a string")
+		}
+		elem = t.Value
+		args = args[:1]
+	}
+	capacity := 0
+	if len(args) == 1 {
+		n, ok := args[0].(*object.Integer)
+		if !ok || n.Value < 0 {
+			return newError("channel capacity must be a non-negative integer")
+		}
+		capacity = int(n.Value)
+	}
+	c := sched.NewChan(capacity)
+	c.Elem = elem
+	return c
+}
+
+func chanArg(name string, args []object.Object, n int) (*sched.Chan, object.Object) {
+	if len(args) != n {
+		return nil, newError("%s expects %d argument(s), got %d", name, n, len(args))
+	}
+	c, ok := args[0].(*sched.Chan)
+	if !ok {
+		return nil, newError("%s expects a channel", name)
+	}
+	return c, nil
+}
+
+func builtinSend(args ...object.Object) object.Object {
+	if InParallel() {
+		return newError("send is not allowed in a parallel function")
+	}
+	c, err := chanArg("send", args, 2)
+	if err != nil {
+		return err
+	}
+	if c.Elem != "" {
+		want := c.Elem
+		if strings.HasPrefix(want, "chan[") {
+			want = "chan"
+		}
+		if t := builtinTypeName(args[1]).(*object.String).Value; t != want {
+			return newError("send: channel of %s, got %s", c.Elem, t)
+		}
+	}
+	if e := sched.Send(c, args[1]); e != nil {
+		return schedErr(e)
+	}
+	return NULL
+}
+
+func builtinRecv(args ...object.Object) object.Object {
+	if InParallel() {
+		return newError("recv is not allowed in a parallel function")
+	}
+	c, err := chanArg("recv", args, 1)
+	if err != nil {
+		return err
+	}
+	v, e := sched.Recv(c)
+	if e != nil {
+		return schedErr(e)
+	}
+	if v == nil {
+		return NULL
+	}
+	return v
+}
+
+func builtinClose(args ...object.Object) object.Object {
+	if InParallel() {
+		return newError("close is not allowed in a parallel function")
+	}
+	c, err := chanArg("close", args, 1)
+	if err != nil {
+		return err
+	}
+	if e := sched.Close(c); e != nil {
+		return schedErr(e)
+	}
+	return NULL
+}
+
+func builtinYield(args ...object.Object) object.Object {
+	if InParallel() {
+		return newError("yield is not allowed in a parallel function")
+	}
+	if len(args) != 0 {
+		return newError("yield expects 0 argument(s), got %d", len(args))
+	}
+	if e := sched.Yield(); e != nil {
+		return schedErr(e)
+	}
+	return NULL
+}
+
+// --- parallélisme -----------------------------------------------------------
+
+// parallelDepth > 0 : des fonctions s'exécutent dans parallel_map. print,
+// spawn et les canaux y sont interdits, la pile d'appels n'y est pas suivie.
+var parallelDepth atomic.Int32
+
+// InParallel : sommes-nous dans une fonction de parallel_map ?
+func InParallel() bool { return parallelDepth.Load() > 0 }
+
+// paramCount : nombre de paramètres d'une valeur fonction (-1 : builtin,
+// -2 : pas une fonction).
+func paramCount(fn object.Object) int {
+	switch f := fn.(type) {
+	case *object.Function:
+		return len(f.Parameters)
+	case *object.Closure:
+		return f.Fn.NumParams
+	case *object.CompiledFunction:
+		return f.NumParams
+	case *object.NativeFunction:
+		return len(f.Params)
+	case *object.Builtin:
+		return -1
+	}
+	return -2
+}
+
+// IsData : la valeur peut sortir d'une fonction parallèle (ni fonction ni canal).
+func IsData(o object.Object) bool {
+	switch v := o.(type) {
+	case *object.Array:
+		for _, e := range v.Elements {
+			if !IsData(e) {
+				return false
+			}
+		}
+	case *object.Map:
+		for _, k := range v.KeyOrder {
+			if !IsData(v.Pairs[k]) {
+				return false
+			}
+		}
+	case *object.Struct:
+		for _, f := range v.FieldNames {
+			if !IsData(v.Fields[f]) {
+				return false
+			}
+		}
+	case *object.Function, *object.Closure, *object.CompiledFunction, *object.NativeFunction,
+		*object.Builtin, *sched.Chan:
+		return false
+	}
+	return true
+}
+
+// parallel_map(tableau, f) : [f(x) pour x dans tableau], calculé sur plusieurs
+// cœurs. f doit être pure (ni print, ni spawn, ni canaux) ; résultat dans
+// l'ordre ; en cas d'erreurs, celle du plus petit indice.
+func (i *Interpreter) builtinParallelMap(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("parallel_map expects 2 argument(s), got %d", len(args))
+	}
+	arr, ok := args[0].(*object.Array)
+	if !ok {
+		return newError("parallel_map expects an array")
+	}
+	fn := args[1]
+	if pc := paramCount(fn); pc != 1 && pc != -1 {
+		return newError("parallel_map expects a function with 1 parameter")
+	}
+	items := append([]object.Object(nil), arr.Elements...)
+	n := len(items)
+	results := make([]object.Object, n)
+	errs := make([]string, n)
+	failed := make([]bool, n)
+	run := func(call func(object.Object, []object.Object) object.Object, k int) {
+		r := call(fn, []object.Object{items[k]})
+		if e, ok := r.(*object.Error); ok {
+			failed[k], errs[k] = true, StripLine(e.Message)
+		} else if !IsData(r) {
+			failed[k], errs[k] = true, "a parallel function must return data"
+		} else {
+			results[k] = r
+		}
+	}
+	savedLine := 0
+	if !InParallel() {
+		savedLine = curLine
+	}
+	workers := runtime.NumCPU()
+	if workers > n {
+		workers = n
+	}
+	nested := InParallel()
+	parallelDepth.Add(1)
+	object.Parallel.Add(1)
+	if workers <= 1 || nested { // en séquence (même résultat)
+		call := i.CallValue
+		if i.ParallelCaller != nil {
+			call = i.ParallelCaller()
+		}
+		for k := 0; k < n; k++ {
+			if run(call, k); failed[k] {
+				break
+			}
+		}
+	} else {
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			var call func(object.Object, []object.Object) object.Object
+			if i.ParallelCaller != nil {
+				call = i.ParallelCaller()
+			} else {
+				call = i.worker().CallValue
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					k := int(next.Add(1) - 1)
+					if k >= n {
+						return
+					}
+					run(call, k)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	object.Parallel.Add(-1)
+	parallelDepth.Add(-1)
+	if !nested {
+		curLine = savedLine
+	}
+	for k := 0; k < n; k++ {
+		if failed[k] {
+			return newError("parallel_map: %s", errs[k])
+		}
+	}
+	return &object.Array{Elements: results}
+}
+
+// clone(v) : copie profonde (tableaux, maps, structs) ; les chaînes sont
+// immuables, les fonctions et canaux sont partagés.
+func builtinClone(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("clone expects 1 argument(s), got %d", len(args))
+	}
+	return CloneValue(args[0])
+}
+
+// CloneValue copie profondément v.
+func CloneValue(v object.Object) object.Object {
+	switch x := v.(type) {
+	case *object.Reference:
+		return CloneValue(x.Deref())
+	case *object.Pointer:
+		return CloneValue(*x.Elem)
+	case *object.Array:
+		out := make([]object.Object, len(x.Elements))
+		for k, e := range x.Elements {
+			out[k] = CloneValue(e)
+		}
+		return &object.Array{Elements: out}
+	case *object.Map:
+		m := &object.Map{KeyOrder: append([]string(nil), x.KeyOrder...), Pairs: make(map[string]object.Object, len(x.Pairs))}
+		for k, e := range x.Pairs {
+			m.Pairs[k] = CloneValue(e)
+		}
+		return m
+	case *object.Struct:
+		s := &object.Struct{TypeName: x.TypeName, FieldNames: x.FieldNames, Fields: make(map[string]object.Object, len(x.Fields))}
+		for k, e := range x.Fields {
+			s.Fields[k] = CloneValue(e)
+		}
+		return s
+	}
+	return v
+}
+
+// builtinTypeName : nom du struct d'une valeur structure, sinon comme type_of
+// (sert à choisir la méthode d'un type).
+func builtinTypeName(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("type_name expects 1 argument")
+	}
+	v := args[0]
+	if r, ok := v.(*object.Reference); ok {
+		v = r.Deref()
+	}
+	if s, ok := v.(*object.Struct); ok {
+		return &object.String{Value: s.TypeName}
+	}
+	return builtinTypeOf(v)
 }
 
 // builtinRaise lève une erreur d'exécution (rattrapable par try/catch).
@@ -975,7 +1532,179 @@ func builtinRaise(args ...object.Object) object.Object {
 	return newError("%s", args[0].Inspect())
 }
 
+// --- Commandes, dates ---------------------------------------------------------
+
+// builtinExec lance une commande shell et renvoie sa sortie standard.
+func builtinExec(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("exec expects 1 argument (command)")
+	}
+	cmd, ok := args[0].(*object.String)
+	if !ok {
+		return newError("exec expects a string")
+	}
+	out, err := exec.Command("sh", "-c", cmd.Value).Output()
+	if err != nil {
+		return newError("exec: %v", err)
+	}
+	return &object.String{Value: string(out)}
+}
+
+// builtinDate formate un horodatage Unix : "AAAA-MM-JJ HH:MM:SS" (UTC).
+func builtinDate(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("date expects 1 argument (timestamp)")
+	}
+	ts, ok := args[0].(*object.Integer)
+	if !ok {
+		return newError("date expects an integer")
+	}
+	return &object.String{Value: time.Unix(ts.Value, 0).UTC().Format("2006-01-02 15:04:05")}
+}
+
+func builtinSleep(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("sleep expects 1 argument (milliseconds)")
+	}
+	ms, ok := args[0].(*object.Integer)
+	if !ok {
+		return newError("sleep expects an integer")
+	}
+	time.Sleep(time.Duration(ms.Value) * time.Millisecond)
+	return NULL
+}
+
+// builtinDateFormat formate un horodatage Unix (UTC) avec un sous-ensemble de
+// strftime : %Y %m %d %H %M %S %% ; tout autre caractère est recopié tel quel.
+func builtinDateFormat(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("date_format expects 2 arguments (timestamp, format)")
+	}
+	ts, ok1 := args[0].(*object.Integer)
+	f, ok2 := args[1].(*object.String)
+	if !ok1 || !ok2 {
+		return newError("date_format expects an integer and a string")
+	}
+	t := time.Unix(ts.Value, 0).UTC()
+	var b strings.Builder
+	s := f.Value
+	for k := 0; k < len(s); k++ {
+		if s[k] != '%' || k+1 >= len(s) {
+			b.WriteByte(s[k])
+			continue
+		}
+		k++
+		switch s[k] {
+		case 'Y':
+			fmt.Fprintf(&b, "%04d", t.Year())
+		case 'm':
+			fmt.Fprintf(&b, "%02d", int(t.Month()))
+		case 'd':
+			fmt.Fprintf(&b, "%02d", t.Day())
+		case 'H':
+			fmt.Fprintf(&b, "%02d", t.Hour())
+		case 'M':
+			fmt.Fprintf(&b, "%02d", t.Minute())
+		case 'S':
+			fmt.Fprintf(&b, "%02d", t.Second())
+		case '%':
+			b.WriteByte('%')
+		default: // directive inconnue : recopiée telle quelle
+			b.WriteByte('%')
+			b.WriteByte(s[k])
+		}
+	}
+	return &object.String{Value: b.String()}
+}
+
+// builtinParseFlags analyse des options de ligne de commande :
+// --nom=valeur -> "nom": "valeur", --nom -> "nom": true, le reste dans "_".
+func builtinParseFlags(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("parse_flags expects 1 argument (array)")
+	}
+	arr, ok := args[0].(*object.Array)
+	if !ok {
+		return newError("parse_flags expects an array of strings")
+	}
+	m := object.NewMap()
+	m.Put("_", NULL) // "_" en premier
+	var rest []object.Object
+	for _, e := range arr.Elements {
+		s, ok := e.(*object.String)
+		if !ok {
+			return newError("parse_flags expects an array of strings")
+		}
+		if len(s.Value) > 2 && strings.HasPrefix(s.Value, "--") {
+			if name, val, found := strings.Cut(s.Value[2:], "="); found {
+				m.Put(name, &object.String{Value: val})
+			} else {
+				m.Put(name, TRUE)
+			}
+			continue
+		}
+		rest = append(rest, s)
+	}
+	m.Put("_", &object.Array{Elements: rest})
+	return m
+}
+
+// --- Chemins ------------------------------------------------------------------
+
+func builtinPathJoin(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("path_join expects 2 arguments")
+	}
+	a, ok1 := args[0].(*object.String)
+	b, ok2 := args[1].(*object.String)
+	if !ok1 || !ok2 {
+		return newError("path_join expects two strings")
+	}
+	return &object.String{Value: filepath.Join(a.Value, b.Value)}
+}
+
+func builtinPathFn(name string, fn func(string) string) func(...object.Object) object.Object {
+	return func(args ...object.Object) object.Object {
+		if len(args) != 1 {
+			return newError("%s expects 1 argument", name)
+		}
+		p, ok := args[0].(*object.String)
+		if !ok {
+			return newError("%s expects a string", name)
+		}
+		return &object.String{Value: fn(p.Value)}
+	}
+}
+
 // --- Système de fichiers ----------------------------------------------------
+
+func builtinMkdir(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("mkdir expects 1 argument (path)")
+	}
+	path, ok := args[0].(*object.String)
+	if !ok {
+		return newError("mkdir expects a string")
+	}
+	if err := os.MkdirAll(path.Value, 0o755); err != nil {
+		return newError("mkdir: %v", err)
+	}
+	return NULL
+}
+
+func builtinRemove(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("remove expects 1 argument (path)")
+	}
+	path, ok := args[0].(*object.String)
+	if !ok {
+		return newError("remove expects a string")
+	}
+	if err := os.RemoveAll(path.Value); err != nil {
+		return newError("remove: %v", err)
+	}
+	return NULL
+}
 
 func builtinExists(args ...object.Object) object.Object {
 	if len(args) != 1 {
@@ -1261,6 +1990,9 @@ func declaresVars(stmts []ast.Statement) bool {
 // blockDeclares : declaresVars mémoïsé sur le bloc.
 func blockDeclares(b *ast.BlockStatement) bool {
 	if b.Decl == 0 {
+		if object.Parallel.Load() > 0 { // pas de mémo partagé entre fils
+			return declaresVars(b.Statements)
+		}
 		b.Decl = 2
 		if declaresVars(b.Statements) {
 			b.Decl = 1
@@ -1338,7 +2070,7 @@ func (i *Interpreter) eval(node ast.Node, env *object.Environment) object.Object
 
 	// Instructions
 	case *ast.VariableDeclaration:
-		curLine = n.Line
+		setLine(n.Line)
 		val := i.eval(n.Value, env)
 		if isError(val) {
 			return val
@@ -1347,7 +2079,7 @@ func (i *Interpreter) eval(node ast.Node, env *object.Environment) object.Object
 		i.markMovedIfIdent(n.Value, env) // la source perd la propriété si Move
 		return NULL
 	case *ast.AssignStatement:
-		curLine = n.Line
+		setLine(n.Line)
 		val := i.eval(n.Value, env)
 		if isError(val) {
 			return val
@@ -1415,17 +2147,17 @@ func (i *Interpreter) eval(node ast.Node, env *object.Environment) object.Object
 	case *ast.IfStatement:
 		return i.evalIf(n, env)
 	case *ast.WhileStatement:
-		curLine = n.Line
+		setLine(n.Line)
 		return i.evalWhile(n, env)
 	case *ast.ForStatement:
-		curLine = n.Line
+		setLine(n.Line)
 		return i.evalFor(n, env)
 	case *ast.TryStatement:
 		res := i.execScope(n.Body.Statements, object.NewEnclosed(env))
 		if err, ok := res.(*object.Error); ok {
 			child := object.NewEnclosed(env)
 			if n.ErrVar != "" {
-				child.Set(n.ErrVar, &object.String{Value: err.Message})
+				child.Set(n.ErrVar, &object.String{Value: StripLine(err.Message)})
 			}
 			return i.execScope(n.Handler.Statements, child)
 		}
@@ -1445,10 +2177,10 @@ func (i *Interpreter) eval(node ast.Node, env *object.Environment) object.Object
 		i.enums[n.Name] = members
 		return NULL
 	case *ast.FieldAssignStatement:
-		curLine = n.Line
+		setLine(n.Line)
 		return i.evalFieldAssign(n, env)
 	case *ast.IndexAssignStatement:
-		curLine = n.Line
+		setLine(n.Line)
 		return i.evalIndexAssign(n, env)
 
 	// Expressions
@@ -1457,6 +2189,9 @@ func (i *Interpreter) eval(node ast.Node, env *object.Environment) object.Object
 			return n.Cached.(object.Object)
 		}
 		v := makeInt(n.Value)
+		if object.Parallel.Load() > 0 {
+			return v
+		}
 		n.Cached = v // un littéral est constant : on le boxe une seule fois
 		return v
 	case *ast.FloatLiteral:
@@ -1464,17 +2199,23 @@ func (i *Interpreter) eval(node ast.Node, env *object.Environment) object.Object
 			return n.Cached.(object.Object)
 		}
 		v := &object.Float{Value: n.Value}
-		n.Cached = v
+		if object.Parallel.Load() == 0 { // pas de cache partagé entre fils
+			n.Cached = v
+		}
 		return v
 	case *ast.StringLiteral:
 		if n.Cached != nil {
 			return n.Cached.(object.Object)
 		}
 		v := &object.String{Value: n.Value}
-		n.Cached = v
+		if object.Parallel.Load() == 0 { // pas de cache partagé entre fils
+			n.Cached = v
+		}
 		return v
 	case *ast.BooleanLiteral:
 		return boolToObj(n.Value)
+	case *ast.NullLiteral:
+		return NULL
 	case *ast.Identifier:
 		return i.evalIdentifier(n, env)
 	case *ast.FunctionLiteral:
@@ -1487,8 +2228,14 @@ func (i *Interpreter) eval(node ast.Node, env *object.Environment) object.Object
 			Poolable: canPool(n.Body.Statements),
 		}
 	case *ast.BorrowExpression:
-		if _, ok := env.Get(n.Name); !ok {
+		v, ok := env.Get(n.Name)
+		if !ok {
 			return newError("emprunt d'une undefined variable: %s", n.Name)
+		}
+		// Ré-emprunt : la variable contient déjà un emprunt (paramètre ref
+		// transmis plus loin) -> on transmet cet emprunt, comme la VM.
+		if r, ok := v.(*object.Reference); ok {
+			return r
 		}
 		return &object.Reference{Env: env, Name: n.Name, Mutable: n.Mutable}
 	case *ast.ArrayLiteral:
@@ -1520,7 +2267,7 @@ func (i *Interpreter) eval(node ast.Node, env *object.Environment) object.Object
 		}
 		return i.evalInfix(n.Operator, left, right)
 	case *ast.IndexExpression:
-		curLine = n.Line
+		setLine(n.Line)
 		left := i.eval(n.Left, env)
 		if isError(left) {
 			return left
@@ -1556,7 +2303,7 @@ func (i *Interpreter) eval(node ast.Node, env *object.Environment) object.Object
 		}
 		return v
 	case *ast.CallExpression:
-		curLine = n.Line
+		setLine(n.Line)
 		return i.evalCall(n, env)
 	}
 
@@ -1998,7 +2745,14 @@ func (i *Interpreter) evalCall(n *ast.CallExpression, env *object.Environment) o
 			i.markMovedIfIdent(n.Arguments[idx], env) // move (no-op hors -drops)
 			local.Set(p, v)
 		}
+		tracked := parallelDepth.Load() == 0 // pile non suivie dans parallel_map
+		if tracked {
+			callStack = append(callStack, callFrame{name: n.Callee, line: n.Line})
+		}
 		result := i.execScope(fn.Body.Statements, local)
+		if tracked {
+			callStack = callStack[:len(callStack)-1]
+		}
 		out := result
 		if rv, ok := result.(*object.ReturnValue); ok {
 			out = rv.Value // déballe la valeur de retour
@@ -2180,6 +2934,30 @@ func isError(o object.Object) bool {
 	return ok
 }
 
+// callStack : fonctions en cours d'exécution (nom, ligne de l'appel), pour la
+// pile affichée avec une erreur non rattrapée.
+type callFrame struct {
+	name string
+	line int
+}
+
+var callStack []callFrame
+
+// stackTrace décrit la pile, de l'appel le plus profond au programme principal.
+func stackTrace() string {
+	if len(callStack) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	line := curLine
+	for k := len(callStack) - 1; k >= 0; k-- {
+		fmt.Fprintf(&b, "  in %s, line %d\n", callStack[k].name, line)
+		line = callStack[k].line
+	}
+	fmt.Fprintf(&b, "  in main, line %d\n", line)
+	return b.String()
+}
+
 // curLine : ligne de l'instruction/expression en cours d'évaluation, utilisée
 // pour situer les erreurs d'exécution (single-thread, donc une globale suffit).
 var curLine int
@@ -2189,7 +2967,7 @@ func newError(format string, args ...any) *object.Error {
 	if curLine > 0 {
 		msg = fmt.Sprintf("line %d: %s", curLine, msg)
 	}
-	return &object.Error{Message: msg}
+	return &object.Error{Message: msg, Trace: stackTrace()}
 }
 
 // ---------------------------------------------------------------------------
@@ -2221,7 +2999,15 @@ func IsTruthy(o object.Object) bool { return isTruthy(o) }
 // ResetLine efface la ligne courante : les erreurs créées ensuite (par les
 // builtins appelés depuis la VM) ne portent pas de préfixe « line N: », que
 // la VM ajoute elle-même à partir de sa table des lignes.
-func ResetLine() { curLine = 0 }
+func ResetLine() { setLine(0) }
+
+// setLine : ligne courante, non suivie pendant parallel_map (tous les cœurs
+// écriraient la même variable : chaque écriture invaliderait leurs caches).
+func setLine(l int) {
+	if parallelDepth.Load() == 0 {
+		curLine = l
+	}
+}
 
 // Builtin renvoie la fonction native de ce nom.
 func (i *Interpreter) Builtin(name string) (*object.Builtin, bool) {

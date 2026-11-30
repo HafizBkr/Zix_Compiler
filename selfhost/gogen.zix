@@ -147,7 +147,7 @@ func gg_tracked(e) int {
     return 0;
 }
 
-func gg_set_line(line) { if line > 0 { gg_line("zrt.Line = " + str(line)); } }
+func gg_set_line(line) { if line > 0 { gg_line("zrt.L(" + str(line) + ")"); } }
 
 // --- relevé préalable : structs, énums, noms réaffectés --------------------
 func gg_scan_expr(e) {
@@ -532,6 +532,7 @@ func gg_expr(e) {
             if t == "int" { return gg_constant("zrt.Int(" + str(c) + ")"); }
             if t == "float" { return gg_constant("zrt.Float(" + str(c) + ")"); }
             if t == "string" { return gg_constant("zrt.Str(" + go_quote(c) + ")"); }
+            if t == "null" { return "zrt.NULL"; }
             if c { return "zrt.TRUE"; }
             return "zrt.FALSE";
         }

@@ -1,0 +1,117 @@
+// report.zix - scan a directory (recursively), count lines/words per text file,
+// find the 10 most frequent words, write report.json.
+//   zix report.zix <dir>
+
+struct FileStat {
+    path string,
+    lines int,
+    words int,
+}
+
+func is_text(name string) bool {
+    return match("\\.(zix|md|txt|go|json|hz)$", name);
+}
+
+func collect(dir string) array {
+    var out = [];
+    var names = list_dir(dir);
+    for n in names {
+        var p = dir + "/" + n;
+        var is_dir = false;
+        try {
+            list_dir(p);
+            is_dir = true;
+        } catch e {
+            is_dir = false;
+        }
+        if is_dir {
+            // workaround: ref mut + recursion is broken, so return and concat
+            var sub = collect(p);
+            for x in sub { out = push(out, x); }
+        } else if is_text(n) {
+            out = push(out, p);
+        }
+    }
+    return out;
+}
+
+func main() {
+    var args = cli_args();
+    if len(args) < 1 {
+        print("usage: report.zix <dir>");
+        exit(1);
+    }
+    var root = args[0];
+    var files = sort(collect(root));
+
+    var freq = map();
+    var stats = [];
+    var total_lines = 0;
+    var total_words = 0;
+    for f in files {
+        var lines = read_lines(f);
+        var nwords = 0;
+        for line in lines {
+            var ws = find_all("[a-z0-9_]+", lower(line));
+            nwords = nwords + len(ws);
+            for w in ws {
+                if len(w) < 3 { continue; }
+                if has(freq, w) {
+                    freq[w] = freq[w] + 1;
+                } else {
+                    freq[w] = 1;
+                }
+            }
+        }
+        total_lines = total_lines + len(lines);
+        total_words = total_words + nwords;
+        stats = push(stats, FileStat{path: f, lines: len(lines), words: nwords});
+    }
+
+    // top 10 by repeated selection (no sort-by / comparator available)
+    var top = [];
+    var used = map();
+    var i = 0;
+    while i < 10 {
+        var best = "";
+        var bestn = 0;
+        for w in keys(freq) {
+            if has(used, w) { continue; }
+            var c = freq[w];
+            if c > bestn || (c == bestn && w < best) {
+                best = w;
+                bestn = c;
+            }
+        }
+        if bestn == 0 { break; }
+        used[best] = true;
+        var entry = map();
+        entry["word"] = best;
+        entry["count"] = bestn;
+        top = push(top, entry);
+        i = i + 1;
+    }
+
+    print(format("{} files, {} lines, {} words", len(stats), total_lines, total_words));
+    for t in top {
+        print(format("  {} x{}", t["word"], t["count"]));
+    }
+    var jfiles = [];
+    for s in stats {
+        var o = map();
+        o["path"] = s.path;
+        o["lines"] = s.lines;
+        o["words"] = s.words;
+        jfiles = push(jfiles, o);
+    }
+    var report = map();
+    report["root"] = root;
+    report["files"] = jfiles;
+    report["total_lines"] = total_lines;
+    report["total_words"] = total_words;
+    report["top_words"] = top;
+    write_file("report.json", json_str(report));
+
+}
+
+main();

@@ -758,6 +758,8 @@ func (c *Compiler) expr(e ast.Expression) error {
 		c.emit(code.OpConstant, c.addConstant(&object.Float{Value: n.Value}))
 	case *ast.StringLiteral:
 		c.emit(code.OpConstant, c.strConstant(n.Value))
+	case *ast.NullLiteral:
+		c.emit(code.OpNull)
 	case *ast.BooleanLiteral:
 		if n.Value {
 			c.emit(code.OpTrue)

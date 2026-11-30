@@ -1,0 +1,36 @@
+// Mémoire sans GC : beaucoup d'allocations, la mémoire doit rester stable.
+struct Point { x int, y int, nom string }
+
+func (p ref mut Point) deplacer(d int) { p.x = p.x + d; p.y = p.y - d; }
+
+func construire(n int) array {
+    var t = [];
+    for k in range(n) {
+        t = push(t, Point{x: k, y: k * 2, nom: "p" + str(k)});
+    }
+    return t;
+}
+
+func resume(t array) int {
+    var s = 0;
+    for p in t { s = s + p.x + len(p.nom); }
+    return s;
+}
+
+var total = 0;
+var tour = 0;
+while tour < 2000 {
+    var t = construire(200);
+    var m = map();
+    m["a"] = clone(t[0]);
+    m["b"] = "valeur " + str(tour);
+    var p = Point{x: 1, y: 2, nom: "q"};
+    p.deplacer(3);
+    var f = func(v int) int { return v + p.x; };
+    total = total + resume(t) + f(1) + len(keys(m));
+    if tour % 2 == 0 { tour = tour + 1; continue; }
+    var mots = split("a,b,c," + str(tour), ",");
+    total = total + len(join(mots, "-"));
+    tour = tour + 1;
+}
+print("total:", total);

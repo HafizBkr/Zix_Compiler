@@ -1,0 +1,2 @@
+// Contrainte sur une interface inconnue.
+func montrer[T Inconnue](v T) string { return "x"; }

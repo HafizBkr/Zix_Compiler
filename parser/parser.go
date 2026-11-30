@@ -4,7 +4,9 @@ package parser
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
+	"strings"
 
 	"hafizbkrcompiler/ast"
 	"hafizbkrcompiler/lexer"
@@ -53,11 +55,63 @@ type Parser struct {
 
 	structNames map[string]bool // noms de structures déclarées (pour les littéraux)
 	errors      []string
+
+	aliases map[string]bool // alias de modules (`import "x" as m`) : m.nom -> m__nom
+	prefix  string          // module importé avec alias : préfixe de ses noms
+	renames map[string]bool // noms de premier niveau du module à préfixer
+
+	methodNames []string                // noms de méthodes, par ordre d'apparition
+	methods     map[string][]methodInfo // nom -> une entrée par type récepteur
+	methodOf    map[string]string       // Type__nom -> nom
+
+	ifaces []ifaceInfo // interfaces déclarées (dans l'ordre)
+
+	uses     []constraintUse            // contraintes [T Interface]
+	wrappers map[string][]ast.Statement // nom__g -> enveloppe vérifiant les contraintes
+	noWrap   bool                       // texte généré : pas de nouvelle enveloppe
+	reg      *Registry                  // programme multi-fichiers
+}
+
+// ifaceInfo : `interface Nom { m(a, b) T; ... }` (noms et arités des méthodes).
+type ifaceInfo struct {
+	name  string
+	line  int
+	names []string
+	arity []int
+}
+
+// methodInfo : une méthode `func (r Type) nom(...)`, compilée en fonction
+// Type__nom(r, ...) ; un « répartiteur » nom(self_, ...) choisit selon le type.
+type methodInfo struct {
+	typ    string
+	line   int
+	params []*ast.Param // sans le récepteur
+	recv   string       // mode du récepteur : "", "ref " ou "ref mut "
+}
+
+// RenameModule prépare l'analyse d'un module importé avec un alias : ses noms
+// de premier niveau (fonctions, variables) sont préfixés par alias + "__".
+func (p *Parser) RenameModule(alias string, names map[string]bool) {
+	p.prefix, p.renames = alias+"__", names
+	if p.cur.Type == token.IDENT && names[p.cur.Literal] {
+		p.cur.Literal = p.prefix + p.cur.Literal
+	}
+	if p.peek.Type == token.IDENT && names[p.peek.Literal] {
+		p.peek.Literal = p.prefix + p.peek.Literal
+	}
+}
+
+// field rend son nom d'origine à un nom de champ (jamais préfixé).
+func (p *Parser) field(name string) string {
+	if p.prefix != "" && strings.HasPrefix(name, p.prefix) && p.renames[name[len(p.prefix):]] {
+		return name[len(p.prefix):]
+	}
+	return name
 }
 
 // New initialise un parser et amorce les deux tokens de lookahead.
 func New(lex *lexer.Lexer) *Parser {
-	p := &Parser{lex: lex, structNames: map[string]bool{}}
+	p := &Parser{lex: lex, structNames: map[string]bool{}, aliases: map[string]bool{}}
 	p.next()
 	p.next()
 	return p
@@ -73,6 +127,9 @@ func (p *Parser) RegisterStruct(name string) { p.structNames[name] = true }
 func (p *Parser) next() {
 	p.cur = p.peek
 	p.peek = p.lex.Next()
+	if p.renames != nil && p.peek.Type == token.IDENT && p.renames[p.peek.Literal] {
+		p.peek.Literal = p.prefix + p.peek.Literal
+	}
 }
 
 // errorf note une erreur de syntaxe. Seule la PREMIÈRE est conservée : après
@@ -114,7 +171,266 @@ func (p *Parser) ParseProgram() *ast.Program {
 		}
 		p.next()
 	}
+	if len(p.wrappers) > 0 && len(p.errors) == 0 { // enveloppes des génériques contraints
+		var stmts []ast.Statement
+		for _, s := range prog.Statements {
+			stmts = append(stmts, s)
+			if fn, ok := s.(*ast.FunctionDeclaration); ok && p.wrappers[fn.Name] != nil {
+				stmts = append(stmts, p.wrappers[fn.Name]...)
+			}
+		}
+		prog.Statements = stmts
+	}
+	if p.reg != nil {
+		p.reg.add(p)
+	} else if (len(p.ifaces) > 0 || len(p.uses) > 0 || len(p.methodNames) > 0) && len(p.errors) == 0 {
+		r := NewRegistry() // fichier seul (LSP, tests) : son propre implements
+		r.add(p)
+		impl, errs := r.Finish(prog.Statements)
+		if len(errs) > 0 {
+			p.errorf("%s", errs[0])
+		} else {
+			prog.Statements = append(impl, prog.Statements...)
+		}
+	}
 	return prog
+}
+
+// Registry rassemble les méthodes, interfaces et contraintes de tous les
+// fichiers d'un programme (imports compris) : implements() les voit toutes.
+type Registry struct {
+	methods map[string][]methodInfo
+	ifaces  []ifaceInfo
+	uses    []constraintUse
+}
+
+// constraintUse : une contrainte [T Interface] (vérifiée en fin d'analyse).
+type constraintUse struct {
+	iface string
+	line  int
+}
+
+func NewRegistry() *Registry { return &Registry{methods: map[string][]methodInfo{}} }
+
+// UseRegistry : le fichier fait partie d'un programme ; implements() est
+// produit une seule fois, par Finish.
+func (p *Parser) UseRegistry(r *Registry) { p.reg = r }
+
+func (r *Registry) add(p *Parser) {
+	for _, name := range p.methodNames {
+		r.methods[name] = append(r.methods[name], p.methods[name]...)
+	}
+	r.ifaces = append(r.ifaces, p.ifaces...)
+	r.uses = append(r.uses, p.uses...)
+}
+
+// Finish vérifie les contraintes et produit implements(v_, i_), à placer en
+// tête du programme (rien si aucune interface).
+func (r *Registry) Finish(stmts []ast.Statement) ([]ast.Statement, []string) {
+	disp, errs := r.dispatchers(stmts)
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	known := map[string]bool{}
+	for _, it := range r.ifaces {
+		known[it.name] = true
+	}
+	for _, u := range r.uses {
+		if !known[u.iface] {
+			return nil, []string{fmt.Sprintf("line %d: unknown interface '%s'", u.line, u.iface)}
+		}
+	}
+	if len(r.ifaces) == 0 {
+		return disp, nil
+	}
+	impl := New(lexer.New(ImplementsSource(r.methods, r.ifaces))).ParseProgram().Statements
+	return append(impl, disp...), nil
+}
+
+// dispatchers produit, pour chaque nom de méthode (de tout le programme),
+// nom(self_, ...) qui appelle Type__nom selon le type du premier argument.
+// Noms et types triés, ligne de la première méthode : même texte que zix.zix.
+func (r *Registry) dispatchers(stmts []ast.Statement) ([]ast.Statement, []string) {
+	var names []string
+	for n := range r.methods {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var out []ast.Statement
+	for _, name := range names {
+		infos := append([]methodInfo(nil), r.methods[name]...)
+		sort.SliceStable(infos, func(a, b int) bool { return infos[a].typ < infos[b].typ })
+		for _, s := range stmts {
+			if fn, ok := s.(*ast.FunctionDeclaration); ok && fn.Name == name {
+				return nil, []string{fmt.Sprintf("line %d: method '%s' conflicts with function '%s'", infos[0].line, name, name)}
+			}
+		}
+		n, line := len(infos[0].params), infos[0].line
+		for _, m := range infos[1:] {
+			if len(m.params) != n {
+				return nil, []string{fmt.Sprintf("line %d: methods '%s' have different numbers of parameters", m.line, name)}
+			}
+			if m.recv != infos[0].recv {
+				return nil, []string{fmt.Sprintf("line %d: methods '%s' have different receiver modes", m.line, name)}
+			}
+			if m.line < line {
+				line = m.line
+			}
+		}
+		params, args := "self_", infos[0].recv+"self_"
+		for k, pr := range infos[0].params {
+			params += fmt.Sprintf(", a_%d", k+1)
+			mode := ""
+			if pr.Ref && pr.Mut {
+				mode = "ref mut "
+			} else if pr.Ref {
+				mode = "ref "
+			}
+			args += fmt.Sprintf(", %sa_%d", mode, k+1)
+		}
+		var b strings.Builder
+		b.WriteString(strings.Repeat("\n", line-1))
+		fmt.Fprintf(&b, "func %s(%s) { var t_ = type_name(self_);", name, params)
+		for _, m := range infos {
+			fmt.Fprintf(&b, " if t_ == \"%s\" { return %s__%s(%s); }", m.typ, m.typ, name, args)
+		}
+		fmt.Fprintf(&b, " raise(\"no method %s for \" + t_); }", name)
+		out = append(out, New(lexer.New(b.String())).ParseProgram().Statements...)
+	}
+	return out, nil
+}
+
+// ImplementsSource : texte Zix de implements(v_, i_), vrai si le type de v_ a
+// toutes les méthodes (nom, nombre de paramètres) de l'interface i_. Interfaces
+// et types triés par nom : même texte quel que soit l'ordre des fichiers.
+func ImplementsSource(methods map[string][]methodInfo, ifaces []ifaceInfo) string {
+	sorted := append([]ifaceInfo(nil), ifaces...)
+	sort.SliceStable(sorted, func(a, b int) bool { return sorted[a].name < sorted[b].name })
+	has := func(typ, m string, n int) bool {
+		for _, mi := range methods[m] {
+			if mi.typ == typ && len(mi.params) == n {
+				return true
+			}
+		}
+		return false
+	}
+	var b strings.Builder
+	b.WriteString("func implements(v_, i_) bool { var t_ = type_name(v_);")
+	for _, it := range sorted {
+		var types []string
+		if len(it.names) > 0 {
+			seen := map[string]bool{}
+			for _, mi := range methods[it.names[0]] {
+				all := true
+				for k, m := range it.names {
+					if !has(mi.typ, m, it.arity[k]) {
+						all = false
+					}
+				}
+				if all && !seen[mi.typ] {
+					seen[mi.typ] = true
+					types = append(types, mi.typ)
+				}
+			}
+		}
+		sort.Strings(types)
+		cond := "false"
+		if len(it.names) == 0 {
+			cond = "true"
+		} else if len(types) > 0 {
+			parts := make([]string, len(types))
+			for k, t := range types {
+				parts[k] = "t_ == \"" + t + "\""
+			}
+			cond = strings.Join(parts, " || ")
+		}
+		fmt.Fprintf(&b, " if i_ == \"%s\" { return %s; }", it.name, cond)
+	}
+	b.WriteString(" return false; }")
+	return b.String()
+}
+
+// genericWrapper : une fonction dont des paramètres ont un type contraint
+// [T Interface] est renommée nom__g ; nom vérifie les contraintes puis l'appelle.
+func (p *Parser) genericWrapper(fn *ast.FunctionDeclaration, name string, line int, cons map[string]string) []ast.Statement {
+	var params, args, checks []string
+	for k, pr := range fn.Parameters {
+		a := fmt.Sprintf("a_%d", k+1)
+		mode := ""
+		if pr.Ref && pr.Mut {
+			mode = "ref mut "
+		} else if pr.Ref {
+			mode = "ref "
+		}
+		decl := a
+		if pr.Type != "" {
+			decl += " " + mode + pr.Type
+		}
+		params = append(params, decl)
+		args = append(args, mode+a)
+		if iface := cons[pr.Type]; iface != "" {
+			checks = append(checks, fmt.Sprintf(" if !implements(%s, \"%s\") { raise(type_name(%s) + \" does not implement %s\"); }", a, iface, a, iface))
+		}
+	}
+	tps := make([]string, len(fn.TypeParams))
+	for k, t := range fn.TypeParams {
+		tps[k] = t
+		if c := cons[t]; c != "" {
+			tps[k] += " " + c
+		}
+	}
+	ret := ""
+	if fn.ReturnType != "" {
+		ret = " " + fn.ReturnType
+	}
+	src := strings.Repeat("\n", line-1) + fmt.Sprintf("func %s[%s](%s)%s {%s return %s__g(%s); }",
+		name, strings.Join(tps, ", "), strings.Join(params, ", "), ret, strings.Join(checks, ""), name, strings.Join(args, ", "))
+	sub := New(lexer.New(src))
+	sub.noWrap = true
+	return sub.ParseProgram().Statements
+}
+
+// parseInterface lit `interface Nom { m(a int, b) T; ... }` (cur == "interface").
+func (p *Parser) parseInterface() {
+	it := ifaceInfo{line: p.cur.Pos.Line}
+	if !p.expectPeek(token.IDENT) {
+		return
+	}
+	it.name = p.cur.Literal
+	if !p.expectPeek(token.LBRACE) {
+		return
+	}
+	for !p.peekIs(token.RBRACE) {
+		if !p.expectPeek(token.IDENT) {
+			return
+		}
+		name, n := p.cur.Literal, 0
+		if !p.expectPeek(token.LPAREN) {
+			return
+		}
+		if !p.peekIs(token.RPAREN) {
+			n = 1
+		}
+		for !p.peekIs(token.RPAREN) && !p.peekIs(token.EOF) {
+			p.next()
+			if p.curIs(token.COMMA) {
+				n++
+			}
+		}
+		if !p.expectPeek(token.RPAREN) {
+			return
+		}
+		if p.peekIs(token.IDENT) {
+			p.next() // type de retour
+		}
+		if p.peekIs(token.SEMICOLON) {
+			p.next()
+		}
+		it.names = append(it.names, name)
+		it.arity = append(it.arity, n)
+	}
+	p.next()
+	p.ifaces = append(p.ifaces, it)
 }
 
 // ---------------------------------------------------------------------------
@@ -143,25 +459,41 @@ func (p *Parser) parseStatement() ast.Statement {
 		return p.parseStructDeclaration()
 	case token.ENUM:
 		return p.parseEnumDeclaration()
+	case token.IDENT:
+		if p.cur.Literal == "interface" && p.peekIs(token.IDENT) {
+			p.parseInterface()
+			return nil
+		}
+		return p.parseExpressionStatement()
 	case token.IMPORT:
 		if !p.expectPeek(token.STRING) {
 			return nil
 		}
 		stmt := &ast.ImportStatement{Path: p.cur.Literal}
+		if p.peekIs(token.IDENT) && p.peek.Literal == "as" { // import "x" as m
+			p.next()
+			if !p.expectPeek(token.IDENT) {
+				return nil
+			}
+			stmt.Alias = p.cur.Literal
+			p.aliases[stmt.Alias] = true
+		}
 		if p.peekIs(token.SEMICOLON) {
 			p.next()
 		}
 		return stmt
 	case token.BREAK:
+		line := p.cur.Pos.Line
 		if p.peekIs(token.SEMICOLON) {
 			p.next()
 		}
-		return &ast.BreakStatement{}
+		return &ast.BreakStatement{Line: line}
 	case token.CONTINUE:
+		line := p.cur.Pos.Line
 		if p.peekIs(token.SEMICOLON) {
 			p.next()
 		}
-		return &ast.ContinueStatement{}
+		return &ast.ContinueStatement{Line: line}
 	default:
 		return p.parseExpressionStatement()
 	}
@@ -189,7 +521,7 @@ func (p *Parser) parseNameList(withTypes bool) []string {
 		if !p.expectPeek(token.IDENT) {
 			return names
 		}
-		names = append(names, p.cur.Literal)
+		names = append(names, p.field(p.cur.Literal))
 		if withTypes && p.peekIs(token.IDENT) {
 			p.next() // type annoté
 		}
@@ -256,7 +588,7 @@ func (p *Parser) finishAssign(lvalue ast.Expression) ast.Statement {
 }
 
 func (p *Parser) parseReturnStatement() ast.Statement {
-	stmt := &ast.ReturnStatement{}
+	stmt := &ast.ReturnStatement{Line: p.cur.Pos.Line}
 	if p.peekIs(token.SEMICOLON) {
 		p.next()
 		return stmt
@@ -302,21 +634,115 @@ func (p *Parser) parseBlock() *ast.BlockStatement {
 }
 
 func (p *Parser) parseFunctionDeclaration() ast.Statement {
+	// Méthode : `func (r Type) nom(...)`.
+	var recv *ast.Param
+	line := p.cur.Pos.Line
+	if p.peekIs(token.LPAREN) {
+		p.next()
+		if !p.expectPeek(token.IDENT) {
+			return nil
+		}
+		recv = &ast.Param{Name: p.cur.Literal}
+		if p.peekIs(token.REF) { // récepteur emprunté : (r ref [mut] Type)
+			p.next()
+			recv.Ref = true
+			if p.peekIs(token.MUT) {
+				p.next()
+				recv.Mut = true
+			}
+		}
+		if !p.expectPeek(token.IDENT) {
+			return nil
+		}
+		recv.Type = p.cur.Literal
+		if !p.expectPeek(token.RPAREN) {
+			return nil
+		}
+	}
 	if !p.expectPeek(token.IDENT) {
 		return nil
 	}
 	fn := &ast.FunctionDeclaration{Name: p.cur.Literal}
+	cons := map[string]string{}   // paramètre de type -> interface
+	if p.peekIs(token.LBRACKET) { // paramètres de type [T, U Contrainte]
+		p.next()
+		for {
+			if !p.expectPeek(token.IDENT) {
+				return nil
+			}
+			t := p.cur.Literal
+			fn.TypeParams = append(fn.TypeParams, t)
+			if p.peekIs(token.IDENT) {
+				p.next()
+				cons[t] = p.cur.Literal
+				if !p.noWrap {
+					p.uses = append(p.uses, constraintUse{iface: p.cur.Literal, line: line})
+				}
+			}
+			if !p.peekIs(token.COMMA) {
+				break
+			}
+			p.next()
+		}
+		if !p.expectPeek(token.RBRACKET) {
+			return nil
+		}
+	}
 	if !p.expectPeek(token.LPAREN) {
 		return nil
 	}
 	fn.Parameters = p.parseParameters()
+	if recv != nil {
+		name := fn.Name
+		if p.methods == nil {
+			p.methods = map[string][]methodInfo{}
+			p.methodOf = map[string]string{}
+		}
+		p.methodOf[recv.Type+"__"+name] = name
+		if _, ok := p.methods[name]; !ok {
+			p.methodNames = append(p.methodNames, name)
+		}
+		mode := ""
+		if recv.Ref && recv.Mut {
+			mode = "ref mut "
+		} else if recv.Ref {
+			mode = "ref "
+		}
+		p.methods[name] = append(p.methods[name], methodInfo{typ: recv.Type, line: line, params: fn.Parameters, recv: mode})
+		fn.Name = recv.Type + "__" + name
+		fn.Parameters = append([]*ast.Param{recv}, fn.Parameters...)
+	}
 	// Type de retour optionnel : un IDENT entre `)` et `{`.
 	if p.peekIs(token.IDENT) {
 		p.next()
 		fn.ReturnType = p.cur.Literal
 	}
 	fn.Body = p.parseBlock()
+	if recv == nil && len(cons) > 0 && !p.noWrap {
+		name := fn.Name
+		if w := p.genericWrapper(fn, name, line, cons); w != nil {
+			fn.Name = name + "__g"
+			if p.wrappers == nil {
+				p.wrappers = map[string][]ast.Statement{}
+			}
+			p.wrappers[fn.Name] = w
+		}
+	}
 	return fn
+}
+
+// chanType complète un type `chan` suivi de `[T]` (cur == nom du type).
+func (p *Parser) chanType(t string) string {
+	if t != "chan" || !p.peekIs(token.LBRACKET) {
+		return t
+	}
+	p.next()
+	if !p.expectPeek(token.IDENT) {
+		return t
+	}
+	elem := p.chanType(p.cur.Literal)
+	p.expectPeek(token.RBRACKET)
+	return "chan[" + elem + "]"
 }
 
 // parseParameters lit une liste `nom Type, nom Type` (cur == '(' à l'entrée).
@@ -340,10 +766,10 @@ func (p *Parser) parseParameters() []*ast.Param {
 			if !p.expectPeek(token.IDENT) { // un emprunt exige un type
 				return nil
 			}
-			pr.Type = p.cur.Literal
+			pr.Type = p.chanType(p.cur.Literal)
 		} else if p.peekIs(token.IDENT) { // type annoté (sinon paramètre non typé)
 			p.next()
-			pr.Type = p.cur.Literal
+			pr.Type = p.chanType(p.cur.Literal)
 		}
 		return pr
 	}
@@ -487,6 +913,36 @@ func (p *Parser) parseExpression(precedence int) ast.Expression {
 func (p *Parser) parsePrefix() ast.Expression {
 	switch p.cur.Type {
 	case token.IDENT:
+		if p.cur.Literal == "null" {
+			return &ast.NullLiteral{}
+		}
+		if p.cur.Literal == "channel" && p.peekIs(token.LBRACKET) { // channel[T](n)
+			line := p.cur.Pos.Line
+			p.next()
+			if !p.expectPeek(token.IDENT) {
+				return nil
+			}
+			elem := p.chanType(p.cur.Literal)
+			if !p.expectPeek(token.RBRACKET) || !p.expectPeek(token.LPAREN) {
+				return nil
+			}
+			call := &ast.CallExpression{Callee: "channel", Line: line}
+			call.Arguments = p.parseExpressionList(token.RPAREN)
+			if len(call.Arguments) == 0 {
+				call.Arguments = append(call.Arguments, &ast.IntegerLiteral{Value: 0})
+			}
+			call.Arguments = append(call.Arguments, &ast.StringLiteral{Value: elem})
+			return call
+		}
+		// `m.nom` où m est l'alias d'un module : le nom préfixé du module.
+		if p.aliases[p.cur.Literal] && p.peekIs(token.DOT) {
+			alias := p.cur.Literal
+			p.next()
+			if !p.expectPeek(token.IDENT) {
+				return nil
+			}
+			return &ast.Identifier{Name: alias + "__" + p.cur.Literal, Line: p.cur.Pos.Line}
+		}
 		// `Nom { ... }` est un littéral de structure si Nom est un type déclaré.
 		if p.peekIs(token.LBRACE) && p.structNames[p.cur.Literal] {
 			return p.parseStructLiteral()
@@ -532,7 +988,7 @@ func (p *Parser) parsePrefix() ast.Expression {
 
 // parseFunctionLiteral lit une fonction anonyme `func(params) ret { ... }`.
 func (p *Parser) parseFunctionLiteral() ast.Expression {
-	lit := &ast.FunctionLiteral{}
+	lit := &ast.FunctionLiteral{Line: p.cur.Pos.Line}
 	if !p.expectPeek(token.LPAREN) {
 		return nil
 	}
@@ -584,6 +1040,13 @@ func (p *Parser) parseArrayLiteral() ast.Expression {
 // parseCall traite `callee(args...)`. On n'autorise que l'appel d'un
 // identifiant simple (pas d'expression-fonction) pour garder la grammaire nette.
 func (p *Parser) parseCall(left ast.Expression) ast.Expression {
+	// Appel de méthode : `x.f(a, b)` est l'appel `f(x, a, b)` (syntaxe d'appel
+	// uniforme) ; marche avec les fonctions de l'utilisateur et les builtins.
+	if fa, ok := left.(*ast.FieldAccess); ok {
+		call := &ast.CallExpression{Callee: fa.Field, Line: fa.Line, Method: true}
+		call.Arguments = append([]ast.Expression{fa.Target}, p.parseExpressionList(token.RPAREN)...)
+		return call
+	}
 	ident, ok := left.(*ast.Identifier)
 	if !ok {
 		p.errorf("line %d: only a function name can be called", p.cur.Pos.Line)
@@ -606,7 +1069,7 @@ func (p *Parser) parseStructLiteral() ast.Expression {
 		if !p.expectPeek(token.IDENT) {
 			return nil
 		}
-		field := p.cur.Literal
+		field := p.field(p.cur.Literal)
 		if !p.expectPeek(token.COLON) {
 			return nil
 		}
@@ -631,7 +1094,7 @@ func (p *Parser) parseFieldAccess(left ast.Expression) ast.Expression {
 	if !p.expectPeek(token.IDENT) {
 		return nil
 	}
-	fa.Field = p.cur.Literal
+	fa.Field = p.field(p.cur.Literal)
 	return fa
 }
 

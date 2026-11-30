@@ -1,9 +1,9 @@
 # Zix Compiler
 
 Zix est un petit langage de programmation et son implémentation de référence,
-écrits en Go. Objectif de design : **une syntaxe simple à lire comme Go, mais une
-gestion mémoire sûre et sans ramasse-miettes comme Rust** (modèle d'*ownership*
-avec déplacements, sans *lifetimes*).
+écrits en Go. Objectif de design : **une syntaxe simple à lire comme Go, avec une
+discipline de propriété inspirée de Rust** (modèle d'*ownership* avec
+déplacements et emprunts, sans *lifetimes*), vérifiée à la compilation.
 
 La pipeline est **connectée de bout en bout**, avec **deux backends d'exécution**
 qui consomment le même AST :
@@ -57,7 +57,7 @@ Les deux transpileurs ont deux modes, choisis automatiquement :
   (scalaires de types connus, fonctions typées, boucles) ;
 - un mode **dynamique** qui couvre tout (closures, `try`, maps, structs,
   flottants, bibliothèque standard…) en s'appuyant sur un runtime : `zrt` en Go,
-  `zrt.c` en C (valeurs Zix, ramasse-miettes conservatif, `setjmp`/`longjmp`).
+  `zrt.c` en C (valeurs Zix, mémoire sans ramasse-miettes, `setjmp`/`longjmp`).
 
 La VM et le runtime Go partagent avec l'interpréteur l'implémentation des
 opérateurs et de la bibliothèque standard ; le runtime C la réimplémente, avec
@@ -70,6 +70,17 @@ zix -go prog.zix                 # voir le Go généré   ·   zix -c prog.zix :
 ```
 
 ## Modèle mémoire (ownership)
+
+> **Ce que garantit Zix, précisément.** Par défaut (mode strict), toute valeur
+> non copiable — chaîne, tableau, map, struct, closure — a un seul propriétaire :
+> le compilateur refuse l'usage après déplacement, les emprunts mutables en
+> conflit, les emprunts stockés ou renvoyés, et copie (au lieu de partager)
+> quand le type n'est pas connu. Le **binaire C n'a pas de ramasse-miettes** :
+> les libérations sont insérées à la compilation (vérifié par AddressSanitizer).
+> L'interpréteur, la VM et le binaire Go s'exécutent sur le ramasse-miettes de
+> Go. Une ligne `// zix:shared` garde l'ancien mode partagé (comptage de
+> références dans le binaire C ; les cycles n'y sont pas libérés). Détails :
+> [docs/LANGUAGE.md](docs/LANGUAGE.md), « Propriété unique ».
 
 - Types **Copy** (`int`, `bool`) : copiés, réutilisables librement.
 - Types **Move** (`string`, `array`) : un **unique propriétaire**. Les lier à une

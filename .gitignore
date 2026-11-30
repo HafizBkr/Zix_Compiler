@@ -3,3 +3,9 @@
 *.test
 *.prof
 *.out
+
+# Espaces de travail des outils (agents, worktrees)
+/.claude/
+
+# références de tests (sorties attendues) : versionnées
+!examples/strict_errors/*.out

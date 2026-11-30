@@ -38,9 +38,11 @@ func IsMove(t Type) bool {
 
 // Symbol décrit une entrée de la table des symboles.
 type Symbol struct {
-	Name  string
-	Type  Type
-	Arity int // nombre de paramètres si Type == Func
+	Name   string
+	Type   Type
+	Arity  int    // nombre de paramètres si Type == Func
+	Ret    Type   // type de retour déclaré (Unknown sinon)
+	Params []Type // types déclarés des paramètres (Unknown si non annotés)
 }
 
 // Scope est une portée lexicale chaînée à sa portée parente.

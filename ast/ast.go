@@ -75,6 +75,7 @@ func (a *AssignStatement) String() string {
 // ReturnStatement : `return <expr>;`
 type ReturnStatement struct {
 	Value Expression
+	Line  int
 }
 
 func (*ReturnStatement) statementNode() {}
@@ -142,8 +143,15 @@ func (p *Param) TypeString() string {
 
 // FunctionDeclaration : `func nom(a int, b int) int { ... }`
 // ReturnType est "" si la fonction ne renvoie rien.
+// NullLiteral : la valeur null.
+type NullLiteral struct{}
+
+func (*NullLiteral) expressionNode() {}
+func (*NullLiteral) String() string  { return "null" }
+
 type FunctionDeclaration struct {
 	Name       string
+	TypeParams []string // paramètres de type [T, U] (effacés à l'exécution)
 	Parameters []*Param
 	ReturnType string
 	Body       *BlockStatement
@@ -164,11 +172,17 @@ func (f *FunctionDeclaration) String() string {
 
 // ImportStatement : `import "fichier.zix";` — inséré au chargement.
 type ImportStatement struct {
-	Path string
+	Path  string
+	Alias string // `import "x.zix" as m;` : noms du module accessibles par m.nom
 }
 
-func (*ImportStatement) statementNode()   {}
-func (i *ImportStatement) String() string { return fmt.Sprintf("import %q;", i.Path) }
+func (*ImportStatement) statementNode() {}
+func (i *ImportStatement) String() string {
+	if i.Alias != "" {
+		return fmt.Sprintf("import %q as %s;", i.Path, i.Alias)
+	}
+	return fmt.Sprintf("import %q;", i.Path)
+}
 
 // StructDeclaration : `struct Nom { champ1, champ2 }`
 type StructDeclaration struct {
@@ -221,13 +235,13 @@ func (s *IndexAssignStatement) String() string {
 }
 
 // BreakStatement : `break;` (sort de la boucle englobante).
-type BreakStatement struct{}
+type BreakStatement struct{ Line int }
 
 func (*BreakStatement) statementNode() {}
 func (*BreakStatement) String() string { return "break;" }
 
 // ContinueStatement : `continue;` (passe à l'itération suivante).
-type ContinueStatement struct{}
+type ContinueStatement struct{ Line int }
 
 func (*ContinueStatement) statementNode() {}
 func (*ContinueStatement) String() string { return "continue;" }
@@ -343,6 +357,7 @@ type Identifier struct {
 	Name  string
 	Line  int
 	Cache LookupCache
+	Moved bool // mode strict : cette lecture déplace la variable (le backend sans GC la vide)
 }
 
 func (*Identifier) expressionNode()  {}
@@ -407,6 +422,7 @@ func (a *ArrayLiteral) String() string {
 // FunctionLiteral : une fonction anonyme utilisée comme valeur :
 // `func(x int) int { return x * 2; }`
 type FunctionLiteral struct {
+	Line       int
 	Parameters []*Param
 	ReturnType string
 	Body       *BlockStatement
@@ -468,6 +484,7 @@ type FieldAccess struct {
 	Target Expression
 	Field  string
 	Line   int
+	Take   bool // mode strict : s.f = push(s.f, x) — la valeur est retirée du champ
 }
 
 func (*FieldAccess) expressionNode()  {}
@@ -479,6 +496,7 @@ type IndexExpression struct {
 	Left  Expression
 	Index Expression
 	Line  int
+	Take  bool // mode strict : t[i] = push(t[i], x) — la valeur est retirée
 }
 
 func (*IndexExpression) expressionNode() {}
@@ -514,6 +532,7 @@ type CallExpression struct {
 	Callee    string // nom de la fonction appelée
 	Arguments []Expression
 	Line      int
+	Method    bool // écrit x.f(...) (appel de méthode : récepteur en 1er argument)
 	Cache     LookupCache
 }
 

@@ -1,0 +1,38 @@
+// Méthodes attachées aux types : deux structs peuvent avoir leur `afficher`.
+struct Compte { nom string, solde int }
+struct Point { x int, y int }
+
+func (c ref mut Compte) crediter(montant int) {
+    c.solde = c.solde + montant;
+}
+func (c ref Compte) afficher() string {
+    return c.nom + " : " + str(c.solde);
+}
+func (p ref Point) afficher() string {
+    return format("({}, {})", p.x, p.y);
+}
+func (p ref Point) deplacer(dx int, dy int) Point {
+    return Point{x: p.x + dx, y: p.y + dy};
+}
+// Méthode sur un type de base, et paramètre emprunté.
+func (s string) crier() string { return s.upper() + " !"; }
+func (c ref mut Compte) retirer(montant int, journal ref mut array) {
+    c.solde = c.solde - montant;
+    journal = push(journal, montant);
+}
+
+var compte = Compte{nom: "ada", solde: 10};
+compte.crediter(32);
+var journal = [];
+compte.retirer(2, ref mut journal);
+var pt = Point{x: 1, y: 2}.deplacer(3, 4);
+print(compte.afficher());
+print(pt.afficher(), pt.deplacer(1, 1).afficher());
+print("salut".crier(), type_name(compte), type_name(3), journal);
+for v in [compte, pt] { print(v.afficher()); }
+try {
+    var n = 5;
+    print(n.afficher());
+} catch e {
+    print("erreur:", e);
+}

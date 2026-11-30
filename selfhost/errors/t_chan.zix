@@ -1,0 +1,6 @@
+// Canaux typés : erreurs statiques.
+var c = channel[int](1);
+send(c, "x");
+var s = recv(c) + "y";
+func lit(d chan[string]) string { return recv(d); }
+print(lit(c));

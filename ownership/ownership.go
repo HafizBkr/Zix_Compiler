@@ -39,11 +39,13 @@ const (
 
 // binding décrit une variable vivante dans une portée.
 type binding struct {
-	typ       types.Type
-	st        state
-	movedLine int  // ligne du déplacement (pour le message d'erreur)
-	ref       bool // le binding est un paramètre référence (ref T ou ref mut T)
-	refMut    bool // ... et il est mutable (ref mut T)
+	typ        types.Type
+	st         state
+	movedLine  int  // ligne du déplacement (pour le message d'erreur)
+	ref        bool // le binding est un paramètre référence (ref T ou ref mut T)
+	refMut     bool // ... et il est mutable (ref mut T)
+	borrowed   bool // strict : variable de boucle (emprunte un élément)
+	frozenLine int  // strict : lue par une closure (ligne) : plus modifiable
 }
 
 // scope est une portée lexicale chaînée (pas de shadowing dans cette version).
@@ -67,10 +69,14 @@ type sig struct {
 
 // Checker exécute l'analyse d'ownership sur un programme.
 type Checker struct {
-	cur      *scope
-	funcs    map[string]sig
-	builtins map[string]bool
-	errors   []string
+	Strict    bool                              // mode strict (voir strict.go)
+	lastUse   map[*ast.Identifier]bool          // strict : lectures « dernière utilisation »
+	roDecl    map[*ast.VariableDeclaration]bool // strict : extractions en lecture seule
+	funcScope *scope                            // portée des paramètres de la fonction en cours (nil : programme)
+	cur       *scope
+	funcs     map[string]sig
+	builtins  map[string]bool
+	errors    []string
 }
 
 // New crée un vérificateur d'ownership.
@@ -89,7 +95,9 @@ func New() *Checker {
 			"random": true, "random_int": true, "now": true, "getenv": true, "exit": true,
 			"format": true, "json_parse": true, "json_str": true,
 			"exists": true, "list_dir": true, "match": true, "find_all": true, "http_get": true,
-			"type_of": true, "raise": true,
+			"type_of": true, "type_name": true, "select": true, "parallel_map": true, "clone": true, "spawn": true, "channel": true, "send": true, "recv": true, "close": true, "yield": true, "starts_with": true, "ends_with": true, "is_dir": true, "matches": true, "json_pretty": true, "raise": true, "exec": true, "date": true, "sleep": true,
+			"path_join": true, "path_base": true, "path_dir": true, "path_ext": true,
+			"mkdir": true, "remove": true, "date_format": true, "parse_flags": true,
 		},
 	}
 }
@@ -107,6 +115,15 @@ func (c *Checker) Check(prog *ast.Program) bool {
 		}
 	}
 	c.push()
+	if c.Strict {
+		var top []ast.Statement
+		for _, s := range prog.Statements {
+			if _, ok := s.(*ast.FunctionDeclaration); !ok {
+				top = append(top, s)
+			}
+		}
+		c.lastUse = lastUses(nil, top)
+	}
 	for _, stmt := range prog.Statements {
 		c.stmt(stmt)
 	}
@@ -156,10 +173,18 @@ func (c *Checker) errorf(format string, args ...any) {
 func (c *Checker) stmt(s ast.Statement) {
 	switch n := s.(type) {
 	case *ast.VariableDeclaration:
-		t := c.consume(n.Value)
+		if c.Strict && c.roDecl[n] && c.localRoot(n.Value) {
+			c.read(n.Value) // lue seulement, conteneur inchangé : partage invisible
+			c.define(n.Name, types.Unknown)
+			c.cur.vars[n.Name].borrowed = true
+			break
+		}
+		var t types.Type
+		n.Value, t = c.own(n.Value)
 		c.define(n.Name, t)
 	case *ast.AssignStatement:
-		c.consume(n.Value)
+		c.checkModify(n.Name, n.Line)
+		n.Value, _ = c.own(n.Value)
 		if b := c.resolve(n.Name); b != nil {
 			if b.ref && !b.refMut {
 				c.errorf("line %d: cannot modify '%s' through a non-mutable reference (use 'ref mut')", n.Line, n.Name)
@@ -168,10 +193,10 @@ func (c *Checker) stmt(s ast.Statement) {
 		}
 	case *ast.ReturnStatement:
 		if n.Value != nil {
-			c.consume(n.Value) // la valeur de retour quitte la fonction (move)
+			n.Value, _ = c.own(n.Value) // la valeur de retour quitte la fonction (move)
 		}
 	case *ast.ExpressionStatement:
-		c.consume(n.Expression)
+		c.own(n.Expression)
 	case *ast.FunctionDeclaration:
 		c.checkFunctionBody(n)
 	case *ast.IfStatement:
@@ -195,12 +220,38 @@ func (c *Checker) stmt(s ast.Statement) {
 		c.read(n.Subject)
 		c.checkSwitch(n)
 	case *ast.FieldAssignStatement:
+		if r := rootVar(n.Target); r != nil {
+			c.checkModify(r.Name, n.Line)
+		}
 		c.read(n.Target)
-		c.read(n.Value)
+		if c.Strict {
+			markTake(n.Value, func(e ast.Expression) bool {
+				fa, ok := e.(*ast.FieldAccess)
+				if ok && fa.Field == n.Field && sameExpr(fa.Target, n.Target) {
+					fa.Take = true
+				}
+				return ok && fa.Take
+			})
+			n.Value, _ = c.own(n.Value) // stockée dans le struct : déplacée
+		} else {
+			c.read(n.Value)
+		}
 	case *ast.IndexAssignStatement:
+		if r := rootVar(n.Target); r != nil {
+			c.checkModify(r.Name, n.Line)
+		}
 		c.read(n.Target)
 		c.read(n.Index)
-		c.consume(n.Value) // la valeur stockée est déplacée dans le conteneur
+		if c.Strict {
+			markTake(n.Value, func(e ast.Expression) bool {
+				ie, ok := e.(*ast.IndexExpression)
+				if ok && sameExpr(ie.Left, n.Target) && sameExpr(ie.Index, n.Index) {
+					ie.Take = true
+				}
+				return ok && ie.Take
+			})
+		}
+		n.Value, _ = c.own(n.Value) // la valeur stockée est déplacée dans le conteneur
 	case *ast.StructDeclaration, *ast.EnumDeclaration, *ast.ImportStatement:
 		// Déclarations de type / import : rien à vérifier côté ownership.
 	}
@@ -214,6 +265,7 @@ func (c *Checker) checkFor(n *ast.ForStatement) {
 	snap := c.snapshot()
 	c.push()
 	c.define(n.Var, types.Unknown)
+	c.cur.vars[n.Var].borrowed = c.Strict // emprunte l'élément courant
 	for _, s := range n.Body.Statements {
 		c.stmt(s)
 	}
@@ -246,7 +298,14 @@ func (c *Checker) checkFunctionBody(fn *ast.FunctionDeclaration) {
 	if _, ok := c.funcs[fn.Name]; !ok {
 		c.registerFunc(fn)
 	}
+	savedFn, savedLast, savedRO := c.funcScope, c.lastUse, c.roDecl
+	defer func() { c.funcScope, c.lastUse, c.roDecl = savedFn, savedLast, savedRO }()
+	if c.Strict {
+		c.lastUse = lastUses(fn.Parameters, fn.Body.Statements)
+		c.roDecl = c.readOnlyDecls(fn.Body.Statements)
+	}
 	c.push()
+	c.funcScope = c.cur
 	for _, p := range fn.Parameters {
 		if p.Ref {
 			// Une référence est Copy (jamais déplacée) ; on note sa mutabilité.
@@ -351,7 +410,17 @@ func (c *Checker) checkSwitch(n *ast.SwitchStatement) {
 
 // checkLambda analyse le corps d'une fonction anonyme (comme une fonction).
 func (c *Checker) checkLambda(n *ast.FunctionLiteral) {
+	var used, assigned map[string]int
+	if c.Strict {
+		used, assigned = c.freeVars(n)
+	}
+	savedFn, savedLast, savedRO := c.funcScope, c.lastUse, c.roDecl
+	if c.Strict {
+		c.lastUse = lastUses(n.Parameters, n.Body.Statements)
+		c.roDecl = c.readOnlyDecls(n.Body.Statements)
+	}
 	c.push()
+	c.funcScope = c.cur
 	for _, p := range n.Parameters {
 		if p.Ref {
 			c.cur.vars[p.Name] = &binding{typ: types.Unknown, st: live, ref: true, refMut: p.Mut}
@@ -363,6 +432,25 @@ func (c *Checker) checkLambda(n *ast.FunctionLiteral) {
 		c.stmt(s)
 	}
 	c.pop()
+	c.funcScope, c.lastUse, c.roDecl = savedFn, savedLast, savedRO
+	// Captures (strict) : ce que la closure modifie lui est transféré ; ce
+	// qu'elle lit ne peut plus être modifié à l'extérieur.
+	for _, name := range sortedKeys(assigned) { // ordre fixe (messages identiques à check.zix)
+		if b := c.resolve(name); b != nil && !b.ref {
+			if b.frozenLine > 0 {
+				c.errorf("line %d: cannot modify '%s': it is captured by a closure (line %d)", n.Line, name, b.frozenLine)
+			}
+			b.st, b.movedLine = moved, n.Line
+		}
+	}
+	for _, name := range sortedKeys(used) {
+		if _, ok := assigned[name]; ok {
+			continue
+		}
+		if b := c.resolve(name); b != nil && b.frozenLine == 0 {
+			b.frozenLine = n.Line
+		}
+	}
 }
 
 func (c *Checker) block(b *ast.BlockStatement) {
@@ -478,16 +566,57 @@ func (c *Checker) consume(e ast.Expression) types.Type {
 func (c *Checker) analyzeCall(call *ast.CallExpression) {
 	c.checkBorrowAliasing(call)
 
+	// implements (généré pour les interfaces) n'inspecte que le type.
+	if c.builtins[call.Callee] && c.Strict || c.Strict && call.Callee == "implements" {
+		for k, a := range call.Arguments {
+			if ownedArg(call.Callee, k) {
+				call.Arguments[k], _ = c.own(a)
+			} else if call.Callee == "put" && k == 0 {
+				if r := rootVar(a); r != nil {
+					c.checkModify(r.Name, call.Line) // modifiée en place
+				}
+				c.read(a)
+			} else {
+				c.read(a)
+			}
+		}
+		return
+	}
 	if c.builtins[call.Callee] {
-		for _, a := range call.Arguments {
-			c.read(a) // emprunt implicite : aucun déplacement
+		for k, a := range call.Arguments {
+			// Ce qui part vers une autre tâche (valeur envoyée, arguments de
+			// spawn) est déplacé ; le reste est un emprunt implicite.
+			if (call.Callee == "send" && k == 1) || (call.Callee == "spawn" && k >= 1) {
+				c.consume(a)
+			} else {
+				c.read(a)
+			}
 		}
 		return
 	}
 
 	s, hasSig := c.funcs[call.Callee]
 	for idx, a := range call.Arguments {
+		if c.Strict && call.Method && idx == 0 {
+			// x.m(...) : le récepteur est emprunté si la méthode le prend par ref.
+			if ref, mut := c.receiverMode(call.Callee); ref {
+				id, ok := a.(*ast.Identifier)
+				if !ok { // récepteur temporaire : passé par valeur, emprunté par l'appelé
+					call.Arguments[0], _ = c.own(a)
+					continue
+				}
+				call.Arguments[0] = &ast.BorrowExpression{Mutable: mut, Name: id.Name, Line: id.Line}
+				c.useVar(id.Name, id.Line)
+				if mut {
+					c.checkModify(id.Name, id.Line)
+				}
+				continue
+			}
+		}
 		if b, ok := a.(*ast.BorrowExpression); ok {
+			if b.Mutable {
+				c.checkModify(b.Name, b.Line)
+			}
 			c.useVar(b.Name, b.Line) // emprunt : pas de déplacement
 			// Correspondance de mutabilité avec le paramètre attendu.
 			if hasSig && idx < len(s.params) {
@@ -501,7 +630,16 @@ func (c *Checker) analyzeCall(call *ast.CallExpression) {
 				}
 			}
 		} else {
-			c.consume(a) // argument par valeur : prend la propriété si Move
+			// Un paramètre `ref` attend un emprunt : le passer par valeur
+			// déplacerait la variable et perdrait les modifications.
+			if hasSig && idx < len(s.params) && s.params[idx].ref {
+				kw := "ref"
+				if s.params[idx].mut {
+					kw = "ref mut"
+				}
+				c.errorf("line %d: '%s' expects a reference as argument %d (use %s)", call.Line, call.Callee, idx+1, kw)
+			}
+			call.Arguments[idx], _ = c.own(a) // argument par valeur : prend la propriété
 		}
 	}
 }
@@ -568,6 +706,8 @@ func (c *Checker) typeOf(e ast.Expression) types.Type {
 		return types.String
 	case *ast.BooleanLiteral:
 		return types.Bool
+	case *ast.NullLiteral:
+		return types.Unknown
 	case *ast.ArrayLiteral:
 		return types.Array
 	case *ast.Identifier:
@@ -598,7 +738,22 @@ func (c *Checker) typeOf(e ast.Expression) types.Type {
 		if s, ok := c.funcs[n.Callee]; ok {
 			return s.ret
 		}
+		if c.Strict {
+			if t, ok := builtinType[n.Callee]; ok && c.builtins[n.Callee] {
+				return t
+			}
+		}
 		return types.Unknown
+	}
+	if c.Strict {
+		switch n := e.(type) {
+		case *ast.FloatLiteral:
+			return types.Float
+		case *ast.StructLiteral:
+			return types.Type(n.Name)
+		case *ast.FunctionLiteral:
+			return types.Func
+		}
 	}
 	return types.Unknown
 }

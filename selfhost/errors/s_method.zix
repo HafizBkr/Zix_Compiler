@@ -1,0 +1,3 @@
+// Syntaxe : récepteur de méthode sans type.
+struct P { x int }
+func (p) montrer() { print(p); }

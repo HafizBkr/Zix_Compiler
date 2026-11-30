@@ -26,6 +26,9 @@
 //                  (sémantique identique par construction)
 // =====================================================================
 
+// zix:shared — cet interpréteur partage ses tableaux et ses environnements
+// (closures) entre fonctions : il reste en mode partagé.
+
 var NULL = get(map(), "_");        // la valeur null de l'hôte
 
 // =====================================================================
@@ -159,6 +162,18 @@ var p = 0;
 var cur_dir = "";
 var STRUCT_NAMES = map();
 var SEEN = map();
+var ALIASES = map();               // alias de modules du fichier en cours
+var MOD_PREFIX = "";               // module importé avec alias : préfixe de ses noms
+var MOD_NAMES = map();             // ... et noms de premier niveau à préfixer
+
+// Nom de champ : jamais préfixé (comme field() dans le parseur natif).
+func field_name(name) {
+    if MOD_PREFIX != "" && len(name) > len(MOD_PREFIX) && slice(name, 0, len(MOD_PREFIX)) == MOD_PREFIX {
+        var base = slice(name, len(MOD_PREFIX), len(name));
+        if has(MOD_NAMES, base) { return base; }
+    }
+    return name;
+}
 
 var OPS = map();
 var op_code = 40;
@@ -176,7 +191,10 @@ for b in ["print", "len", "push", "str", "int", "float", "slice", "map",
     "ord", "chr", "sqrt", "floor", "ceil", "round", "pow", "random",
     "random_int", "now", "getenv", "exit", "format", "json_parse",
     "json_str", "exists", "list_dir", "match", "find_all", "http_get",
-    "type_of", "raise"] {
+    "type_of", "raise", "exec", "date", "sleep", "path_join", "path_base",
+    "path_dir", "path_ext", "mkdir", "remove", "date_format", "parse_flags", "type_name",
+    "starts_with", "ends_with", "is_dir", "matches", "json_pretty",
+    "spawn", "channel", "send", "recv", "close", "yield", "select", "parallel_map", "clone"] {
     b_code = b_code + 1;
     BUILTINS[b] = b_code;
 }
@@ -375,16 +393,46 @@ func parse_block() int { return parse_scoped(false, [], []); }
 func parse_stmts() {
     var out = [];
     while tk_kind[p] != "eof" && !at("}") {
-        out = push(out, parse_stmt());
+        if tk_kind[p] == "id" && tk_val[p] == "interface" && tk_kind[p + 1] == "id" {
+            parse_interface();
+        } else {
+            out = push(out, parse_stmt());
+        }
     }
     return out;
 }
+
 
 // `(a int, b ref mut int) type { corps }` ; un paramètre non typé ou `ref`
 // peut recevoir un emprunt : ses lectures sont auto-déréférencées.
 //
 // La signature complète est conservée pour l'analyse statique :
 // nv[f] = [types, refs, muts, type_retour] (comme ast.Param côté hôte).
+// Type `chan` suivi de `[T]` (p juste après le nom du type).
+func chan_type(t) {
+    if t != "chan" || !at("[") { return t; }
+    p = p + 1;
+    var elem = chan_type(expect_id());
+    eat("]");
+    return "chan[" + elem + "]";
+}
+
+// Récepteur d'une méthode en cours d'analyse ([nom, type]) : premier paramètre.
+var RECV = [];
+// Méthodes du fichier : nom -> [[type, ligne, position des paramètres]].
+var METHODS = map();
+var METHOD_NAMES = [];
+var METHOD_OF = map();             // Type__nom -> nom
+// Interfaces du fichier : [[nom, ligne, noms des méthodes, arités]].
+var IFACES = [];
+var TPARAMS = [];                  // paramètres de type de la fonction en cours
+var NO_WRAP = false;               // texte généré : pas de nouvelle enveloppe
+var WRAPPERS = map();              // nom__g -> enveloppe (instructions)
+var ALL_METHODS = [];              // tout le programme : [type, nom, arité]
+var ALL_IFACES = [];               // [nom, noms des méthodes, arités]
+var ALL_USES = [];                 // contraintes [interface, ligne]
+var PF_DEPTH = 0;                  // profondeur d'imbrication de parse_file
+
 func parse_func_rest(kind, line) int {
     eat("(");
     var params = [];
@@ -392,6 +440,14 @@ func parse_func_rest(kind, line) int {
     var ptypes = [];                   // analyse : type annoté ("" si absent)
     var prefs = [];                    //           paramètre `ref`
     var pmuts = [];                    //           paramètre `ref mut`
+    if len(RECV) > 0 {
+        params = push(params, RECV[0]);
+        if RECV[2] == "" { refs = push(refs, 0); } else { refs = push(refs, 1); }
+        ptypes = push(ptypes, RECV[1]);
+        prefs = push(prefs, RECV[2] != "");
+        pmuts = push(pmuts, RECV[2] == "ref mut ");
+        RECV = [];
+    }
     if at(")") {
         p = p + 1;
     } else {
@@ -408,10 +464,11 @@ func parse_func_rest(kind, line) int {
                 p = p + 1;
                 pref = true;
                 if at("mut") { p = p + 1; pmut = true; }
-                ptype = expect_id();       // un emprunt exige un type
+                ptype = chan_type(expect_id());   // un emprunt exige un type
             } else if tk_kind[p] == "id" {
                 ptype = tk_val[p];
                 p = p + 1;
+                ptype = chan_type(ptype);
                 is_ref = 0;
             }
             refs = push(refs, is_ref);
@@ -432,7 +489,8 @@ func parse_func_rest(kind, line) int {
     var f = node(kind, 0, body, 0, line);
     nn[f] = len(params);
     nx[f] = params;
-    nv[f] = [ptypes, prefs, pmuts, ret];
+    nv[f] = [ptypes, prefs, pmuts, ret, TPARAMS];
+    TPARAMS = [];
     return f;
 }
 
@@ -440,7 +498,7 @@ func parse_names(with_types) {
     eat("{");
     var names = [];
     while !at("}") {
-        names = push(names, expect_id());
+        names = push(names, field_name(expect_id()));
         if with_types && tk_kind[p] == "id" { p = p + 1; }
         if !at(",") { break; }
         p = p + 1;
@@ -480,12 +538,61 @@ func parse_stmt() int {
         }
         if w == "func" {
             p = p + 1;
+            var recv_name = "";
+            var recv_type = "";
+            var recv_mode = "";
+            if at("(") {                   // méthode : func (r Type) nom(...)
+                p = p + 1;
+                recv_name = expect_id();
+                if at("ref") {             // récepteur emprunté
+                    p = p + 1;
+                    recv_mode = "ref ";
+                    if at("mut") { p = p + 1; recv_mode = "ref mut "; }
+                }
+                recv_type = expect_id();
+                eat(")");
+            }
             var fname = expect_id();
+            var cons = map();              // paramètre de type -> interface
+            TPARAMS = [];
+            if at("[") {                   // paramètres de type [T, U Contrainte]
+                p = p + 1;
+                var more_tp = true;
+                while more_tp {
+                    var tp = expect_id();
+                    TPARAMS = push(TPARAMS, tp);
+                    if tk_kind[p] == "id" {
+                        cons[tp] = tk_val[p];
+                        if !NO_WRAP { ALL_USES = push(ALL_USES, [tk_val[p], line]); }
+                        p = p + 1;
+                    }
+                    more_tp = at(",");
+                    if more_tp { p = p + 1; }
+                }
+                eat("]");
+            }
+            var tparams = TPARAMS;
+            var wrapped = recv_type == "" && len(keys(cons)) > 0 && !NO_WRAP;
+            var base = fname;
+            if wrapped { fname = fname + "__g"; }
+            if recv_type != "" {
+                if !has(METHODS, fname) {
+                    METHODS[fname] = [];
+                    METHOD_NAMES = push(METHOD_NAMES, fname);
+                }
+                METHODS[fname] = push(METHODS[fname], [recv_type, line, p]);
+                ALL_METHODS = push(ALL_METHODS, [recv_type, fname, len(method_params(p)), line, p, recv_mode]);
+                METHOD_OF[recv_type + "__" + fname] = fname;
+                fname = recv_type + "__" + fname;
+                RECV = [recv_name, recv_type, recv_mode];
+            }
             var fd = node(29, 0, 0, 0, line); // nom lié avant le corps (récursion)
             ns[fd] = fname;
             bind_decl(fd, fname, 0);
+            TPARAMS = tparams;
             var fn = parse_func_rest(13, line);
             na[fd] = fn;
+            if wrapped { WRAPPERS[fname] = generic_wrapper(fn, base, line, cons); }
             return fd;
         }
         if w == "return" {
@@ -586,9 +693,18 @@ func parse_stmt() int {
             if tk_kind[p] != "str" { expected("STRING"); }
             var path = join_path(ref cur_dir, tk_val[p]);
             p = p + 1;
+            var alias = "";
+            if tk_kind[p] == "id" && tk_val[p] == "as" {
+                p = p + 1;
+                alias = expect_id();
+                ALIASES[alias] = true;
+            }
             skip_semi();
-            if has(SEEN, path) { return node(36, 0, 0, 0, line); }
-            var imported = parse_file(path);
+            var key = path;
+            if alias != "" { key = path + " as " + alias; }
+            if has(SEEN, key) { return node(36, 0, 0, 0, line); }
+            SEEN[key] = true;
+            var imported = parse_file(path, alias);
             var ib = node(37, 0, 0, 0, line);   // bloc importé (« déplié »)
             nx[ib] = imported;
             return ib;
@@ -692,8 +808,12 @@ func parse_postfix() int {
     while at("[") || at(".") || at("(") {
         var line = tk_line[p];
         if at("(") {
-            if nk[e] < 15 || nk[e] > 19 { perr("only a function name can be called"); }
-            e = mk_call(ns[e], nl[e]);             // ex. (f)(x)
+            if nk[e] == 10 {
+                e = mk_method(ns[e], na[e], nl[e]);    // x.f(a) : appel f(x, a)
+            } else {
+                if nk[e] < 15 || nk[e] > 19 { perr("only a function name can be called"); }
+                e = mk_call(ns[e], nl[e]);             // ex. (f)(x)
+            }
         } else if at("[") {
             p = p + 1;
             var idx = parse_expr();
@@ -702,16 +822,16 @@ func parse_postfix() int {
         } else {
             p = p + 1;
             var fa = node(10, e, 0, 0, line);
-            var fname = expect_id();
+            var fname = field_name(expect_id());
             ns[fa] = fname;
             e = fa;
         }
     }
     return e;
 }
-func parse_list(close) {
+func parse_list(close_tok) {
     var items = [];
-    if at(close) {
+    if at(close_tok) {
         p = p + 1;
         return items;
     }
@@ -720,8 +840,23 @@ func parse_list(close) {
         p = p + 1;
         items = push(items, parse_expr());
     }
-    eat(close);
+    eat(close_tok);
     return items;
+}
+
+// Appel de méthode `cible.nom(arguments)` = `nom(cible, arguments)`.
+func mk_method(v, target, line) int {
+    p = p + 1;
+    var callee = mk_ident(v, line);
+    var rest = parse_list(")");
+    var args = [target];
+    for a in rest { args = push(args, a); }
+    var call_n = node(8, callee, len(args), 0, line);
+    ns[call_n] = v;
+    nx[call_n] = args;
+    nc[call_n] = 1;                    // écrit x.f(...) : appel de méthode
+    if has(BUILTINS, v) { nn[call_n] = BUILTINS[v]; }
+    return call_n;
 }
 
 // Appel `nom(arguments)` (p sur la parenthèse ouvrante).
@@ -747,6 +882,20 @@ func parse_primary() int {
     }
     if k == "float" { p = p + 1; return mk_const(float(v), line); }
     if k == "str" { p = p + 1; return mk_const(v, line); }
+    if k == "id" && v == "null" { p = p + 1; return mk_const(NULL, line); }
+    if k == "id" && v == "channel" && tk_val[p + 1] == "[" && tk_kind[p + 1] == "op" {   // channel[T](n)
+        p = p + 2;
+        var elem = chan_type(expect_id());
+        eat("]");
+        if !at("(") { expected("("); }
+        var ch_call = mk_call("channel", line);
+        var ch_args = nx[ch_call];
+        if len(ch_args) == 0 { ch_args = push(ch_args, mk_const(0, line)); }
+        ch_args = push(ch_args, mk_const(elem, line));
+        nx[ch_call] = ch_args;
+        nb[ch_call] = len(ch_args);
+        return ch_call;
+    }
     if k == "kw" {
         if v == "true" { p = p + 1; return mk_const(true, line); }
         if v == "false" { p = p + 1; return mk_const(false, line); }
@@ -769,6 +918,12 @@ func parse_primary() int {
     }
     if k == "id" {
         p = p + 1;
+        if has(ALIASES, v) && at(".") {            // m.nom : nom du module aliasé
+            p = p + 1;
+            var mline = tk_line[p];
+            var member = expect_id();
+            return mk_ident(v + "__" + member, mline);
+        }
         if at("(") { return mk_call(v, line); }
         if at("{") && has(STRUCT_NAMES, v) {
             p = p + 1;
@@ -777,7 +932,7 @@ func parse_primary() int {
                 p = p + 1;
             } else {
                 while true {
-                    inits = push(inits, expect_id());
+                    inits = push(inits, field_name(expect_id()));
                     eat(":");
                     inits = push(inits, parse_expr());
                     if !at(",") { break; }
@@ -807,11 +962,28 @@ func join_path(dir, rel) {
     if dir == "" || slice(rel, 0, 1) == "/" { return rel; }
     return dir + "/" + rel;
 }
-func parse_file(path) {
-    SEEN[path] = true;
+func parse_file(path, alias) {
+    if alias == "" { SEEN[path] = true; }
     var src = read_file(path);
     var start = len(tk_kind);
     lex(src);
+    var names = map();
+    if alias != "" {                       // noms de premier niveau du module
+        var depth = 0;
+        var q = start;
+        while q < len(tk_kind) {
+            if tk_kind[q] == "op" && tk_val[q] == "{" { depth = depth + 1; }
+            else if tk_kind[q] == "op" && tk_val[q] == "}" { depth = depth - 1; }
+            else if depth == 0 && tk_kind[q] == "id" && q > start && tk_kind[q - 1] == "kw" &&
+                (tk_val[q - 1] == "func" || tk_val[q - 1] == "var") { names[tk_val[q]] = true; }
+            q = q + 1;
+        }
+        q = start;                         // préfixe partout dans le module
+        while q < len(tk_kind) {
+            if tk_kind[q] == "id" && has(names, tk_val[q]) { tk_val[q] = alias + "__" + tk_val[q]; }
+            q = q + 1;
+        }
+    }
     var i = start;
     while i + 1 < len(tk_kind) {
         if tk_kind[i] == "kw" && tk_val[i] == "struct" && tk_kind[i + 1] == "id" {
@@ -819,15 +991,273 @@ func parse_file(path) {
         }
         i = i + 1;
     }
+    var saved_aliases = ALIASES;
+    var saved_prefix = MOD_PREFIX;
+    var saved_names = MOD_NAMES;
+    ALIASES = map();                       // les alias sont propres à chaque fichier
+    MOD_PREFIX = "";
+    if alias != "" { MOD_PREFIX = alias + "__"; }
+    MOD_NAMES = names;
     var saved_p = p;
     var saved_dir = cur_dir;
     p = start;
     cur_dir = dirname(path);
+    var saved_methods = METHODS;
+    var saved_mnames = METHOD_NAMES;
+    var saved_ifaces = IFACES;
+    var saved_wrappers = WRAPPERS;
+    WRAPPERS = map();
+    PF_DEPTH = PF_DEPTH + 1;
+    METHODS = map();
+    METHOD_NAMES = [];
+    IFACES = [];
     var stmts = parse_stmts();
     if tk_kind[p] != "eof" { perr("unexpected expression near '" + tk_val[p] + "'"); }
+    if len(keys(WRAPPERS)) > 0 {          // enveloppes après leur fonction
+        var wrapped_stmts = [];
+        for st in stmts {
+            wrapped_stmts = push(wrapped_stmts, st);
+            if nk[st] == 29 && has(WRAPPERS, ns[st]) {
+                for w in WRAPPERS[ns[st]] { wrapped_stmts = push(wrapped_stmts, w); }
+            }
+        }
+        stmts = wrapped_stmts;
+    }
+    if PF_DEPTH == 1 {                     // programme complet : contraintes, implements
+        var pre = [];
+        if len(ALL_METHODS) > 0 { pre = dispatchers(stmts); }
+        var known = map();
+        for it in ALL_IFACES { known[it[0]] = true; }
+        for u in ALL_USES {
+            if !has(known, u[0]) { perr_at(u[1], "unknown interface '" + u[0] + "'"); }
+        }
+        if len(ALL_IFACES) > 0 {
+            var impl = implements_func();
+            for st in pre { impl = push(impl, st); }
+            pre = impl;
+        }
+        for st in stmts { pre = push(pre, st); }
+        stmts = pre;
+    }
+    METHODS = saved_methods;
+    METHOD_NAMES = saved_mnames;
+    IFACES = saved_ifaces;
+    WRAPPERS = saved_wrappers;
+    PF_DEPTH = PF_DEPTH - 1;
     p = saved_p;
     cur_dir = saved_dir;
+    ALIASES = saved_aliases;
+    MOD_PREFIX = saved_prefix;
+    MOD_NAMES = saved_names;
     return stmts;
+}
+
+// Répartiteurs des méthodes : nom(self_, ...) appelle Type__nom selon le
+// type du premier argument (même texte que le parseur hôte).
+func dispatchers(stmts) {
+    var out = [];
+    var funcs = map();
+    top_funcs(stmts, funcs);
+    var names = [];
+    var seen_name = map();
+    for m in ALL_METHODS {
+        if !has(seen_name, m[1]) { seen_name[m[1]] = true; names = push(names, m[1]); }
+    }
+    for name in sort(names) {
+        var tnames = [];
+        var seen_t = map();
+        for m in ALL_METHODS {
+            if m[1] == name && !has(seen_t, m[0]) { seen_t[m[0]] = true; tnames = push(tnames, m[0]); }
+        }
+        var infos = [];                    // triées par type (ordre stable)
+        for t in sort(tnames) {
+            for m in ALL_METHODS { if m[1] == name && m[0] == t { infos = push(infos, m); } }
+        }
+        if has(funcs, name) {
+            perr_at(infos[0][3], "method '" + name + "' conflicts with function '" + name + "'");
+        }
+        var sig0 = method_params(infos[0][4]);
+        var line = infos[0][3];
+        var k = 1;
+        while k < len(infos) {
+            if infos[k][2] != len(sig0) {
+                perr_at(infos[k][3], "methods '" + name + "' have different numbers of parameters");
+            }
+            if infos[k][5] != infos[0][5] {
+                perr_at(infos[k][3], "methods '" + name + "' have different receiver modes");
+            }
+            if infos[k][3] < line { line = infos[k][3]; }
+            k = k + 1;
+        }
+        var params = "self_";
+        var args = infos[0][5] + "self_";
+        k = 0;
+        while k < len(sig0) {
+            params = params + ", a_" + str(k + 1);
+            args = args + ", " + sig0[k] + "a_" + str(k + 1);
+            k = k + 1;
+        }
+        var src = repeat("\n", line - 1) + "func " + name + "(" + params + ") { var t_ = type_name(self_);";
+        for m in infos {
+            src = src + " if t_ == \"" + m[0] + "\" { return " + m[0] + "__" + name + "(" + args + "); }";
+        }
+        src = src + " raise(\"no method " + name + " for \" + t_); }";
+        for st in parse_text(src) { out = push(out, st); }
+    }
+    return out;
+}
+
+// Fonctions de premier niveau du programme (imports dépliés compris).
+func top_funcs(stmts, acc) {
+    for st in stmts {
+        if nk[st] == 29 { acc[ns[st]] = true; }
+        if nk[st] == 37 { top_funcs(nx[st], acc); }
+    }
+}
+
+// Modes de passage des paramètres d'une méthode ("", "ref ", "ref mut "),
+// relus dans les jetons à partir de la parenthèse ouvrante.
+func method_params(q) {
+    var modes = [];
+    q = q + 1;
+    if tk_val[q] == ")" { return modes; }
+    while true {
+        q = q + 1;                         // nom
+        var mode = "";
+        if tk_val[q] == "ref" {
+            mode = "ref ";
+            q = q + 1;
+            if tk_val[q] == "mut" { mode = "ref mut "; q = q + 1; }
+        }
+        modes = push(modes, mode);
+        while tk_val[q] != "," && tk_val[q] != ")" { q = q + 1; }
+        if tk_val[q] == ")" { return modes; }
+        q = q + 1;
+    }
+    return modes;
+}
+
+
+// `interface Nom { m(a int, b) T; ... }` : seuls les noms et arités comptent.
+func parse_interface() {
+    var line = tk_line[p];
+    p = p + 1;
+    var name = expect_id();
+    eat("{");
+    var names = [];
+    var arity = [];
+    while !at("}") {
+        names = push(names, expect_id());
+        eat("(");
+        var n = 0;
+        if !at(")") { n = 1; }
+        while !at(")") && tk_kind[p] != "eof" {
+            if at(",") { n = n + 1; }
+            p = p + 1;
+        }
+        eat(")");
+        if tk_kind[p] == "id" { p = p + 1; }      // type de retour
+        skip_semi();
+        arity = push(arity, n);
+    }
+    p = p + 1;
+    IFACES = push(IFACES, [name, line, names, arity]);
+    ALL_IFACES = push(ALL_IFACES, [name, names, arity]);
+}
+
+// implements(v_, i_) : même texte que l'hôte (interfaces et types triés).
+func implements_func() {
+    var src = "func implements(v_, i_) bool { var t_ = type_name(v_);";
+    var inames = [];
+    var by_name = map();
+    for it in ALL_IFACES {
+        if !has(by_name, it[0]) { inames = push(inames, it[0]); }
+        by_name[it[0]] = it;
+    }
+    for iname in sort(inames) {
+        var it = by_name[iname];
+        var names = it[1];
+        var types = [];
+        var seen = map();
+        if len(names) > 0 {
+            for mi in ALL_METHODS {
+                if mi[1] == names[0] && !has(seen, mi[0]) {
+                    var all = true;
+                    var k = 0;
+                    while k < len(names) {
+                        var found = false;
+                        for mj in ALL_METHODS {
+                            if mj[0] == mi[0] && mj[1] == names[k] && mj[2] == it[2][k] { found = true; }
+                        }
+                        if !found { all = false; }
+                        k = k + 1;
+                    }
+                    if all {
+                        seen[mi[0]] = true;
+                        types = push(types, mi[0]);
+                    }
+                }
+            }
+        }
+        var cond = "false";
+        if len(names) == 0 { cond = "true"; }
+        else if len(types) > 0 {
+            var parts = [];
+            for t in sort(types) { parts = push(parts, "t_ == \"" + t + "\""); }
+            cond = join(parts, " || ");
+        }
+        src = src + " if i_ == \"" + iname + "\" { return " + cond + "; }";
+    }
+    src = src + " return false; }";
+    return parse_text(src);
+}
+
+// Analyse un texte Zix produit par le parseur (répartiteurs, enveloppes).
+func parse_text(src) {
+    var start = len(tk_kind);
+    lex(src);
+    var saved = p;
+    p = start;
+    var out = parse_stmts();
+    p = saved;
+    return out;
+}
+
+// Enveloppe d'une fonction à paramètres de type contraints (même texte que
+// l'hôte) : vérifie les contraintes puis appelle nom__g.
+func generic_wrapper(fn, name, line, cons) {
+    var sig = nv[fn];
+    var params = [];
+    var args = [];
+    var checks = "";
+    var k = 0;
+    while k < len(nx[fn]) {
+        var a = "a_" + str(k + 1);
+        var mode = "";
+        if sig[1][k] && sig[2][k] { mode = "ref mut "; }
+        else if sig[1][k] { mode = "ref "; }
+        var decl = a;
+        if sig[0][k] != "" { decl = decl + " " + mode + sig[0][k]; }
+        params = push(params, decl);
+        args = push(args, mode + a);
+        if has(cons, sig[0][k]) {
+            var iface = cons[sig[0][k]];
+            checks = checks + " if !implements(" + a + ", \"" + iface + "\") { raise(type_name(" + a + ") + \" does not implement " + iface + "\"); }";
+        }
+        k = k + 1;
+    }
+    var tps = [];
+    for t in sig[4] {
+        if has(cons, t) { tps = push(tps, t + " " + cons[t]); } else { tps = push(tps, t); }
+    }
+    var ret = "";
+    if sig[3] != "" { ret = " " + sig[3]; }
+    var src = repeat("\n", line - 1) + "func " + name + "[" + join(tps, ", ") + "](" + join(params, ", ") + ")" + ret +
+        " {" + checks + " return " + name + "__g(" + join(args, ", ") + "); }";
+    NO_WRAP = true;
+    var out = parse_text(src);
+    NO_WRAP = false;
+    return out;
 }
 
 // Analyses statiques (types + ownership), écrites en Zix elles aussi.
@@ -930,6 +1360,13 @@ func to_plain(v) {
         return m;
     }
     return v;
+}
+
+// Message d'une erreur rattrapée : sans le préfixe « line N: ».
+func strip_line(m) {
+    var pre = find_all("^line [0-9]+: ", m);
+    if len(pre) > 0 { return slice(m, len(pre[0]), len(m)); }
+    return m;
 }
 
 func fix_msg(m) {
@@ -1078,6 +1515,113 @@ func make_ref(e, env) {
     return r;
 }
 
+// parallel_map : l'évaluateur invité n'est pas multi-fils, le calcul est fait
+// en séquence avec les mêmes règles (fonction pure, erreur du plus petit
+// indice, résultats transmissibles) : même résultat que l'hôte.
+var PAR_DEPTH = 0;
+var PAR_BANNED = map();            // codes des builtins interdits en parallèle
+for pb in ["print", "spawn", "send", "recv", "close", "yield", "select"] { PAR_BANNED[str(BUILTINS[pb])] = true; }
+
+func guest_parallel_map(av) {
+    if len(av) != 2 { raise(format("parallel_map expects 2 argument(s), got {}", len(av))); }
+    if type_of(av[0]) != "array" || is_closure(av[0]) { raise("parallel_map expects an array"); }
+    var f = av[1];
+    if !is_closure(f) || nn[f[1]] != 1 { raise("parallel_map expects a function with 1 parameter"); }
+    var out = [];
+    PAR_DEPTH = PAR_DEPTH + 1;
+    for x in av[0] {
+        var r = NULL;
+        var failed = false;
+        var msg = "";
+        try { r = guest_call_value(f, [x]); } catch err { failed = true; msg = strip_line(err); }
+        if !failed && !guest_is_data(r) {
+            failed = true;
+            msg = "a parallel function must return data";
+        }
+        if failed {
+            PAR_DEPTH = PAR_DEPTH - 1;
+            raise("parallel_map: " + msg);
+        }
+        out = push(out, r);
+    }
+    PAR_DEPTH = PAR_DEPTH - 1;
+    return out;
+}
+
+// clone : copie profonde d'une valeur invitée (closures et canaux partagés).
+func guest_clone(v) {
+    var t = type_of(v);
+    if t == "array" {
+        if is_closure(v) { return v; }
+        var out = [];
+        for x in v { out = push(out, guest_clone(x)); }
+        return out;
+    }
+    if t == "map" {
+        if has(v, "__ref") { return guest_clone(deref(v)); }
+        var m = map();
+        for k in keys(v) {
+            if k == "__struct" { m[k] = v[k]; } else { m[k] = guest_clone(v[k]); }
+        }
+        return m;
+    }
+    return v;
+}
+
+// Valeur transmissible hors d'une fonction parallèle (ni fonction ni canal).
+func guest_is_data(v) bool {
+    var t = type_of(v);
+    if t == "array" {
+        if is_closure(v) { return false; }
+        for x in v { if !guest_is_data(x) { return false; } }
+        return true;
+    }
+    if t == "map" {
+        if has(v, "__ref") { return guest_is_data(deref(v)); }
+        for k in keys(v) {
+            if k != "__struct" && !guest_is_data(v[k]) { return false; }
+        }
+        return true;
+    }
+    return t != "chan" && t != "func";
+}
+
+// Appelle une fonction invitée et renvoie son résultat.
+func guest_call_value(fv, argv) {
+    var fnode = fv[1];
+    var body = nb[fnode];
+    var frame = new_frame(nf[body], fv[2]);
+    var i = 0;
+    while i < len(argv) {
+        frame[i + 1] = argv[i];
+        i = i + 1;
+    }
+    exec_list(nx[body], frame);
+    var result = NULL;
+    if ctl == 1 { result = ret_val; }
+    ctl = 0;
+    ret_val = NULL;
+    return result;
+}
+
+// Appelle une fonction invitée avec des arguments déjà évalués (spawn).
+func guest_apply(fv, argv) {
+    var fnode = fv[1];
+    if len(argv) != nn[fnode] {
+        raise(format("spawn: function expects {} argument(s), got {}", nn[fnode], len(argv)));
+    }
+    var body = nb[fnode];
+    var frame = new_frame(nf[body], fv[2]);
+    var i = 0;
+    while i < len(argv) {
+        frame[i + 1] = argv[i];
+        i = i + 1;
+    }
+    exec_list(nx[body], frame);
+    ctl = 0;
+    ret_val = NULL;
+}
+
 func call(e, env) {
     cur_line = nl[e];
     var callee = na[e];
@@ -1165,6 +1709,9 @@ func call_builtin(e, env) {
     var av = [];
     for a in nx[e] { av = push(av, eval(a, env)); }
     var n = len(av);
+    if PAR_DEPTH > 0 && has(PAR_BANNED, str(nn[e])) {
+        raise(ns[e] + " is not allowed in a parallel function");
+    }
     switch nn[e] {
         case 1 { print(show_all(av)); return NULL; }
         case 2 { return len(av[0]); }
@@ -1226,6 +1773,51 @@ func call_builtin(e, env) {
         case 51 { return http_get(av[0]); }
         case 52 { return guest_type(av[0]); }
         case 53 { raise(show(av[0])); }
+        case 54 { return exec(av[0]); }
+        case 55 { return date(av[0]); }
+        case 56 { return sleep(av[0]); }
+        case 57 { return path_join(av[0], av[1]); }
+        case 58 { return path_base(av[0]); }
+        case 59 { return path_dir(av[0]); }
+        case 60 { return path_ext(av[0]); }
+        case 61 { return mkdir(av[0]); }
+        case 62 { return remove(av[0]); }
+        case 63 { return date_format(av[0], av[1]); }
+        case 64 { return parse_flags(av[0]); }
+        case 65 {
+            var tv = av[0];
+            if type_of(tv) == "map" && has(tv, "__ref") { tv = deref(tv); }
+            if type_of(tv) == "map" && has(tv, "__struct") { return tv["__struct"]; }
+            return guest_type(tv);
+        }
+        case 66 { return starts_with(av[0], av[1]); }
+        case 67 { return ends_with(av[0], av[1]); }
+        case 68 { return is_dir(av[0]); }
+        case 69 { return matches(av[0], av[1]); }
+        case 70 { return json_pretty(to_plain(av[0])); }
+        case 71 {
+            if len(av) == 0 || !is_closure(av[0]) { raise("spawn expects a function"); }
+            var fv = av[0];
+            var rest = slice(av, 1, len(av));
+            if len(rest) != nn[fv[1]] {
+                raise(format("spawn: function expects {} argument(s), got {}", nn[fv[1]], len(rest)));
+            }
+            spawn(func() { guest_apply(fv, rest); });
+            return NULL;
+        }
+        case 72 {
+            if len(av) == 0 { return channel(); }
+            if len(av) == 1 { return channel(av[0]); }
+            if len(av) > 2 { raise("channel expects 0 to 2 arguments (capacity, type)"); }
+            return channel(av[0], av[1]);
+        }
+        case 73 { return send(av[0], av[1]); }
+        case 74 { return recv(av[0]); }
+        case 75 { return close(av[0]); }
+        case 76 { return yield(); }
+        case 77 { return select(av[0]); }
+        case 78 { return guest_parallel_map(av); }
+        case 79 { return guest_clone(av[0]); }
     }
     return NULL;
 }
@@ -1391,7 +1983,7 @@ func exec_try(st, env) {
     try {
         exec_list(nx[body], new_frame(nf[body], env));
     } catch err {
-        var msg = fix_msg(err);
+        var msg = strip_line(fix_msg(err));
         var frame = new_frame(nf[handler], env);
         if nn[st] == 1 { frame[1] = msg; }
         exec_list(nx[handler], frame);
@@ -1401,6 +1993,14 @@ func exec_try(st, env) {
 // =====================================================================
 //  4. PROGRAMME PRINCIPAL
 // =====================================================================
+// Le programme demande le mode partagé (ligne `// zix:shared`), comme l'hôte.
+func shared_pragma(src) bool {
+    for l in split(src, "\n") {
+        if starts_with(trim(l), "// zix:shared") { return true; }
+    }
+    return false;
+}
+
 // Affiche les erreurs d'une analyse comme l'hôte, puis arrête.
 func report(title, errs) {
     print(title + ":");
@@ -1411,6 +2011,15 @@ func report(title, errs) {
 var argv = cli_args();
 var check_only = false;
 var emit_go = false;
+// Mode strict par défaut (comme zix) ; -shared, ou une ligne `// zix:shared`
+// dans le programme, pour le mode partagé.
+STRICT = true;
+var force_shared = false;
+if len(argv) > 0 && argv[0] == "-strict" { argv = slice(argv, 1, len(argv)); }
+if len(argv) > 0 && argv[0] == "-shared" {
+    force_shared = true;
+    argv = slice(argv, 1, len(argv));
+}
 if len(argv) > 0 && argv[0] == "-check" {
     check_only = true;
     argv = slice(argv, 1, len(argv));
@@ -1419,12 +2028,13 @@ if len(argv) > 0 && argv[0] == "-check" {
     argv = slice(argv, 1, len(argv));
 }
 if len(argv) == 0 {
-    print("usage: zix selfhost/zix.zix [-check | -go] <programme.zix> [arguments...]");
+    print("usage: zix selfhost/zix.zix [-shared] [-check | -go] <programme.zix> [arguments...]");
     exit(1);
 }
 GUEST_ARGS = slice(argv, 1, len(argv));
 try {
-    var programme = parse_file(argv[0]);
+    var programme = parse_file(argv[0], "");
+    if force_shared || shared_pragma(read_file(argv[0])) { STRICT = false; }
     // Comme l'hôte : on refuse un programme invalide AVANT de l'exécuter.
     if !tc_check(programme) { report("Semantic errors", TC_ERR); }
     if !oc_check(programme) { report("Ownership errors", OC_ERR); }
