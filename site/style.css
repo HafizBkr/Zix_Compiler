@@ -201,3 +201,11 @@ footer.foot { border-top: 1px solid var(--line); color: var(--muted); font-size:
 	pre { font-size: 13px; }
 	.tour-help { right: 12px; bottom: 12px; width: 36px; height: 36px; font-size: 16px; }
 }
+
+/* Traduction (i18n.js) : un seul des deux textes est visible, dès le chargement. */
+html[data-lang="fr"] [data-l="en"], html[data-lang="en"] [data-l="fr"] { display: none !important; }
+.lang-switch { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; flex: none; }
+.lang-switch button { border: 0; background: var(--panel); color: var(--muted); font: 600 12px var(--sans); padding: 5px 9px; cursor: pointer; letter-spacing: 0.04em; }
+.lang-switch button + button { border-left: 1px solid var(--line); }
+.lang-switch button.on { background: var(--accent); color: var(--accent-ink); }
+.lang-switch button:not(.on):hover { color: var(--text); }

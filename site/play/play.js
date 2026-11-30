@@ -6,7 +6,23 @@
 	const output = $("output"), status = $("status"), timing = $("timing");
 	const runBtn = $("run"), stopBtn = $("stop"), fmtBtn = $("fmt"), modeSel = $("mode");
 
-	const DEFAULT = `// Bienvenue dans Zix : une valeur, un propriétaire, zéro garde alternée.
+	const DEFAULT_EN = `// Welcome to Zix: one value, one owner, no shared custody.
+struct Person { name string, age int }
+
+func introduce(p Person) {          // only reads p: it is borrowed
+    print("I am", p.name, "and I am", p.age, "years old");
+}
+
+var alice = Person{name: "Alice", age: 30};
+introduce(alice);
+alice.age += 1;
+introduce(alice);
+
+var squares = [];
+for i in range(1, 6) { squares = push(squares, i * i); }
+print("squares:", squares);
+`;
+	const DEFAULT_FR = `// Bienvenue dans Zix : une valeur, un propriétaire, zéro garde alternée.
 struct Personne { nom string, age int }
 
 func presente(p Personne) {          // ne fait que lire p : il est emprunté
@@ -96,7 +112,7 @@ print("carrés :", carres);
 				return `<span class="err">${l.replace(/line (\d+)/g, '<a class="line" data-line="$1">line $1</a>')}</span>`;
 			});
 		}
-		output.innerHTML = html || '<span class="muted">(aucune sortie)</span>';
+		output.innerHTML = html || `<span class="muted">${t("(aucune sortie)", "(no output)")}</span>`;
 	}
 	output.addEventListener("click", (e) => {
 		if (e.target.classList.contains("line")) goToLine(+e.target.dataset.line);
@@ -128,7 +144,7 @@ print("carrés :", carres);
 		render();
 		if (onDone) { const f = onDone; onDone = null; f(code); return; }
 		if (!outOrder.length) showOutput();
-		timing.textContent = ms != null ? `${code === 0 ? "terminé" : "erreur"} en ${ms < 1000 ? Math.round(ms) + " ms" : (ms / 1000).toFixed(2) + " s"}` : "";
+		timing.textContent = ms != null ? `${code === 0 ? t("terminé", "done") : t("erreur", "error")} ${t("en", "in")} ${ms < 1000 ? Math.round(ms) + " ms" : (ms / 1000).toFixed(2) + " s"}` : "";
 	}
 	function start(args, title) {
 		if (!module || running) return;
@@ -143,19 +159,19 @@ print("carrés :", carres);
 	}
 	function run() {
 		const mode = modeSel.value;
-		const titles = { "": "Sortie", "-vm": "Sortie (machine virtuelle)", "-check": "Vérification",
-			"-c": "C généré", "-go": "Go généré" };
+		const titles = { "": t("Sortie", "Output"), "-vm": t("Sortie (machine virtuelle)", "Output (virtual machine)"),
+			"-check": t("Vérification", "Check"), "-c": t("C généré", "Generated C"), "-go": t("Go généré", "Generated Go") };
 		start(mode ? [mode] : [], titles[mode]);
 		if (mode === "-c" || mode === "-go") {
 			onDone = (code) => {
 				const text = outOrder.map((o) => o[1]).join("");
 				output.innerHTML = code === 0 ? esc(text) : "";
 				if (code !== 0) showOutput();
-				timing.textContent = code === 0 ? `${text.split("\n").length} lignes` : "erreur";
+				timing.textContent = code === 0 ? `${text.split("\n").length} ${t("lignes", "lines")}` : t("erreur", "error");
 			};
 		} else if (mode === "-check") {
 			onDone = (code) => {
-				if (code === 0) output.innerHTML = '<span class="ok">✓ Programme valide : types et ownership vérifiés.</span>';
+				if (code === 0) output.innerHTML = `<span class="ok">${t("✓ Programme valide : types et ownership vérifiés.", "✓ Valid program: types and ownership checked.")}</span>`;
 				else showOutput();
 				timing.textContent = "";
 			};
@@ -166,24 +182,24 @@ print("carrés :", carres);
 		worker.terminate();
 		newWorker();
 		onDone = null;
-		outOrder.push([2, "\n[arrêté]\n"]);
+		outOrder.push([2, t("\n[arrêté]\n", "\n[stopped]\n")]);
 		showOutput();
 		finish(130);
-		timing.textContent = "arrêté";
+		timing.textContent = t("arrêté", "stopped");
 	};
 	fmtBtn.onclick = () => {
-		start(["-fmt"], "Formatage");
+		start(["-fmt"], t("Formatage", "Formatting"));
 		onDone = (code) => {
 			const text = outOrder.filter((o) => o[0] === 1).map((o) => o[1]).join("");
 			if (code === 0 && text) {
 				const comments = (src.value.match(/\/\//g) || []).length;
-				if (comments && !confirm("Le formateur supprime les commentaires. Continuer ?")) {
-					output.innerHTML = '<span class="muted">Formatage annulé.</span>';
+				if (comments && !confirm(t("Le formateur supprime les commentaires. Continuer ?", "The formatter removes comments. Continue?"))) {
+					output.innerHTML = `<span class="muted">${t("Formatage annulé.", "Formatting cancelled.")}</span>`;
 					return;
 				}
 				src.select();
 				document.execCommand("insertText", false, text); // annulable (Ctrl+Z)
-				output.innerHTML = '<span class="ok">✓ Code reformaté.</span>';
+				output.innerHTML = `<span class="ok">${t("✓ Code reformaté.", "✓ Code reformatted.")}</span>`;
 			} else showOutput();
 		};
 	};
@@ -193,7 +209,7 @@ print("carrés :", carres);
 	for (const ex of window.ZIX_EXAMPLES || []) {
 		const o = document.createElement("option");
 		o.value = ex.file;
-		o.textContent = ex.title;
+		o.textContent = window.ZIX_LANG === "en" && ex.title_en ? ex.title_en : ex.title;
 		exSel.appendChild(o);
 	}
 	exSel.onchange = () => {
@@ -233,8 +249,8 @@ print("carrés :", carres);
 	$("share").onclick = async () => {
 		const url = location.origin + location.pathname + "#" + (await encode(src.value));
 		history.replaceState(null, "", url);
-		try { await navigator.clipboard.writeText(url); toast("Lien copié dans le presse-papiers"); }
-		catch (e) { toast("Lien dans la barre d'adresse"); }
+		try { await navigator.clipboard.writeText(url); toast(t("Lien copié dans le presse-papiers", "Link copied to the clipboard")); }
+		catch (e) { toast(t("Lien dans la barre d'adresse", "Link is in the address bar")); }
 	};
 	function saveLocal() { try { localStorage.setItem("zix-play", src.value); } catch (e) { /* privé */ } }
 
@@ -245,7 +261,7 @@ print("carrés :", carres);
 			try { initial = await decode(location.hash.slice(1)); } catch (e) { initial = null; }
 		}
 		if (initial == null) { try { initial = localStorage.getItem("zix-play"); } catch (e) { /* privé */ } }
-		setCode(initial || DEFAULT);
+		setCode(initial || (window.ZIX_LANG === "en" ? DEFAULT_EN : DEFAULT_FR));
 		try {
 			const resp = await fetch("zix.wasm");
 			if (!resp.ok) throw new Error("zix.wasm : " + resp.status);
@@ -254,9 +270,9 @@ print("carrés :", carres);
 				: await WebAssembly.compile(await resp.arrayBuffer());
 			newWorker();
 			runBtn.disabled = fmtBtn.disabled = false;
-			status.textContent = window.ZIX_VERSION ? "zix " + window.ZIX_VERSION : "Prêt";
+			status.textContent = window.ZIX_VERSION ? "zix " + window.ZIX_VERSION : t("Prêt", "Ready");
 		} catch (e) {
-			status.textContent = "Impossible de charger Zix : " + e.message;
+			status.textContent = t("Impossible de charger Zix : ", "Could not load Zix: ") + e.message;
 			status.classList.add("err");
 		}
 	})();

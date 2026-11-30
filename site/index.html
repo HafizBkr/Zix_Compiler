@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Zix — une valeur, un propriétaire</title>
-<meta name="description" content="Zix : un petit langage qui se lit comme une recette et range sa mémoire tout seul. Garanti sans ramasse-miettes.">
+<title data-en="Zix — one value, one owner">Zix — une valeur, un propriétaire</title>
+<meta name="description" content="Zix : un petit langage qui se lit comme une recette et range sa mémoire tout seul. Garanti sans ramasse-miettes." data-en-content="Zix: a small language that reads like a recipe and tidies up its own memory. Guaranteed garbage-collector free.">
 <link rel="icon" href="favicon.svg">
 <link rel="stylesheet" href="style.css">
+<script src="i18n.js"></script>
 <style>
 	/* Terminal de démonstration (toujours sombre, comme un vrai terminal). */
 	.term { --hl-k: #c792ea; --hl-s: #a5e075; --hl-n: #ffb454; --hl-c: #5f6f66; --hl-t: #6cb8ff; --hl-b: #ff8fc7; --hl-f: #82aaff;
@@ -31,58 +32,70 @@
 <header class="top">
 	<a class="brand" href="./">Zi<span>x</span></a>
 	<nav>
-		<a class="on" href="./">Accueil</a>
+		<a class="on" href="./" data-en="Home">Accueil</a>
 		<a href="play/">Playground</a>
 		<a id="nav-docs" href="docs/">Documentation</a>
-		<a href="#installer">Installer</a>
+		<a href="#installer" data-en="Install">Installer</a>
 	</nav>
 	<div class="spacer"></div>
-	<a class="btn" id="feedback" href="@FEEDBACK_URL@">Donner un retour</a>
+	<a class="btn" id="feedback" href="@FEEDBACK_URL@" data-en="Give feedback">Donner un retour</a>
 </header>
 
 <main class="page">
-	<h1>Une valeur, un propriétaire.<br>Fini la garde alternée.</h1>
-	<p class="lead">Zix est un petit langage qui se lit comme une recette et range sa
+	<h1 data-l="fr">Une valeur, un propriétaire.<br>Fini la garde alternée.</h1>
+	<h1 data-l="en">One value, one owner.<br>No more shared custody.</h1>
+	<p class="lead" data-l="fr">Zix est un petit langage qui se lit comme une recette et range sa
 	mémoire tout seul. Il refuse tes bêtises à la compilation, pour que tu puisses
 	en faire ailleurs.</p>
-	<p class="muted">Garanti sans ramasse-miettes : chez nous, on ne mange pas au-dessus du clavier.</p>
+	<p class="lead" data-l="en">Zix is a small language that reads like a recipe and tidies up its
+	own memory. It rejects your mistakes at compile time, so you can make them
+	somewhere else.</p>
+	<p class="muted" data-l="fr">Garanti sans ramasse-miettes : chez nous, on ne mange pas au-dessus du clavier.</p>
+	<p class="muted" data-l="en">Guaranteed garbage-collector free: around here, nobody eats over the keyboard.</p>
 	<div class="cta">
-		<a class="btn primary" id="cta-play" href="play/">Essayer dans le navigateur</a>
-		<a class="btn" href="#installer">Installer Zix</a>
-		<a class="btn" href="docs/">Lire le guide</a>
+		<a class="btn primary" id="cta-play" href="play/" data-en="Try it in your browser">Essayer dans le navigateur</a>
+		<a class="btn" href="#installer" data-en="Install Zix">Installer Zix</a>
+		<a class="btn" href="docs/" data-en="Read the guide">Lire le guide</a>
 	</div>
 	<p class="muted" style="font-size:14px">Version @VERSION@</p>
 
-	<div class="term" aria-label="Démonstration dans un terminal">
-		<div class="term-bar"><i></i><i></i><i></i><span>~/chats — zsh</span><button id="replay" type="button">↻ rejouer</button></div>
+	<div class="term" aria-label="Démonstration dans un terminal" data-en-aria-label="Terminal demo">
+		<div class="term-bar"><i></i><i></i><i></i><span id="term-title">~/chats — zsh</span><button id="replay" type="button" data-en="↻ replay">↻ rejouer</button></div>
 		<pre class="term-body" id="term"></pre>
 	</div>
 
 	<div class="cols">
-		<div class="card"><h3>Lisible</h3><p>Si tu sais lire une recette, tu sais lire du Zix. Structs, méthodes, interfaces, closures, <code>try</code>/<code>catch</code>.</p></div>
-		<div class="card"><h3>Sûr</h3><p>Le compilateur dit « non » avant que ta prod dise « aïe ». Propriété unique, emprunts <code>ref</code> et <code>ref mut</code>.</p></div>
-		<div class="card"><h3>Rapide</h3><p>Compilé en C, il finit ses boucles avant que ton café refroidisse.</p></div>
-		<div class="card"><h3>Concurrent</h3><p><code>spawn</code>, canaux, <code>select</code> : des tâches qui avancent en parallèle. Contrairement à certaines réunions.</p></div>
+		<div class="card"><h3 data-en="Readable">Lisible</h3><p data-l="fr">Si tu sais lire une recette, tu sais lire du Zix. Structs, méthodes, interfaces, closures, <code>try</code>/<code>catch</code>.</p><p data-l="en">If you can read a recipe, you can read Zix. Structs, methods, interfaces, closures, <code>try</code>/<code>catch</code>.</p></div>
+		<div class="card"><h3 data-en="Safe">Sûr</h3><p data-l="fr">Le compilateur dit « non » avant que ta prod dise « aïe ». Propriété unique, emprunts <code>ref</code> et <code>ref mut</code>.</p><p data-l="en">The compiler says "no" before production says "ouch". Single ownership, <code>ref</code> and <code>ref mut</code> borrows.</p></div>
+		<div class="card"><h3 data-en="Fast">Rapide</h3><p data-l="fr">Compilé en C, il finit ses boucles avant que ton café refroidisse.</p><p data-l="en">Compiled to C, it finishes its loops before your coffee gets cold.</p></div>
+		<div class="card"><h3 data-en="Concurrent">Concurrent</h3><p data-l="fr"><code>spawn</code>, canaux, <code>select</code> : des tâches qui avancent en parallèle. Contrairement à certaines réunions.</p><p data-l="en"><code>spawn</code>, channels, <code>select</code>: tasks that move forward in parallel. Unlike some meetings.</p></div>
 	</div>
 
-	<h2 id="installer">Installer</h2>
-	<p>Un seul fichier, <code>zix</code>, contient le langage entier et ses quatre modes d'exécution.</p>
+	<h2 id="installer" data-en="Install">Installer</h2>
+	<p data-l="fr">Un seul fichier, <code>zix</code>, contient le langage entier et ses quatre modes d'exécution.</p>
+	<p data-l="en">A single file, <code>zix</code>, holds the whole language and its four ways to run.</p>
 	<div class="tabs" role="tablist">
 		<button class="on" data-tab="unix">Linux / macOS</button>
 		<button data-tab="win">Windows (PowerShell)</button>
 	</div>
 <pre data-pane="unix" id="install-cmd"><code>curl -fsSL @SITE_URL@/install.sh | sh</code></pre>
 <pre data-pane="win" hidden><code>irm @SITE_URL@/install.ps1 | iex</code></pre>
-	<p>Le script installe <code>zix</code> dans <code>~/.local/bin</code> (Windows :
+	<p data-l="fr">Le script installe <code>zix</code> dans <code>~/.local/bin</code> (Windows :
 	<code>%LOCALAPPDATA%\zix</code>, ajouté au PATH) et vérifie son empreinte SHA-256.
 	Ensuite :</p>
-<pre><code>zix -version
+	<p data-l="en">The script installs <code>zix</code> into <code>~/.local/bin</code> (Windows:
+	<code>%LOCALAPPDATA%\zix</code>, added to PATH) and checks its SHA-256 fingerprint.
+	Then:</p>
+<pre data-l="fr"><code>zix -version
 zix bonjour.zix          # exécute un programme
 zix                      # REPL interactif (Ctrl-D pour quitter)</code></pre>
+<pre data-l="en"><code>zix -version
+zix hello.zix            # runs a program
+zix                      # interactive REPL (Ctrl-D to quit)</code></pre>
 
-	<h3>Téléchargement manuel</h3>
+	<h3 data-en="Manual download">Téléchargement manuel</h3>
 	<table>
-		<thead><tr><th>Système</th><th>Fichier</th></tr></thead>
+		<thead><tr><th data-en="System">Système</th><th data-en="File">Fichier</th></tr></thead>
 		<tbody>
 			<tr><td>Linux x86-64</td><td><a href="dl/zix-linux-amd64">zix-linux-amd64</a></td></tr>
 			<tr><td>Linux ARM64</td><td><a href="dl/zix-linux-arm64">zix-linux-arm64</a></td></tr>
@@ -91,28 +104,33 @@ zix                      # REPL interactif (Ctrl-D pour quitter)</code></pre>
 			<tr><td>Windows x86-64</td><td><a href="dl/zix-windows-amd64.exe">zix-windows-amd64.exe</a></td></tr>
 		</tbody>
 	</table>
-	<p class="muted">Empreintes : <a href="dl/SHA256SUMS">SHA256SUMS</a>. Sous Linux et macOS :
+	<p class="muted" data-l="fr">Empreintes : <a href="dl/SHA256SUMS">SHA256SUMS</a>. Sous Linux et macOS :
+	<code>chmod +x zix-* &amp;&amp; mv zix-* ~/.local/bin/zix</code>.</p>
+	<p class="muted" data-l="en">Fingerprints: <a href="dl/SHA256SUMS">SHA256SUMS</a>. On Linux and macOS:
 	<code>chmod +x zix-* &amp;&amp; mv zix-* ~/.local/bin/zix</code>.</p>
 
-	<h2>Quatre façons d'exécuter</h2>
+	<h2 data-en="Four ways to run">Quatre façons d'exécuter</h2>
 	<table id="modes">
-		<thead><tr><th>Commande</th><th>Mode</th><th>Il faut</th></tr></thead>
+		<thead><tr><th data-en="Command">Commande</th><th>Mode</th><th data-en="Needs">Il faut</th></tr></thead>
 		<tbody>
-			<tr><td><code>zix prog.zix</code></td><td>Interpréteur</td><td>rien</td></tr>
-			<tr><td><code>zix -vm prog.zix</code></td><td>Machine virtuelle (bytecode), plus rapide</td><td>rien</td></tr>
-			<tr><td><code>zix -build prog.zix -o prog</code></td><td>Exécutable natif via Go</td><td><a href="https://go.dev/dl/">Go 1.23+</a></td></tr>
-			<tr><td><code>zix -build -c prog.zix -o prog</code></td><td>Exécutable natif via C, sans ramasse-miettes</td><td>gcc ou clang (Linux, macOS)</td></tr>
+			<tr><td><code>zix prog.zix</code></td><td data-en="Interpreter">Interpréteur</td><td data-en="nothing">rien</td></tr>
+			<tr><td><code>zix -vm prog.zix</code></td><td data-en="Virtual machine (bytecode), faster">Machine virtuelle (bytecode), plus rapide</td><td data-en="nothing">rien</td></tr>
+			<tr><td><code>zix -build prog.zix -o prog</code></td><td data-en="Native executable via Go">Exécutable natif via Go</td><td><a href="https://go.dev/dl/">Go 1.23+</a></td></tr>
+			<tr><td><code>zix -build -c prog.zix -o prog</code></td><td data-en="Native executable via C, no garbage collector">Exécutable natif via C, sans ramasse-miettes</td><td data-en="gcc or clang (Linux, macOS)">gcc ou clang (Linux, macOS)</td></tr>
 		</tbody>
 	</table>
-	<p>Les quatre modes donnent la même sortie. Autres outils : <code>zix -check</code>
+	<p data-l="fr">Les quatre modes donnent la même sortie. Autres outils : <code>zix -check</code>
 	(vérifier sans exécuter), <code>zix -fmt</code> (reformater), <code>zix -c</code> /
 	<code>zix -go</code> (voir le code généré).</p>
+	<p data-l="en">All four give the same output. Other tools: <code>zix -check</code>
+	(check without running), <code>zix -fmt</code> (reformat), <code>zix -c</code> /
+	<code>zix -go</code> (see the generated code).</p>
 
-	<h2>Pour aller plus loin</h2>
+	<h2 data-en="Going further">Pour aller plus loin</h2>
 	<div class="cols">
-		<a class="card" href="docs/?doc=LANGUAGE" style="text-decoration:none;color:inherit"><h3>Guide du langage</h3><p>Toute la syntaxe, la mémoire, la concurrence, la bibliothèque.</p></a>
-		<a class="card" href="docs/?doc=TESTER" style="text-decoration:none;color:inherit"><h3>Tester Zix</h3><p>Quoi essayer en 30 minutes et comment signaler un problème.</p></a>
-		<a class="card" href="@FEEDBACK_URL@" style="text-decoration:none;color:inherit"><h3>Donner un retour</h3><p>Un bug, un message obscur, une idée : dis-le nous.</p></a>
+		<a class="card" href="docs/" style="text-decoration:none;color:inherit"><h3 data-en="Language guide">Guide du langage</h3><p data-en="All the syntax, memory, concurrency, the library.">Toute la syntaxe, la mémoire, la concurrence, la bibliothèque.</p></a>
+		<a class="card" href="docs/?doc=TESTER" style="text-decoration:none;color:inherit"><h3 data-en="Testing Zix">Tester Zix</h3><p data-en="What to try in 30 minutes and how to report a problem.">Quoi essayer en 30 minutes et comment signaler un problème.</p></a>
+		<a class="card" href="@FEEDBACK_URL@" style="text-decoration:none;color:inherit"><h3 data-en="Give feedback">Donner un retour</h3><p data-en="A bug, an obscure message, an idea: tell us.">Un bug, un message obscur, une idée : dis-le nous.</p></a>
 	</div>
 </main>
 <footer class="foot">Zix @VERSION@</footer>
@@ -121,19 +139,41 @@ zix                      # REPL interactif (Ctrl-D pour quitter)</code></pre>
 <script>
 (() => {
 	// ------------------------------------------------ terminal de démonstration
-	const CHAT = `struct Chat { nom string, vies int }
+	const EN = window.ZIX_LANG === "en";
+	const CHAT = EN ? `struct Cat { name string, lives int }
+func meow(c Cat) { print(c.name, "has", c.lives, "lives left"); }
+
+var felix = Cat{name: "Felix", lives: 9};
+meow(felix);
+felix.lives -= 1;     // met a vacuum cleaner
+meow(felix);` : `struct Chat { nom string, vies int }
 func miaule(c Chat) { print(c.nom, "a encore", c.vies, "vies"); }
 
 var felix = Chat{nom: "Félix", vies: 9};
 miaule(felix);
 felix.vies -= 1;     // il a croisé un aspirateur
 miaule(felix);`;
-	const OUPS = `var croquettes = ["poulet", "thon"];
+	const OUPS = EN ? `var kibble = ["chicken", "tuna"];
+var bowl = kibble;
+print(kibble);` : `var croquettes = ["poulet", "thon"];
 var gamelle = croquettes;
 print(croquettes);`;
 	const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 	// [commande tapée, sortie (HTML), pause après]
-	const SCRIPT = [
+	const F1 = EN ? "cat.zix" : "chat.zix", F2 = EN ? "oops.zix" : "oups.zix", B = EN ? "cat" : "chat";
+	const OUT = EN ? "Felix has 9 lives left\nFelix has 8 lives left" : "Félix a encore 9 vies\nFélix a encore 8 vies";
+	const VAR = EN ? "kibble" : "croquettes";
+	const SAY = EN ? "the compiler is right, as usual" : "le compilateur a raison, comme d'hab";
+	if (EN) document.getElementById("term-title").textContent = "~/cats — zsh";
+	const SCRIPT = EN ? [
+		["cat " + F1, zixHighlight(CHAT), 700],
+		["zix " + F1, OUT, 900],
+		["zix -build -c " + F1 + " -o " + B + " && ./" + B, OUT, 900],
+		["cat " + F2, zixHighlight(OUPS), 600],
+		["zix " + F2, '<span class="err">Ownership errors:\n  - line 3: use of \'' + VAR + '\' after it was moved (moved at line 2)</span>\n' +
+			'<span class="hint">hint: an array, map, struct or closure has a single owner. Keep a copy with\n      clone(a), or lend it: declare the parameter `p ref T` and call f(ref a).</span>', 1100],
+		['echo "' + SAY + '"', SAY, 400],
+	] : [
 		["cat chat.zix", zixHighlight(CHAT), 700],
 		["zix chat.zix", "Félix a encore 9 vies\nFélix a encore 8 vies", 900],
 		["zix -build -c chat.zix -o chat && ./chat", "Félix a encore 9 vies\nFélix a encore 8 vies", 900],
@@ -143,7 +183,7 @@ print(croquettes);`;
 		['echo "le compilateur a raison, comme d\'hab"', "le compilateur a raison, comme d'hab", 400],
 	];
 	const term = document.getElementById("term");
-	const PS1 = '<span class="ps1">felix@chats <b>~</b> $</span> ';
+	const PS1 = '<span class="ps1">felix@' + (EN ? "cats" : "chats") + ' <b>~</b> $</span> ';
 	const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 	let run = 0;
 	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -179,15 +219,16 @@ print(croquettes);`;
 </script>
 <script>
 ZixTour.setup("accueil", [
-	{ title: "Bienvenue sur Zix", text: "Une visite de 30 secondes pour savoir où cliquer. Les flèches du clavier marchent aussi ; Échap pour quitter." },
-	{ el: ".term", side: "top", title: "Zix en action", text: "Ce terminal montre un vrai programme : il s'exécute, se compile en C, puis une erreur que le compilateur attrape avant qu'elle ne fasse de dégâts." },
-	{ el: "#cta-play", side: "bottom", title: "Essayer sans rien installer", text: "Le plus rapide pour commencer : le playground exécute Zix directement dans ton navigateur." },
-	{ el: "#install-cmd", side: "bottom", title: "L'installer en une commande", text: "Copie cette ligne dans un terminal. Sous Windows, prends l'onglet « Windows (PowerShell) » juste au-dessus." },
-	{ el: "#modes", side: "top", title: "Quatre façons d'exécuter", text: "Le même programme tourne avec l'interpréteur, la machine virtuelle, ou compilé en exécutable (via Go ou en C)." },
-	{ el: "#nav-docs", side: "bottom", title: "Le guide du langage", text: "Toute la syntaxe, la mémoire (propriété, emprunts), la concurrence et la bibliothèque." },
-	{ el: "#feedback", side: "bottom", title: "Ton avis compte", text: "Un bug, un message d'erreur obscur, une idée : clique ici. C'est le but du test." },
-	{ title: "Prêt ?", text: "Direction le playground : une autre petite visite t'y attend. Le bouton « ? » en bas à droite relance cette visite." },
-], { auto: true, done: { label: "Ouvrir le playground →", href: "play/" } });
+	{ title: t("Bienvenue sur Zix", "Welcome to Zix"), text: t("Une visite de 30 secondes pour savoir où cliquer. Les flèches du clavier marchent aussi ; Échap pour quitter.", "A 30-second tour to know where to click. Arrow keys work too; Esc to quit.") },
+	{ el: ".term", side: "top", title: t("Zix en action", "Zix in action"), text: t("Ce terminal montre un vrai programme : il s'exécute, se compile en C, puis une erreur que le compilateur attrape avant qu'elle ne fasse de dégâts.", "This terminal shows a real program: it runs, compiles to C, then an error that the compiler catches before it does any harm.") },
+	{ el: "#cta-play", side: "bottom", title: t("Essayer sans rien installer", "Try it without installing anything"), text: t("Le plus rapide pour commencer : le playground exécute Zix directement dans ton navigateur.", "The quickest way to start: the playground runs Zix right in your browser.") },
+	{ el: "#install-cmd", side: "bottom", title: t("L'installer en une commande", "Install it with one command"), text: t("Copie cette ligne dans un terminal. Sous Windows, prends l'onglet « Windows (PowerShell) » juste au-dessus.", "Paste this line into a terminal. On Windows, pick the \"Windows (PowerShell)\" tab just above.") },
+	{ el: "#modes", side: "top", title: t("Quatre façons d'exécuter", "Four ways to run"), text: t("Le même programme tourne avec l'interpréteur, la machine virtuelle, ou compilé en exécutable (via Go ou en C).", "The same program runs with the interpreter, the virtual machine, or compiled into an executable (via Go or in C).") },
+	{ el: "#nav-docs", side: "bottom", title: t("Le guide du langage", "The language guide"), text: t("Toute la syntaxe, la mémoire (propriété, emprunts), la concurrence et la bibliothèque.", "All the syntax, memory (ownership, borrows), concurrency and the library.") },
+	{ el: "#feedback", side: "bottom", title: t("Ton avis compte", "Your opinion matters"), text: t("Un bug, un message d'erreur obscur, une idée : clique ici. C'est le but du test.", "A bug, an obscure error message, an idea: click here. That's what testing is for.") },
+	{ el: ".lang-switch", side: "bottom", title: t("Français ou anglais", "French or English"), text: t("Le site existe dans les deux langues : change ici quand tu veux.", "The site exists in both languages: switch here whenever you like.") },
+	{ title: t("Prêt ?", "Ready?"), text: t("Direction le playground : une autre petite visite t'y attend. Le bouton « ? » en bas à droite relance cette visite.", "Off to the playground: another short tour is waiting there. The \"?\" button at the bottom right replays this tour.") },
+], { auto: true, done: { label: t("Ouvrir le playground →", "Open the playground →"), href: "play/" } });
 </script>
 </body>
 </html>

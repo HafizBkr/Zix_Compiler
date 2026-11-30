@@ -2,7 +2,7 @@
 
 Merci de tester Zix ! Cette page dit comment l'installer, quoi essayer en une
 demi-heure, ce qui est connu pour ne pas marcher, et comment signaler un
-problème. *(English summary at the end.)*
+problème. *(English version: [TESTER.en.md](TESTER.en.md).)*
 
 ## 1. Essayer tout de suite, ou installer (2 minutes)
 
