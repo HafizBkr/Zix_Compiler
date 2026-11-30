@@ -78,7 +78,28 @@ while bi < len(b_arity) {
     bi = bi + 2;
 }
 
-func tc_err(msg) { TC_ERR = push(TC_ERR, msg); }
+var TC_LINE = 0;                   // ligne courante (dernier nœud situé visité)
+func tc_err(msg) { TC_ERR = push(TC_ERR, format("line {}: ", TC_LINE) + msg); }
+
+// Instructions dont l'hôte connaît la ligne (miroir de stmtLine).
+func tc_stmt_line(st) int {
+    var k = nk[st];
+    if k == 20 || k == 21 || k == 23 || k == 25 || k == 26 || k == 27 || k == 28 || k == 32 { return nl[st]; }
+    return 0;
+}
+
+// push(a, x); seul ne fait rien : les tableaux sont des valeurs.
+func tc_unused_push(e) {
+    if nk[e] != 8 || ns[e] != "push" { return; }
+    if tc_resolve("push") != NULL { return; }
+    TC_LINE = nl[e];
+    if len(nx[e]) > 0 && is_ident_kind(nk[nx[e][0]]) {
+        var a = ns[nx[e][0]];
+        tc_err("result of push is unused (write " + a + " = push(" + a + ", ...))");
+        return;
+    }
+    tc_err("result of push is unused (assign the result)");
+}
 func tc_push() { TC_SC = push(TC_SC, map()); }
 func tc_pop() { TC_SC = slice(TC_SC, 0, len(TC_SC) - 1); }
 func tc_define(name, t, arity) {
@@ -175,6 +196,8 @@ func tc_func_body(fnode, name) {
 }
 
 func tc_stmt(st) {
+    var sline = tc_stmt_line(st);
+    if sline > 0 { TC_LINE = sline; }
     switch nk[st] {
         case 20 {
             var t = tc_expr(na[st]);
@@ -189,6 +212,7 @@ func tc_stmt(st) {
                     tc_err("assignment to undeclared variable: " + ns[target]);
                 }
                 var vt = tc_expr(nb[st]);
+                TC_LINE = sline;
                 if sym != NULL && type_clash(sym[0], vt) {
                     tc_err("cannot assign " + vt + " to " + ns[target] + " (" + sym[0] + ")");
                 }
@@ -206,12 +230,16 @@ func tc_stmt(st) {
             if !TC_IN_FUNC { tc_err("'return' outside a function"); }
             if na[st] >= 0 {
                 var rt = tc_expr(na[st]);
+                TC_LINE = sline;
                 if TC_IN_FUNC && type_clash(TC_FN_RET, rt) {
                     tc_err(TC_FN_NAME + " must return " + TC_FN_RET + ", got " + rt);
                 }
             }
         }
-        case 22 { tc_expr(na[st]); }
+        case 22 {
+            tc_expr(na[st]);
+            tc_unused_push(na[st]);
+        }
         case 27 { if TC_LOOP == 0 { tc_err("'break' outside a loop"); } }
         case 28 { if TC_LOOP == 0 { tc_err("'continue' outside a loop"); } }
         case 29 {
@@ -264,6 +292,7 @@ func is_numeric(t) bool { return t == "int" || t == "float"; }
 
 func tc_expr(e) {
     var k = nk[e];
+    if is_ident_kind(k) || k == 8 || k == 9 || k == 10 || k == 12 { TC_LINE = nl[e]; }
     if is_ident_kind(k) {
         var sym = tc_resolve(ns[e]);
         if sym != NULL { return sym[0]; }

@@ -261,15 +261,17 @@ func (p *Parser) parseStatement() ast.Statement {
 		}
 		return stmt
 	case token.BREAK:
+		line := p.cur.Pos.Line
 		if p.peekIs(token.SEMICOLON) {
 			p.next()
 		}
-		return &ast.BreakStatement{}
+		return &ast.BreakStatement{Line: line}
 	case token.CONTINUE:
+		line := p.cur.Pos.Line
 		if p.peekIs(token.SEMICOLON) {
 			p.next()
 		}
-		return &ast.ContinueStatement{}
+		return &ast.ContinueStatement{Line: line}
 	default:
 		return p.parseExpressionStatement()
 	}
@@ -364,7 +366,7 @@ func (p *Parser) finishAssign(lvalue ast.Expression) ast.Statement {
 }
 
 func (p *Parser) parseReturnStatement() ast.Statement {
-	stmt := &ast.ReturnStatement{}
+	stmt := &ast.ReturnStatement{Line: p.cur.Pos.Line}
 	if p.peekIs(token.SEMICOLON) {
 		p.next()
 		return stmt
