@@ -1,11 +1,16 @@
 {
   "name": "zix-language",
   "displayName": "Zix Language",
-  "description": "Coloration syntaxique pour le langage Zix (.zix)",
-  "version": "0.1.0",
+  "description": "Coloration syntaxique et serveur de langage pour Zix (.zix)",
+  "version": "0.2.0",
   "publisher": "zix",
   "engines": { "vscode": "^1.60.0" },
   "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:zix"],
+  "dependencies": {
+    "vscode-languageclient": "^8.1.0"
+  },
   "contributes": {
     "languages": [
       {
@@ -21,6 +26,16 @@
         "scopeName": "source.zix",
         "path": "./syntaxes/zix.tmLanguage.json"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Zix",
+      "properties": {
+        "zix.lspPath": {
+          "type": "string",
+          "default": "zix-lsp",
+          "description": "Chemin de l'exécutable zix-lsp (par défaut : cherché dans le PATH)."
+        }
+      }
+    }
   }
 }
