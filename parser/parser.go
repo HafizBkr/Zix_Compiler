@@ -75,8 +75,13 @@ func (p *Parser) next() {
 	p.peek = p.lex.Next()
 }
 
+// errorf note une erreur de syntaxe. Seule la PREMIÈRE est conservée : après
+// elle, le parseur est désynchronisé et les erreurs suivantes ne seraient que
+// des conséquences trompeuses de la première.
 func (p *Parser) errorf(format string, args ...any) {
-	p.errors = append(p.errors, fmt.Sprintf(format, args...))
+	if len(p.errors) == 0 {
+		p.errors = append(p.errors, fmt.Sprintf(format, args...))
+	}
 }
 
 func (p *Parser) curIs(t token.Type) bool  { return p.cur.Type == t }
@@ -492,7 +497,7 @@ func (p *Parser) parsePrefix() ast.Expression {
 	case token.FLOAT:
 		v, err := strconv.ParseFloat(p.cur.Literal, 64)
 		if err != nil {
-			p.errorf("ligne %d: nombre flottant invalide '%s'", p.cur.Pos.Line, p.cur.Literal)
+			p.errorf("line %d: invalid float '%s'", p.cur.Pos.Line, p.cur.Literal)
 			return nil
 		}
 		return &ast.FloatLiteral{Value: v}

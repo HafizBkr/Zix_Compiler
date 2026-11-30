@@ -1,0 +1,2 @@
+// Syntaxe : tableau virgule finale
+var a = [1, 2,];

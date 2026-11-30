@@ -1,5 +1,99 @@
 # Notes de version — Zix
 
+## v1.9.0 — 2026-11-30
+
+Tout est complet : les quatre backends couvrent tout le langage, et Zix se
+compile lui-même.
+
+### 🏔️ Zix se compile lui-même
+
+- `selfhost/gogen.zix` : le compilateur Zix → Go écrit en Zix. Il produit le
+  même code Go que le compilateur natif, octet par octet, pour chaque
+  programme — y compris `zix.zix` (`TestSelfHostedGoCodegen`).
+- **Point fixe du bootstrap** (`TestCompilerFixpoint`) : `zix.zix` compilé par
+  le Zix natif se recompile ; le résultat, compilé à son tour, reproduit
+  exactement le même code.
+
+### ⚡ Transpileurs Go et C complets
+
+- Mode **dynamique** (tout le langage : closures, `try`, maps, structs,
+  flottants, bibliothèque standard) et mode **typé** (vitesse native) choisi
+  seulement quand on peut prouver qu'il est exact.
+- Go : runtime `zrt` (partage la sémantique de l'interpréteur).
+- C : runtime autonome `zrt.c` (valeurs Zix, ramasse-miettes conservatif,
+  `setjmp`/`longjmp`, ~50 builtins réécrits avec les mêmes messages, format des
+  flottants identique à Go) ; code en forme normale A pour garder l'ordre
+  d'évaluation de Zix.
+- `zix -build` (via Go, runtime embarqué dans `zix`) et `zix -build -c` (via
+  gcc) produisent des exécutables autonomes ; `-dynamic` force le mode dynamique.
+- `TestGoBackendParity`, `TestCBackendParity` : chaque exemple, compilé, donne
+  exactement la sortie de l'interpréteur ; `zix.zix` compilé en Go ou en C
+  s'exécute et se vérifie lui-même. Gain sur `fib(30)` : ×6 (Go dynamique),
+  ×15 (C dynamique), ×45 (C typé) par rapport à l'interpréteur.
+- Le transpileur Go précédent ne traduisait correctement que 5 programmes sur
+  16 (sorties différentes, Go invalide, refus) — la README annonçait à tort
+  « tout le langage ».
+
+### 🩺 Erreurs de syntaxe identiques
+
+- Le parseur natif signale la **première** erreur de syntaxe (les suivantes
+  n'étaient que des cascades trompeuses).
+- `zix.zix` donne exactement la même (texte, ligne) et refuse exactement les
+  mêmes programmes : corpus de 42 erreurs de syntaxe (`selfhost/errors/s_*`).
+
+### 🐛 Corrections
+
+- **Ownership** : un move dans une branche qui se termine par `return` était
+  signalé à tort après le `if` / `switch` (retour anticipé). `break` / `continue`
+  restent traités comme avant (la variable est réellement déplacée).
+- Message du parseur resté en français (`nombre flottant invalide`).
+
+---
+
+## v1.8.0 — 2026-11-30
+
+### 🏔️ Bootstrap complet
+
+- **Les analyses statiques de Zix sont écrites en Zix** (`selfhost/check.zix`) :
+  vérification des types et analyse d'ownership, traduites fonction par
+  fonction des versions natives. `zix.zix` refuse un programme invalide avec
+  exactement les mêmes erreurs (texte, ordre, lignes) que le Zix natif.
+- `zix.zix` **valide son propre code source** et **s'exécute lui-même**
+  (Zix → zix.zix → zix.zix → programme), avec une sortie identique.
+- Nouveaux tests : `TestSelfHostedDiagnostics` (corpus `selfhost/errors/`, qui
+  couvre chaque message d'erreur), `TestBootstrap`. Vérifiés par mutation : une
+  règle désactivée fait échouer le test.
+
+### ⚡ VM mise à niveau : tout le langage
+
+- Closures (capture par référence via des cellules, variable fraîche à chaque
+  tour de boucle), lambdas, fonctions locales récursives.
+- `try`/`catch` par déroulement de pile, erreurs situées par ligne (table
+  position → ligne, sans coût à l'exécution).
+- `switch`, flottants, `a[i] = v`, lecture `m["k"]`, emprunts passés à des
+  paramètres non typés, et **toute la bibliothèque standard**.
+- Opérateurs et builtins **partagés avec l'interpréteur** (une seule
+  implémentation) : `TestVMParity` vérifie des sorties identiques sur chaque
+  exemple ; `zix.zix` tourne sur la VM.
+- Gain : ×1,5 à ×1,6 sur micro-benchmarks, ×2,3 à ×3,3 sur de vrais programmes.
+
+### 🐛 Corrections
+
+- **`push`** : écrire dans le nouveau tableau modifiait aussi l'ancien
+  (introduit par l'optimisation O(1) de la v1.7) — copie à l'écriture du
+  préfixe partagé.
+- **Chaînes non ASCII** : `s[i]` et `len(s)` reconvertissaient toute la chaîne
+  à chaque appel (lexer quadratique sur un source accentué ; la vérification de
+  `zix.zix` par lui-même passe de 19 s à 0,44 s).
+- **Flottants négatifs** : `-2.5` était refusé (checker et exécution) ;
+  `abs` accepte les flottants.
+- **VM** : pas de portée de bloc (`var` dans un `if` écrasait la variable
+  extérieure) ; `a < b` évaluait `b` avant `a` ; champs de struct évalués dans
+  l'ordre de déclaration ; booléens et `null` distincts de ceux des builtins.
+- `-cpuprofile` produisait un profil vide pour les programmes appelant `exit()`.
+
+---
+
 ## v1.7.0 — 2026-11-29
 
 ### 🏔️ Auto-hébergement complet (exécution)

@@ -1,23 +1,41 @@
 # selfhost/ — Zix écrit en Zix
 
-`zix.zix` est un interpréteur complet de Zix, écrit en Zix :
+`zix.zix` est un interpréteur complet de Zix, écrit en Zix, qui **vérifie**
+aussi les programmes (types + ownership) avant de les exécuter :
 
 ```bash
 zix selfhost/zix.zix <programme.zix> [arguments...]
+zix selfhost/zix.zix -check <programme.zix>      # analyses seules
+zix selfhost/zix.zix -check selfhost/zix.zix     # il se vérifie lui-même
+zix selfhost/zix.zix selfhost/zix.zix demo.zix   # il s'exécute lui-même
+zix selfhost/zix.zix -go prog.zix                # il compile en Go (comme zix -go)
 ```
 
 | Fichier | Rôle |
 |---|---|
-| `zix.zix`  | l'interpréteur : lexer → parseur + résolveur → évaluateur |
+| `zix.zix`  | l'interpréteur : lexer → parseur + résolveur → analyses → évaluateur |
+| `check.zix` | les analyses statiques en Zix : types, puis ownership |
+| `gogen.zix` | le compilateur Zix → Go en Zix (même code que le compilateur natif) |
+| `errors/`  | corpus de programmes invalides (chaque message d'erreur) |
 | `demo.zix` | petit programme invité (fib, factorielle, FizzBuzz) |
 | `full.zix` | banc d'essai des cas limites (closures, erreurs, imports…) |
 | `lib.zix`  | module importé par `full.zix` |
 
 ## Garantie
 
-`go test -run TestSelfHosting .` exécute chaque exemple du dépôt avec
-l'interpréteur natif **et** avec `zix.zix`, et exige une sortie identique
-octet par octet (messages d'erreur et numéros de ligne compris).
+- `TestSelfHosting` : chaque exemple du dépôt, exécuté par l'interpréteur natif
+  et par `zix.zix`, donne une sortie identique octet par octet.
+- `TestSelfHostedDiagnostics` : chaque programme de `errors/` est refusé par
+  `zix.zix` avec exactement les erreurs du Zix natif (texte, ordre, lignes).
+- `TestBootstrap` : `zix.zix` valide son propre source et s'exécute lui-même.
+- `TestVMSelfHosting` : tout cela fonctionne aussi sur la VM bytecode.
+- `TestSelfHostedGoCodegen` : `gogen.zix` produit exactement le Go du
+  compilateur natif, pour chaque programme et pour `zix.zix` lui-même.
+- `TestCompilerFixpoint` : `zix.zix` compilé se recompile ; le résultat,
+  compilé à son tour, reproduit le même code (point fixe du bootstrap).
+
+Ces tests savent échouer : désactiver une règle de `check.zix` fait échouer
+le fichier du corpus correspondant.
 
 ## Conception
 
@@ -38,10 +56,11 @@ octet par octet (messages d'erreur et numéros de ligne compris).
 
 ## Limites
 
-- Pas d'analyse statique : `zix.zix` exécute des programmes que le Zix natif a
-  déjà validés (types + ownership).
+- Comme le parseur natif, seule la **première** erreur de syntaxe est signalée
+  (mêmes messages et lignes que le natif, vérifiés par le corpus `errors/s_*`).
 - La résolution statique suppose qu'une variable est déclarée avant d'être
   utilisée. Ce n'est pas une restriction en pratique : le checker natif impose
   déjà cette règle (une closure qui lit une variable déclarée plus loin est
   refusée avec `undefined identifier`).
-- Surcoût ≈ 37× à 58× par rapport à l'interpréteur natif.
+- Surcoût ≈ 37× à 58× par rapport à l'interpréteur natif (2 à 3× moins sur la
+  VM : `zix -vm selfhost/zix.zix …`).

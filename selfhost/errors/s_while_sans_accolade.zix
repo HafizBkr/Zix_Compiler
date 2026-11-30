@@ -1,0 +1,4 @@
+// Syntaxe : while sans accolade
+var i = 0;
+while i < 3
+    i = i + 1;

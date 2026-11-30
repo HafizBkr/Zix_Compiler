@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"hafizbkrcompiler/ast"
+	"hafizbkrcompiler/transpile"
 )
 
 type gen struct {
@@ -24,8 +25,24 @@ type gen struct {
 	scopes []map[string]string // nom -> type C (pile de portées)
 }
 
-// Generate renvoie le source C et les erreurs (vide si tout va bien).
+// Generate renvoie le source C d'un programme et la liste d'erreurs.
+//
+// Mode TYPÉ (C natif, int64 : la vitesse de C) pour les programmes qu'il
+// traduit à l'identique ; mode DYNAMIQUE (runtime zrt.c) pour tout le reste.
+// Le résultat a toujours la sémantique de l'interpréteur.
 func Generate(prog *ast.Program) (string, []string) {
+	if transpile.TypedSafe(prog) {
+		if src, errs := generateTyped(prog); len(errs) == 0 {
+			return src, nil
+		}
+	}
+	return generateDynamic(prog)
+}
+
+// GenerateDynamic force le mode dynamique (tests, comparaisons).
+func GenerateDynamic(prog *ast.Program) (string, []string) { return generateDynamic(prog) }
+
+func generateTyped(prog *ast.Program) (string, []string) {
 	g := &gen{}
 	g.push()
 

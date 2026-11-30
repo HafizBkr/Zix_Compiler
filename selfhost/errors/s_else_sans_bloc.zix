@@ -1,0 +1,2 @@
+// Syntaxe : else sans bloc
+if true { } else print(1);

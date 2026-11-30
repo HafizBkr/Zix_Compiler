@@ -1,0 +1,3 @@
+// Syntaxe : ref mut sans nom
+func f(x ref mut int) { }
+f(ref mut);

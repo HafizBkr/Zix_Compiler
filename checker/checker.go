@@ -223,10 +223,13 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 		return types.Unknown
 	case *ast.PrefixExpression:
 		rt := c.checkExpression(e.Right)
-		if e.Operator == "-" && rt != types.Int && rt != types.Unknown {
-			c.errorf("unary operator '-' expects an int, got %s", rt)
-		}
 		if e.Operator == "-" {
+			if rt == types.Float {
+				return types.Float
+			}
+			if rt != types.Int && rt != types.Unknown {
+				c.errorf("unary operator '-' expects a number, got %s", rt)
+			}
 			return types.Int
 		}
 		return types.Bool

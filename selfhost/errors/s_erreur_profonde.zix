@@ -1,0 +1,9 @@
+// Syntaxe : erreur profonde
+func f(n int) int {
+    if n > 1 {
+        while n > 0 {
+            n = n - ;
+        }
+    }
+    return n;
+}

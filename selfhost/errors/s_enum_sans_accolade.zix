@@ -1,0 +1,2 @@
+// Syntaxe : enum sans accolade
+enum E A, B }

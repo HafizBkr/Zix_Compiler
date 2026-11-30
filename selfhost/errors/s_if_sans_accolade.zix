@@ -1,0 +1,2 @@
+// Syntaxe : if sans accolade
+if true print(1);

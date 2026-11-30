@@ -1,0 +1,3 @@
+// Syntaxe : appel non identifiant
+var a = [1];
+a[0](1);

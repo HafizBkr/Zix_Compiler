@@ -1,0 +1,3 @@
+// Syntaxe : struct sans deux points
+struct P { x }
+var p = P{x 1};

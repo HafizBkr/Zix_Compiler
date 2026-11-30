@@ -1,0 +1,9 @@
+// Types : opérateurs.
+var a = -"texte";
+var b = 1 + "s";
+var c = "s" * true;
+var d = [1] - 2;
+var e = 2.5 * 2 + 1;
+var ok = "a" + "b" + str(3);
+var cmp = 1 < 2 && "x" == "y";
+var neg = -2.5 + -3;

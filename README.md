@@ -37,20 +37,37 @@ passes distinctes.
 | `ctranspile`| **Backend natif C** : génère du C (vitesse de C via gcc).             |
 | `main.go`   | Orchestration de la pipeline + options CLI.                          |
 
-## Quatre backends d'exécution
+## Quatre backends d'exécution — tous complets
 
-À partir du même AST (et des mêmes vérifications) :
+À partir du même AST (et des mêmes vérifications), **chaque backend couvre tout
+le langage** et produit exactement la même sortie que l'interpréteur (vérifié
+sur chaque exemple du dépôt par `TestVMParity`, `TestGoBackendParity` et
+`TestCBackendParity`) :
 
-| Backend | Comment | Vitesse (`fib(40)`) |
+| Backend | Comment | `fib(30)` |
 |---|---|---|
-| **Interpréteur** (défaut) | parcourt l'AST | ~3× Python — **tout le langage** |
-| **VM bytecode** (`-vm`) | compile en bytecode, exécute à la pile | **≈ Python** — **tout le langage** |
-| **Transpileur Go** (`-go`) | émet du Go, compilé par `go build` | **= Go** — **tout le langage** |
-| **Transpileur C** (`-c`) | émet du C, compilé par `gcc -O2` | **= C** — sous-ensemble numérique |
+| **Interpréteur** (défaut) | parcourt l'AST | 0,35 s |
+| **VM bytecode** (`-vm`) | compile en bytecode, exécute à la pile | 0,25 s |
+| **Go** (`-go`, `-build`) | émet du Go, compilé par `go build` | 0,06 s (dynamique) |
+| **C** (`-c`, `-build -c`) | émet un C autonome, compilé par `gcc -O2` | 0,024 s (dynamique) · 0,008 s (typé) |
 
-Mesures `fib(40)` : C 0,09 s · **Zix→C 0,09 s** · Rust 0,17 s · Go 0,29 s ·
-**Zix→Go 0,36 s** · Zix interprété 36,8 s. Avec le backend C, un programme Zix
-tourne **à la vitesse de C**.
+Les deux transpileurs ont deux modes, choisis automatiquement :
+- un mode **typé** (Go / C natifs, `int64`, `string`) — la vitesse native — pour
+  les programmes dont on peut prouver qu'il les traduit à l'identique
+  (scalaires de types connus, fonctions typées, boucles) ;
+- un mode **dynamique** qui couvre tout (closures, `try`, maps, structs,
+  flottants, bibliothèque standard…) en s'appuyant sur un runtime : `zrt` en Go,
+  `zrt.c` en C (valeurs Zix, ramasse-miettes conservatif, `setjmp`/`longjmp`).
+
+La VM et le runtime Go partagent avec l'interpréteur l'implémentation des
+opérateurs et de la bibliothèque standard ; le runtime C la réimplémente, avec
+les mêmes messages d'erreur.
+
+```bash
+zix -build prog.zix -o prog      # exécutable natif via Go (runtime embarqué dans zix)
+zix -build -c prog.zix -o prog   # exécutable natif via gcc (un seul fichier C autonome)
+zix -go prog.zix                 # voir le Go généré   ·   zix -c prog.zix : voir le C
+```
 
 ## Modèle mémoire (ownership)
 
@@ -229,9 +246,10 @@ go run . examples/borrows.zix     # emprunts ref et ref mut
 go run . -drops examples/drops.zix # trace la libération déterministe (drop)
 go run . -vm examples/vm.zix       # exécute via le backend compilé (VM)
 go run . -bytecode examples/vm.zix # affiche le bytecode généré
-go run . -go bench/fib.zix          # transpile en Go (backend natif)
-go run . -c  bench/fib.zix          # transpile en C (vitesse de C)
-# puis : go run . -c prog.zix > prog.c && gcc -O2 prog.c -o prog && ./prog
+go run . -go bench/fib.zix          # transpile en Go (affiche le source)
+go run . -c  bench/fib.zix          # transpile en C (affiche le source)
+go run . -build examples/showcase.zix        # exécutable natif via Go
+go run . -build -c examples/showcase.zix     # exécutable natif via gcc
 go run . examples/ownership.zix   # montre une erreur de déplacement
 go run . -tokens code.hz          # affiche le flux de tokens
 go run . -ast    code.hz          # affiche l'AST
@@ -247,11 +265,17 @@ go test ./...
 ## Backend compilé (bytecode + VM)
 
 En plus de l'interpréteur, Zix dispose d'un **compilateur vers bytecode** et d'une
-**machine virtuelle à pile** (`-vm`). Les deux backends produisent la même sortie.
-Première version : gère les expressions, les variables globales, `if/else` (via
-sauts), les tableaux, les chaînes et `print`. **Les fonctions sont l'incrément
-suivant** (frames d'appel, variables locales) ; en attendant, l'interpréteur
-reste le backend par défaut et les gère.
+**machine virtuelle à pile** (`-vm`) qui couvrent **tout le langage** :
+- portées de bloc, fonctions, récursion ;
+- **closures** : une variable capturée vit dans une cellule partagée (capture
+  par référence, variable fraîche à chaque tour de boucle) ;
+- `try`/`catch` par déroulement de pile, avec la ligne de l'erreur (table
+  position → ligne consultée seulement en cas d'erreur) ;
+- `switch`, flottants, maps, `a[i] = v`, emprunts, toute la bibliothèque
+  standard (déléguée à l'interpréteur : une seule implémentation).
+
+Gain mesuré : ×1,5 à ×1,6 sur des micro-benchmarks (`fib`, boucles), **×2,3 à
+×3,3** sur de vrais programmes (l'interpréteur auto-hébergé `zix.zix`).
 
 ```bash
 go run . -bytecode examples/vm.zix   # voir les instructions générées
@@ -298,14 +322,41 @@ zix selfhost/zix.zix examples/showcase.zix   # Zix qui exécute du Zix
 `TestSelfHosting` vérifie que **chaque exemple du dépôt** produit une sortie
 **identique octet par octet** avec l'interpréteur natif et avec `zix.zix`.
 
+**Le bootstrap est complet** : `zix.zix` contient aussi les analyses statiques
+de Zix, écrites en Zix (`selfhost/check.zix`) — vérification des types et
+analyse d'ownership (moves, emprunts, boucles, fusion des branches). Il refuse
+un programme invalide avec **exactement les mêmes erreurs** que le Zix natif
+(`TestSelfHostedDiagnostics`, corpus `selfhost/errors/`), vérifie **son propre
+code source**, et peut **s'exécuter lui-même** :
+
+```bash
+zix selfhost/zix.zix -check selfhost/zix.zix              # OK: program is valid.
+zix selfhost/zix.zix selfhost/zix.zix selfhost/demo.zix   # Zix → Zix → Zix
+zix -vm selfhost/zix.zix examples/showcase.zix            # sur la VM, 2 à 3× plus vite
+```
+
 Conception : un **résolveur statique** transforme chaque variable en
 (profondeur, emplacement) dès l'analyse ; les portées sont des tableaux
 `[parent, v1, v2…]` ; les opérations simples (`n < 2`, `n - 1`) sont fusionnées
 en **super-instructions**. Surcoût mesuré par rapport à l'interpréteur natif :
 **≈ 37× à 58×** (contre 125× à 180× pour la première version à base de maps).
 
-Reste pour le bootstrap complet : porter le checker et l'analyse d'ownership en
-Zix (aujourd'hui `zix.zix` exécute des programmes déjà validés par le Zix natif).
+### Zix se compile lui-même
+
+`selfhost/gogen.zix` est le **compilateur Zix → Go écrit en Zix** : pour chaque
+programme, il produit le même code Go que le compilateur natif, octet par octet
+(`TestSelfHostedGoCodegen`, y compris pour `zix.zix` : 7 000 lignes de Go). Le
+bootstrap atteint son **point fixe** (`TestCompilerFixpoint`) :
+
+```bash
+zix -build -dynamic -o zixc1 selfhost/zix.zix   # le Zix natif compile zix.zix
+./zixc1 -go selfhost/zix.zix > gen1.go          # zix.zix compilé se compile lui-même
+zix -build -o zixc2 gen1.go                     # ... ce qui donne zixc2
+./zixc2 -go selfhost/zix.zix > gen2.go          # gen2.go == gen1.go : point fixe
+```
+
+`zix.zix` tourne aussi compilé en C (`zix -build -c selfhost/zix.zix`), 15× plus
+vite que sur l'interpréteur.
 
 ## Autres pistes
 

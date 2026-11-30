@@ -1,26 +1,37 @@
 // Package vm exécute le bytecode produit par le compilateur : une machine
-// virtuelle à pile avec frames d'appel (fonctions, variables locales).
+// virtuelle à pile avec frames d'appel, closures (cellules partagées),
+// emprunts (pointeurs) et gestion d'erreurs (try / catch).
+//
+// La VM garde ses propres chemins rapides (entiers, tableaux, variables) et
+// délègue tout le reste à l'interpréteur (flottants, chaînes, maps, toute la
+// bibliothèque standard) : les deux moteurs ont ainsi exactement la même
+// sémantique et les mêmes messages d'erreur.
 package vm
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"hafizbkrcompiler/code"
 	"hafizbkrcompiler/compiler"
+	"hafizbkrcompiler/interp"
 	"hafizbkrcompiler/object"
 )
 
 const (
-	stackSize   = 4096
+	stackSize   = 1 << 18 // cases de pile (taille fixe : les emprunts pointent dedans)
 	globalsSize = 65536
-	maxFrames   = 1024
+	maxFrames   = 1 << 14
 )
 
+// Mêmes singletons que l'interpréteur : true == true quel que soit le moteur
+// qui a produit la valeur (un builtin, par exemple).
 var (
-	True  = &object.Boolean{Value: true}
-	False = &object.Boolean{Value: false}
-	Null  = &object.Null{}
+	True  = interp.TRUE
+	False = interp.FALSE
+	Null  = interp.NULL
 )
 
 // Cache de petits entiers : évite d'allouer un Integer à chaque opération.
@@ -44,60 +55,99 @@ func makeInt(v int64) *object.Integer {
 	return &object.Integer{Value: v}
 }
 
-// frame : un appel de fonction en cours (code, pointeur d'instruction, base de
-// pile où commencent ses variables locales).
+// frame : un appel en cours.
 type frame struct {
 	fn          *object.CompiledFunction
+	free        []*object.Cell
 	ip          int
 	basePointer int
 }
 
-func (f *frame) instructions() code.Instructions { return f.fn.Instructions }
+// handler : un try actif (où reprendre, et quel état de pile restaurer).
+type handler struct {
+	framesIndex int
+	sp          int
+	catchIP     int
+}
 
 // VM est une machine à pile.
 type VM struct {
-	constants []object.Object
-	stack     []object.Object
-	sp        int
-	globals   []object.Object
+	constants   []object.Object
+	globalNames []string
+	stack       []object.Object
+	sp          int
+	globals     []object.Object
 
 	frames      []*frame
 	framesIndex int
+	handlers    []handler
+
+	host     *interp.Interpreter // fournit la bibliothèque standard
+	builtins []*object.Builtin   // cache : indice de constante -> builtin
 
 	out strings.Builder
+
+	// Args : arguments passés au script (builtin cli_args).
+	Args []string
+	// ExitFunc (optionnel) remplace la fin du processus par exit() (tests).
+	ExitFunc func(code int)
+	// BeforeExit (optionnel) est appelé juste avant de terminer (profil CPU).
+	BeforeExit func()
 }
 
 // New crée une VM prête à exécuter le bytecode. Le programme principal est
-// enveloppé dans une fonction compilée (frame initial).
+// une fonction compilée (frame initial) avec ses propres locales.
 func New(bc *compiler.Bytecode) *VM {
-	mainFn := &object.CompiledFunction{Instructions: bc.Instructions}
+	mainFn := &object.CompiledFunction{
+		Instructions: bc.Instructions, NumLocals: bc.NumLocals, Name: "main", Lines: bc.Lines,
+	}
 	frames := make([]*frame, maxFrames)
 	frames[0] = &frame{fn: mainFn, ip: -1}
-	return &VM{
+	vm := &VM{
 		constants:   bc.Constants,
+		globalNames: bc.GlobalNames,
 		stack:       make([]object.Object, stackSize),
+		sp:          bc.NumLocals,
 		globals:     make([]object.Object, globalsSize),
 		frames:      frames,
 		framesIndex: 1,
+		host:        interp.New(),
+		builtins:    make([]*object.Builtin, len(bc.Constants)),
 	}
+	vm.host.ExitFunc = vm.exit
+	return vm
 }
 
 // Output renvoie tout ce qui a été imprimé.
 func (vm *VM) Output() string { return vm.out.String() }
 
+// exit termine le programme (builtin exit) en vidant d'abord la sortie.
+func (vm *VM) exit(code int) {
+	if vm.ExitFunc != nil {
+		vm.ExitFunc(code) // ne revient pas
+	}
+	os.Stdout.WriteString(vm.out.String())
+	vm.out.Reset()
+	if vm.BeforeExit != nil {
+		vm.BeforeExit()
+	}
+	os.Exit(code)
+}
+
 func (vm *VM) currentFrame() *frame { return vm.frames[vm.framesIndex-1] }
 
-// pushFrame réutilise la structure frame déjà allouée à cet index (recyclage).
-func (vm *VM) pushFrame(fn *object.CompiledFunction, basePointer int) {
+func (vm *VM) pushFrame(fn *object.CompiledFunction, free []*object.Cell, basePointer int) error {
+	if vm.framesIndex >= maxFrames {
+		return fmt.Errorf("stack overflow (too much recursion)")
+	}
 	f := vm.frames[vm.framesIndex]
 	if f == nil {
 		f = &frame{}
 		vm.frames[vm.framesIndex] = f
 	}
-	f.fn = fn
-	f.ip = -1
-	f.basePointer = basePointer
+	f.fn, f.free, f.ip, f.basePointer = fn, free, -1, basePointer
 	vm.framesIndex++
+	return nil
 }
 
 func (vm *VM) popFrame() *frame {
@@ -120,13 +170,49 @@ func (vm *VM) pop() object.Object {
 	return o
 }
 
-// Run exécute le bytecode (boucle fetch-decode-execute, pilotée par les frames).
+// Run exécute le programme. Une erreur d'exécution est rattrapée par le try
+// actif le plus interne (la pile est déroulée jusqu'à lui) ; sinon elle est
+// renvoyée, préfixée par la ligne source comme dans l'interpréteur.
 func (vm *VM) Run() error {
+	interp.ResetLine() // les erreurs des builtins seront situées par la VM
 	for {
+		err := vm.run()
+		if err == nil {
+			return nil
+		}
+		msg := err.Error()
 		f := vm.currentFrame()
+		if line := f.fn.LineAt(f.ip); line > 0 {
+			msg = fmt.Sprintf("line %d: %s", line, msg)
+		}
+		if len(vm.handlers) == 0 {
+			return errors.New(msg)
+		}
+		h := vm.handlers[len(vm.handlers)-1]
+		vm.handlers = vm.handlers[:len(vm.handlers)-1]
+		vm.framesIndex = h.framesIndex
+		vm.sp = h.sp
+		vm.stack[vm.sp] = &object.String{Value: msg}
+		vm.sp++
+		vm.currentFrame().ip = h.catchIP - 1
+	}
+}
+
+// errOf convertit une erreur de l'interpréteur (valeur *object.Error).
+func errOf(o object.Object) error {
+	if e, ok := o.(*object.Error); ok {
+		return errors.New(e.Message)
+	}
+	return nil
+}
+
+// run : la boucle fetch-decode-execute ; s'arrête à la fin ou à la 1re erreur.
+func (vm *VM) run() error {
+	for {
+		f := vm.frames[vm.framesIndex-1]
 		ins := f.fn.Instructions
 		if f.ip >= len(ins)-1 {
-			break
+			return nil
 		}
 		f.ip++
 		ip := f.ip
@@ -152,28 +238,29 @@ func (vm *VM) Run() error {
 				return err
 			}
 		case code.OpPop:
-			vm.pop()
+			vm.sp--
 		case code.OpAdd, code.OpSub, code.OpMul, code.OpDiv, code.OpMod:
 			if err := vm.binaryOp(op); err != nil {
 				return err
 			}
-		case code.OpEqual, code.OpNotEqual, code.OpGreater, code.OpGreaterEqual:
+		case code.OpEqual, code.OpNotEqual, code.OpGreater, code.OpGreaterEqual,
+			code.OpLess, code.OpLessEqual:
 			if err := vm.comparison(op); err != nil {
 				return err
 			}
 		case code.OpMinus:
-			operand := vm.pop()
-			n, ok := operand.(*object.Integer)
-			if !ok {
-				return fmt.Errorf("invalid operator '-' on %s", operand.Type())
-			}
-			if err := vm.push(makeInt(-n.Value)); err != nil {
-				return err
+			operand := vm.stack[vm.sp-1]
+			if n, ok := operand.(*object.Integer); ok {
+				vm.stack[vm.sp-1] = makeInt(-n.Value)
+			} else {
+				res := interp.Prefix("-", operand)
+				if err := errOf(res); err != nil {
+					return err
+				}
+				vm.stack[vm.sp-1] = res
 			}
 		case code.OpBang:
-			if err := vm.push(boolToObj(!isTruthy(vm.pop()))); err != nil {
-				return err
-			}
+			vm.stack[vm.sp-1] = boolToObj(!interp.IsTruthy(vm.stack[vm.sp-1]))
 		case code.OpSetGlobal:
 			idx := code.ReadUint16(ins, ip+1)
 			f.ip += 2
@@ -181,7 +268,11 @@ func (vm *VM) Run() error {
 		case code.OpGetGlobal:
 			idx := code.ReadUint16(ins, ip+1)
 			f.ip += 2
-			if err := vm.push(vm.globals[idx]); err != nil {
+			v := vm.globals[idx]
+			if v == nil {
+				return fmt.Errorf("undefined variable: %s", vm.globalNames[idx])
+			}
+			if err := vm.push(v); err != nil {
 				return err
 			}
 		case code.OpSetLocal:
@@ -194,109 +285,196 @@ func (vm *VM) Run() error {
 			if err := vm.push(vm.stack[f.basePointer+int(idx)]); err != nil {
 				return err
 			}
+		case code.OpSetLocalMaybe:
+			idx := code.ReadUint8(ins, ip+1)
+			name := code.ReadUint16(ins, ip+2)
+			f.ip += 3
+			slot := &vm.stack[f.basePointer+int(idx)]
+			if err := vm.storeMaybe(slot, vm.pop(), name); err != nil {
+				return err
+			}
 		case code.OpJump:
 			f.ip = int(code.ReadUint16(ins, ip+1)) - 1
 		case code.OpJumpFalse:
 			pos := int(code.ReadUint16(ins, ip+1))
 			f.ip += 2
-			if !isTruthy(vm.pop()) {
+			if !interp.IsTruthy(vm.pop()) {
+				f.ip = pos - 1
+			}
+		case code.OpJumpTrue:
+			pos := int(code.ReadUint16(ins, ip+1))
+			f.ip += 2
+			if interp.IsTruthy(vm.pop()) {
 				f.ip = pos - 1
 			}
 		case code.OpArray:
 			n := int(code.ReadUint16(ins, ip+1))
 			f.ip += 2
 			elems := make([]object.Object, n)
-			for k := n - 1; k >= 0; k-- {
-				elems[k] = vm.pop()
-			}
+			copy(elems, vm.stack[vm.sp-n:vm.sp])
+			vm.sp -= n
 			if err := vm.push(&object.Array{Elements: elems}); err != nil {
 				return err
 			}
 		case code.OpPrint:
 			n := int(code.ReadUint8(ins, ip+1))
 			f.ip++
-			parts := make([]string, n)
-			for k := n - 1; k >= 0; k-- {
-				parts[k] = vm.pop().Inspect()
+			for k := vm.sp - n; k < vm.sp; k++ {
+				if k > vm.sp-n {
+					vm.out.WriteByte(' ')
+				}
+				vm.out.WriteString(vm.stack[k].Inspect())
 			}
-			vm.out.WriteString(strings.Join(parts, " "))
-			vm.out.WriteString("\n")
+			vm.out.WriteByte('\n')
+			vm.sp -= n
 			if err := vm.push(Null); err != nil {
 				return err
 			}
 		case code.OpCall:
 			numArgs := int(code.ReadUint8(ins, ip+1))
 			f.ip++
-			if err := vm.callFunction(numArgs); err != nil {
+			if err := vm.call(numArgs); err != nil {
+				return err
+			}
+		case code.OpCallBuiltin:
+			nameIdx := code.ReadUint16(ins, ip+1)
+			argc := int(code.ReadUint8(ins, ip+3))
+			f.ip += 3
+			b, err := vm.builtin(nameIdx)
+			if err != nil {
+				return err
+			}
+			res := b.Fn(vm.stack[vm.sp-argc : vm.sp]...)
+			if err := errOf(res); err != nil {
+				return err
+			}
+			vm.sp -= argc
+			if err := vm.push(res); err != nil {
+				return err
+			}
+		case code.OpGetBuiltin:
+			nameIdx := code.ReadUint16(ins, ip+1)
+			f.ip += 2
+			b, err := vm.builtin(nameIdx)
+			if err != nil {
+				return err
+			}
+			if err := vm.push(b); err != nil {
 				return err
 			}
 		case code.OpReturnValue:
 			ret := vm.pop()
-			frame := vm.popFrame()
-			vm.sp = frame.basePointer - 1
+			fr := vm.popFrame()
+			vm.sp = fr.basePointer - 1
 			if err := vm.push(ret); err != nil {
 				return err
 			}
 		case code.OpReturn:
-			frame := vm.popFrame()
-			vm.sp = frame.basePointer - 1
+			fr := vm.popFrame()
+			vm.sp = fr.basePointer - 1
 			if err := vm.push(Null); err != nil {
 				return err
 			}
+		case code.OpClosure:
+			fnIdx := code.ReadUint16(ins, ip+1)
+			n := int(code.ReadUint8(ins, ip+3))
+			f.ip += 3
+			free := make([]*object.Cell, n)
+			for k := 0; k < n; k++ {
+				free[k] = vm.stack[vm.sp-n+k].(*object.Cell)
+			}
+			vm.sp -= n
+			fn := vm.constants[fnIdx].(*object.CompiledFunction)
+			if err := vm.push(&object.Closure{Fn: fn, Free: free}); err != nil {
+				return err
+			}
+		case code.OpGetFree:
+			idx := code.ReadUint8(ins, ip+1)
+			f.ip++
+			if err := vm.push(f.free[idx]); err != nil {
+				return err
+			}
+		case code.OpNewCell:
+			vm.stack[vm.sp-1] = &object.Cell{Value: vm.stack[vm.sp-1]}
+		case code.OpCellGet:
+			vm.stack[vm.sp-1] = vm.stack[vm.sp-1].(*object.Cell).Value
+		case code.OpCellSet:
+			cell := vm.pop().(*object.Cell)
+			cell.Value = vm.pop()
+		case code.OpCellSetMaybe:
+			name := code.ReadUint16(ins, ip+1)
+			f.ip += 2
+			cell := vm.pop().(*object.Cell)
+			if err := vm.storeMaybe(&cell.Value, vm.pop(), name); err != nil {
+				return err
+			}
+		case code.OpCellPtr:
+			mut := code.ReadUint8(ins, ip+1) == 1
+			f.ip++
+			cell := vm.pop().(*object.Cell)
+			if err := vm.push(borrow(&cell.Value, mut)); err != nil {
+				return err
+			}
+		case code.OpTry:
+			catchIP := int(code.ReadUint16(ins, ip+1))
+			f.ip += 2
+			vm.handlers = append(vm.handlers, handler{framesIndex: vm.framesIndex, sp: vm.sp, catchIP: catchIP})
+		case code.OpEndTry:
+			vm.handlers = vm.handlers[:len(vm.handlers)-1]
 		case code.OpLen:
-			o := vm.pop()
+			o := vm.stack[vm.sp-1]
 			var n int
 			switch v := o.(type) {
 			case *object.Array:
 				n = len(v.Elements)
 			case *object.String:
-				n = len([]rune(v.Value))
+				n = v.Len()
 			case *object.Map:
 				n = len(v.KeyOrder)
 			default:
 				return fmt.Errorf("len does not accept %s", o.Type())
 			}
-			if err := vm.push(makeInt(int64(n))); err != nil {
-				return err
-			}
+			vm.stack[vm.sp-1] = makeInt(int64(n))
 		case code.OpIndex:
 			index := vm.pop()
-			left := vm.pop()
-			res, err := indexValue(left, index)
-			if err != nil {
+			left := vm.stack[vm.sp-1]
+			if arr, ok := left.(*object.Array); ok {
+				if k, ok := index.(*object.Integer); ok && k.Value >= 0 && k.Value < int64(len(arr.Elements)) {
+					vm.stack[vm.sp-1] = arr.Elements[k.Value] // chemin rapide
+					continue
+				}
+			}
+			res := interp.Index(left, index)
+			if err := errOf(res); err != nil {
 				return err
 			}
-			if err := vm.push(res); err != nil {
+			vm.stack[vm.sp-1] = res
+		case code.OpSetIndex:
+			val := vm.pop()
+			index := vm.pop()
+			target := vm.pop()
+			if err := errOf(interp.SetIndex(target, index, val)); err != nil {
 				return err
 			}
 		case code.OpPush:
 			val := vm.pop()
-			arr, ok := vm.pop().(*object.Array)
+			arr, ok := vm.stack[vm.sp-1].(*object.Array)
 			if !ok {
-				return fmt.Errorf("push expects an array")
+				return fmt.Errorf("push expects an array as first argument, got %s", vm.stack[vm.sp-1].Type())
 			}
-			if err := vm.push(arr.Append(val)); err != nil { // O(1) amorti
-				return err
-			}
-		case code.OpSlice:
-			end := vm.pop()
-			start := vm.pop()
-			coll := vm.pop()
-			res, err := sliceValue(coll, start, end)
-			if err != nil {
-				return err
-			}
-			if err := vm.push(res); err != nil {
-				return err
-			}
+			vm.stack[vm.sp-1] = arr.Append(val) // O(1) amorti
 		case code.OpStruct:
 			tmplIdx := code.ReadUint16(ins, ip+1)
-			f.ip += 2
+			orderIdx := code.ReadUint16(ins, ip+3)
+			f.ip += 4
 			tmpl := vm.constants[tmplIdx].(*object.Struct)
-			fields := make(map[string]object.Object, len(tmpl.FieldNames))
-			for k := len(tmpl.FieldNames) - 1; k >= 0; k-- {
-				fields[tmpl.FieldNames[k]] = vm.pop()
+			order := vm.constants[orderIdx].(*object.Array).Elements
+			fields := make(map[string]object.Object, len(order))
+			base := vm.sp - len(order)
+			for k, name := range order { // valeurs dans l'ordre du littéral
+				fields[name.(*object.String).Value] = vm.stack[base+k]
 			}
+			vm.sp = base
 			s := &object.Struct{TypeName: tmpl.TypeName, FieldNames: tmpl.FieldNames, Fields: fields}
 			if err := vm.push(s); err != nil {
 				return err
@@ -305,137 +483,147 @@ func (vm *VM) Run() error {
 			nameIdx := code.ReadUint16(ins, ip+1)
 			f.ip += 2
 			name := vm.constants[nameIdx].(*object.String).Value
-			s, ok := vm.pop().(*object.Struct)
+			target := vm.stack[vm.sp-1]
+			s, ok := target.(*object.Struct)
 			if !ok {
-				return fmt.Errorf("field access on a non-struct")
+				return fmt.Errorf("field access '.%s' on %s (struct expected)", name, target.Type())
 			}
 			v, ok := s.Fields[name]
 			if !ok {
 				return fmt.Errorf("unknown field: %s.%s", s.TypeName, name)
 			}
-			if err := vm.push(v); err != nil {
-				return err
-			}
+			vm.stack[vm.sp-1] = v
 		case code.OpSetField:
 			nameIdx := code.ReadUint16(ins, ip+1)
 			f.ip += 2
 			name := vm.constants[nameIdx].(*object.String).Value
 			val := vm.pop()
-			s, ok := vm.pop().(*object.Struct)
+			target := vm.pop()
+			s, ok := target.(*object.Struct)
 			if !ok {
-				return fmt.Errorf("field assignment on a non-struct")
+				return fmt.Errorf("field assignment '.%s' on %s (struct expected)", name, target.Type())
+			}
+			if _, ok := s.Fields[name]; !ok {
+				return fmt.Errorf("unknown field: %s.%s", s.TypeName, name)
 			}
 			s.Fields[name] = val
-		case code.OpMap:
-			if err := vm.push(object.NewMap()); err != nil {
-				return err
-			}
-		case code.OpMapPut:
-			val := vm.pop()
-			key, err := vm.mapKey(vm.pop())
-			if err != nil {
-				return err
-			}
-			m, ok := vm.pop().(*object.Map)
-			if !ok {
-				return fmt.Errorf("put: not a map")
-			}
-			m.Put(key, val)
-			if err := vm.push(Null); err != nil {
-				return err
-			}
-		case code.OpMapGet:
-			key, err := vm.mapKey(vm.pop())
-			if err != nil {
-				return err
-			}
-			m, ok := vm.pop().(*object.Map)
-			if !ok {
-				return fmt.Errorf("get: not a map")
-			}
-			v, ok := m.Pairs[key]
-			if !ok {
-				v = Null
-			}
-			if err := vm.push(v); err != nil {
-				return err
-			}
-		case code.OpMapHas:
-			key, err := vm.mapKey(vm.pop())
-			if err != nil {
-				return err
-			}
-			m, ok := vm.pop().(*object.Map)
-			if !ok {
-				return fmt.Errorf("has: not a map")
-			}
-			_, found := m.Pairs[key]
-			if err := vm.push(boolToObj(found)); err != nil {
-				return err
-			}
-		case code.OpMapKeys:
-			m, ok := vm.pop().(*object.Map)
-			if !ok {
-				return fmt.Errorf("keys: not a map")
-			}
-			elems := make([]object.Object, len(m.KeyOrder))
-			for k, key := range m.KeyOrder {
-				elems[k] = &object.String{Value: key}
-			}
-			if err := vm.push(&object.Array{Elements: elems}); err != nil {
-				return err
-			}
 		case code.OpGetLocalPtr:
 			idx := code.ReadUint8(ins, ip+1)
-			f.ip++
-			if err := vm.push(&object.Pointer{Elem: &vm.stack[f.basePointer+int(idx)]}); err != nil {
+			mut := code.ReadUint8(ins, ip+2) == 1
+			f.ip += 2
+			if err := vm.push(borrow(&vm.stack[f.basePointer+int(idx)], mut)); err != nil {
 				return err
 			}
 		case code.OpGetGlobalPtr:
 			idx := code.ReadUint16(ins, ip+1)
-			f.ip += 2
-			if err := vm.push(&object.Pointer{Elem: &vm.globals[idx]}); err != nil {
+			mut := code.ReadUint8(ins, ip+3) == 1
+			f.ip += 3
+			if err := vm.push(borrow(&vm.globals[idx], mut)); err != nil {
 				return err
 			}
 		case code.OpDeref:
-			p, ok := vm.pop().(*object.Pointer)
+			p, ok := vm.stack[vm.sp-1].(*object.Pointer)
 			if !ok {
 				return fmt.Errorf("dereference of a non-pointer")
 			}
-			if err := vm.push(*p.Elem); err != nil {
-				return err
+			vm.stack[vm.sp-1] = *p.Elem
+		case code.OpDerefIf:
+			if p, ok := vm.stack[vm.sp-1].(*object.Pointer); ok {
+				vm.stack[vm.sp-1] = *p.Elem
 			}
 		case code.OpSetPtr:
+			name := code.ReadUint16(ins, ip+1)
+			f.ip += 2
 			p, ok := vm.pop().(*object.Pointer)
 			if !ok {
 				return fmt.Errorf("write through a non-pointer")
+			}
+			if !p.Mutable {
+				return fmt.Errorf("write through a non-mutable reference: %s", vm.constants[name].Inspect())
 			}
 			*p.Elem = vm.pop()
 		default:
 			return fmt.Errorf("unknown opcode: %d", op)
 		}
 	}
+}
+
+// borrow crée un emprunt d'une case ; emprunter une variable qui contient
+// déjà un emprunt le transmet tel quel (ré-emprunt).
+func borrow(slot *object.Object, mut bool) *object.Pointer {
+	if p, ok := (*slot).(*object.Pointer); ok {
+		return p
+	}
+	return &object.Pointer{Elem: slot, Mutable: mut}
+}
+
+// storeMaybe écrit v dans slot, à travers l'emprunt si slot en contient un
+// (même règle que l'interpréteur pour un paramètre qui a reçu `ref`).
+func (vm *VM) storeMaybe(slot *object.Object, v object.Object, nameIdx uint16) error {
+	if p, ok := (*slot).(*object.Pointer); ok {
+		if !p.Mutable {
+			return fmt.Errorf("write through a non-mutable reference: %s", vm.constants[nameIdx].Inspect())
+		}
+		*p.Elem = v
+		return nil
+	}
+	*slot = v
 	return nil
 }
 
-func (vm *VM) callFunction(numArgs int) error {
-	callee := vm.stack[vm.sp-1-numArgs]
-	fn, ok := callee.(*object.CompiledFunction)
-	if !ok {
-		return fmt.Errorf("calling a non-function (%s)", callee.Type())
+// builtin renvoie (et met en cache) le builtin nommé par une constante.
+func (vm *VM) builtin(nameIdx uint16) (*object.Builtin, error) {
+	if b := vm.builtins[nameIdx]; b != nil {
+		return b, nil
 	}
+	name := vm.constants[nameIdx].(*object.String).Value
+	if name == "cli_args" {
+		vm.host.Args = vm.Args
+	}
+	b, ok := vm.host.Builtin(name)
+	if !ok {
+		return nil, fmt.Errorf("undefined function: %s", name)
+	}
+	vm.builtins[nameIdx] = b
+	return b, nil
+}
+
+func (vm *VM) call(numArgs int) error {
+	callee := vm.stack[vm.sp-1-numArgs]
+	switch fn := callee.(type) {
+	case *object.CompiledFunction:
+		return vm.callCompiled(fn, nil, numArgs)
+	case *object.Closure:
+		return vm.callCompiled(fn.Fn, fn.Free, numArgs)
+	case *object.Builtin:
+		res := fn.Fn(vm.stack[vm.sp-numArgs : vm.sp]...)
+		if err := errOf(res); err != nil {
+			return err
+		}
+		vm.sp -= numArgs + 1
+		return vm.push(res)
+	}
+	return fmt.Errorf("%s is not a function", callee.Inspect())
+}
+
+func (vm *VM) callCompiled(fn *object.CompiledFunction, free []*object.Cell, numArgs int) error {
 	if numArgs != fn.NumParams {
-		return fmt.Errorf("function expects %d argument(s), got %d", fn.NumParams, numArgs)
+		return fmt.Errorf("%s expects %d argument(s), got %d", fn.Name, fn.NumParams, numArgs)
 	}
 	basePointer := vm.sp - numArgs
-	vm.pushFrame(fn, basePointer)
+	if basePointer+fn.NumLocals >= stackSize {
+		return fmt.Errorf("stack overflow (too much recursion)")
+	}
+	if err := vm.pushFrame(fn, free, basePointer); err != nil {
+		return err
+	}
 	vm.sp = basePointer + fn.NumLocals // réserve l'espace des locales
 	return nil
 }
 
 func (vm *VM) binaryOp(op code.Opcode) error {
-	right := vm.pop()
-	left := vm.pop()
+	right := vm.stack[vm.sp-1]
+	left := vm.stack[vm.sp-2]
 	if l, ok := left.(*object.Integer); ok {
 		if r, ok := right.(*object.Integer); ok {
 			var res int64
@@ -457,20 +645,29 @@ func (vm *VM) binaryOp(op code.Opcode) error {
 				}
 				res = l.Value % r.Value
 			}
-			return vm.push(makeInt(res))
+			vm.sp--
+			vm.stack[vm.sp-1] = makeInt(res)
+			return nil
 		}
 	}
-	if l, ok := left.(*object.String); ok {
-		if r, ok := right.(*object.String); ok && op == code.OpAdd {
-			return vm.push(&object.String{Value: l.Value + r.Value})
-		}
+	res := interp.Infix(opSymbol[op], left, right) // flottants, chaînes, ...
+	if err := errOf(res); err != nil {
+		return err
 	}
-	return fmt.Errorf("invalid operation between %s and %s", left.Type(), right.Type())
+	vm.sp--
+	vm.stack[vm.sp-1] = res
+	return nil
+}
+
+var opSymbol = map[code.Opcode]string{
+	code.OpAdd: "+", code.OpSub: "-", code.OpMul: "*", code.OpDiv: "/", code.OpMod: "%",
+	code.OpEqual: "==", code.OpNotEqual: "!=", code.OpGreater: ">", code.OpGreaterEqual: ">=",
+	code.OpLess: "<", code.OpLessEqual: "<=",
 }
 
 func (vm *VM) comparison(op code.Opcode) error {
-	right := vm.pop()
-	left := vm.pop()
+	right := vm.stack[vm.sp-1]
+	left := vm.stack[vm.sp-2]
 	if l, ok := left.(*object.Integer); ok {
 		if r, ok := right.(*object.Integer); ok {
 			var res bool
@@ -483,101 +680,23 @@ func (vm *VM) comparison(op code.Opcode) error {
 				res = l.Value > r.Value
 			case code.OpGreaterEqual:
 				res = l.Value >= r.Value
+			case code.OpLess:
+				res = l.Value < r.Value
+			case code.OpLessEqual:
+				res = l.Value <= r.Value
 			}
-			return vm.push(boolToObj(res))
+			vm.sp--
+			vm.stack[vm.sp-1] = boolToObj(res)
+			return nil
 		}
 	}
-	if l, ok := left.(*object.String); ok {
-		if r, ok := right.(*object.String); ok {
-			var res bool
-			switch op {
-			case code.OpEqual:
-				res = l.Value == r.Value
-			case code.OpNotEqual:
-				res = l.Value != r.Value
-			case code.OpGreater:
-				res = l.Value > r.Value
-			case code.OpGreaterEqual:
-				res = l.Value >= r.Value
-			}
-			return vm.push(boolToObj(res))
-		}
+	res := interp.Infix(opSymbol[op], left, right)
+	if err := errOf(res); err != nil {
+		return err
 	}
-	switch op {
-	case code.OpEqual:
-		return vm.push(boolToObj(left == right))
-	case code.OpNotEqual:
-		return vm.push(boolToObj(left != right))
-	}
-	return fmt.Errorf("invalid comparison between %s and %s", left.Type(), right.Type())
-}
-
-func (vm *VM) mapKey(o object.Object) (string, error) {
-	s, ok := o.(*object.String)
-	if !ok {
-		return "", fmt.Errorf("map key must be a string, got %s", o.Type())
-	}
-	return s.Value, nil
-}
-
-// indexValue accède à un élément de tableau ou à un caractère de chaîne.
-func indexValue(left, index object.Object) (object.Object, error) {
-	idx, ok := index.(*object.Integer)
-	if !ok {
-		return nil, fmt.Errorf("index must be an integer, got %s", index.Type())
-	}
-	switch l := left.(type) {
-	case *object.Array:
-		if idx.Value < 0 || idx.Value >= int64(len(l.Elements)) {
-			return nil, fmt.Errorf("index out of bounds: %d (size %d)", idx.Value, len(l.Elements))
-		}
-		return l.Elements[idx.Value], nil
-	case *object.String:
-		r := []rune(l.Value)
-		if idx.Value < 0 || idx.Value >= int64(len(r)) {
-			return nil, fmt.Errorf("index out of bounds: %d (length %d)", idx.Value, len(r))
-		}
-		return &object.String{Value: string(r[idx.Value])}, nil
-	default:
-		return nil, fmt.Errorf("cannot index %s", left.Type())
-	}
-}
-
-// sliceValue renvoie la sous-partie [start, end[ d'un tableau ou d'une chaîne.
-func sliceValue(coll, start, end object.Object) (object.Object, error) {
-	s, ok1 := start.(*object.Integer)
-	e, ok2 := end.(*object.Integer)
-	if !ok1 || !ok2 {
-		return nil, fmt.Errorf("slice: start and end must be integers")
-	}
-	clamp := func(i int64, n int) int {
-		if i < 0 {
-			return 0
-		}
-		if i > int64(n) {
-			return n
-		}
-		return int(i)
-	}
-	switch v := coll.(type) {
-	case *object.Array:
-		a, b := clamp(s.Value, len(v.Elements)), clamp(e.Value, len(v.Elements))
-		if a > b {
-			a = b
-		}
-		out := make([]object.Object, b-a)
-		copy(out, v.Elements[a:b])
-		return &object.Array{Elements: out}, nil
-	case *object.String:
-		r := []rune(v.Value)
-		a, b := clamp(s.Value, len(r)), clamp(e.Value, len(r))
-		if a > b {
-			a = b
-		}
-		return &object.String{Value: string(r[a:b])}, nil
-	default:
-		return nil, fmt.Errorf("slice does not accept %s", coll.Type())
-	}
+	vm.sp--
+	vm.stack[vm.sp-1] = res
+	return nil
 }
 
 func boolToObj(b bool) *object.Boolean {
@@ -585,17 +704,4 @@ func boolToObj(b bool) *object.Boolean {
 		return True
 	}
 	return False
-}
-
-func isTruthy(o object.Object) bool {
-	switch v := o.(type) {
-	case *object.Boolean:
-		return v.Value
-	case *object.Null:
-		return false
-	case *object.Integer:
-		return v.Value != 0
-	default:
-		return true
-	}
 }

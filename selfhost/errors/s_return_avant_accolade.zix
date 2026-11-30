@@ -1,0 +1,4 @@
+// Syntaxe : return avant accolade
+func f() {
+    return
+}

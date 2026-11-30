@@ -1,0 +1,2 @@
+// Syntaxe : func sans paren
+func f a { }

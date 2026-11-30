@@ -1,0 +1,2 @@
+// Syntaxe : param ref sans type
+func f(x ref) { }

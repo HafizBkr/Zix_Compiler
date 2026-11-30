@@ -1,0 +1,17 @@
+// Ownership : retour anticipé (accepté) vs break et branches qui continuent.
+func prend(v string) { print(v); }
+func choisir(s string, c bool) string {
+    if c { return s; }
+    return s;
+}
+func trier(s string, k int) string {
+    switch k {
+        case 1 { return s; }
+        case 2 { prend(s); }
+    }
+    return s;
+}
+var t = "t";
+while true {
+    if true { prend(t); break; }
+}

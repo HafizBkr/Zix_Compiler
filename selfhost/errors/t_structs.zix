@@ -1,0 +1,7 @@
+// Types : structures et énums.
+struct P { x int, y int }
+enum Couleur { ROUGE, VERT }
+var p1 = P{x: 1, z: 2};
+var p2 = P{x: 1};
+var c = Couleur.BLEU;
+var ok = Couleur.ROUGE;

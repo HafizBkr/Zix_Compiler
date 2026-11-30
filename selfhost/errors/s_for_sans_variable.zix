@@ -1,0 +1,2 @@
+// Syntaxe : for sans variable
+for in [1] { }
