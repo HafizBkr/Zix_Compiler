@@ -262,59 +262,91 @@ func (c *Checker) checkFunctionBody(fn *ast.FunctionDeclaration) {
 	c.pop()
 }
 
-// checkIf analyse les deux branches puis fusionne : une variable déplacée dans
-// l'une OU l'autre branche est considérée déplacée après le if (conservateur,
-// comme Rust). Sans boucles, un flux linéaire par branche suffit.
-func (c *Checker) checkIf(n *ast.IfStatement) {
-	snap := c.snapshot()
-
-	c.block(n.Consequence)
-	thenStates := c.captureAgainst(snap)
-	c.restore(snap)
-
-	if n.Alternative != nil {
-		c.block(n.Alternative)
+// returns indique si un bloc se termine par `return` : la branche quitte alors
+// la fonction, et ses déplacements ne peuvent pas être observés après le
+// if / switch (retour anticipé). Ce n'est PAS le cas de break / continue, qui
+// continuent l'exécution après la boucle avec la variable déplacée.
+func returns(b *ast.BlockStatement) bool {
+	if b == nil || len(b.Statements) == 0 {
+		return false
 	}
-	// État courant = celui de la branche else (ou snapshot si pas de else).
+	_, ok := b.Statements[len(b.Statements)-1].(*ast.ReturnStatement)
+	return ok
+}
 
-	for b, info := range snap {
-		movedInThen := thenStates[b] == moved
-		movedInElse := b.st == moved
-		if movedInThen || movedInElse {
-			b.st = moved
-			if movedInThen {
-				b.movedLine = info.thenMovedLine
+// branchState : état de chaque variable à la sortie d'une branche.
+type branchState map[*binding]snapInfo
+
+func (c *Checker) capture(snap map[*binding]*snapInfo) branchState {
+	res := branchState{}
+	for b := range snap {
+		res[b] = snapInfo{st: b.st, movedLine: b.movedLine}
+	}
+	return res
+}
+
+// merge fusionne les branches qui continuent après l'instruction : une variable
+// est déplacée si elle l'est dans au moins l'une d'elles (conservateur, comme
+// Rust). La ligne retenue est celle de la première branche qui la déplace.
+func (c *Checker) merge(snap map[*binding]*snapInfo, branches []branchState) {
+	c.restore(snap)
+	for b := range snap {
+		for _, br := range branches {
+			if br[b].st == moved {
+				b.st = moved
+				b.movedLine = br[b].movedLine
+				break
 			}
-			// (si déplacé seulement dans else, b.movedLine est déjà correct)
 		}
 	}
 }
 
+// checkIf analyse les deux branches puis fusionne celles qui continuent.
+func (c *Checker) checkIf(n *ast.IfStatement) {
+	snap := c.snapshot()
+	var live []branchState
+
+	c.block(n.Consequence)
+	if !returns(n.Consequence) {
+		live = append(live, c.capture(snap))
+	}
+	c.restore(snap)
+	if n.Alternative != nil {
+		c.block(n.Alternative)
+		if !returns(n.Alternative) {
+			live = append(live, c.capture(snap))
+		}
+	} else {
+		live = append(live, c.capture(snap)) // pas de else : on continue tel quel
+	}
+	c.merge(snap, live)
+}
+
 // checkSwitch : les branches d'un switch sont exclusives. Chacune est analysée
-// à partir du même état ; ensuite, une variable est considérée déplacée si au
-// moins une branche l'a déplacée (même règle que if/else).
+// à partir du même état, puis on fusionne celles qui continuent (sans default,
+// le cas « aucune branche » continue aussi, avec l'état d'avant).
 func (c *Checker) checkSwitch(n *ast.SwitchStatement) {
 	snap := c.snapshot()
-	movedAt := map[*binding]int{}
+	var live []branchState
+	hasDefault := false
 	for _, cs := range n.Cases {
 		c.restore(snap)
+		if len(cs.Values) == 0 {
+			hasDefault = true
+		}
 		for _, v := range cs.Values {
 			c.read(v)
 		}
 		c.block(cs.Body)
-		for b := range snap {
-			if b.st == moved {
-				if _, seen := movedAt[b]; !seen {
-					movedAt[b] = b.movedLine
-				}
-			}
+		if !returns(cs.Body) {
+			live = append(live, c.capture(snap))
 		}
 	}
-	c.restore(snap)
-	for b, line := range movedAt {
-		b.st = moved
-		b.movedLine = line
+	if !hasDefault {
+		c.restore(snap)
+		live = append(live, c.capture(snap))
 	}
+	c.merge(snap, live)
 }
 
 // checkLambda analyse le corps d'une fonction anonyme (comme une fonction).
@@ -346,9 +378,8 @@ func (c *Checker) block(b *ast.BlockStatement) {
 // ---------------------------------------------------------------------------
 
 type snapInfo struct {
-	st            state
-	movedLine     int
-	thenMovedLine int // rempli par captureAgainst
+	st        state
+	movedLine int
 }
 
 // snapshot mémorise l'état de toutes les variables visibles (chaîne de portées).
@@ -360,19 +391,6 @@ func (c *Checker) snapshot() map[*binding]*snapInfo {
 		}
 	}
 	return snap
-}
-
-// captureAgainst note, pour chaque variable du snapshot, la ligne où elle a été
-// déplacée dans la branche qui vient d'être analysée.
-func (c *Checker) captureAgainst(snap map[*binding]*snapInfo) map[*binding]state {
-	res := map[*binding]state{}
-	for b, info := range snap {
-		res[b] = b.st
-		if b.st == moved {
-			info.thenMovedLine = b.movedLine
-		}
-	}
-	return res
 }
 
 func (c *Checker) restore(snap map[*binding]*snapInfo) {

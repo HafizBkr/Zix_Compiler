@@ -1,0 +1,25 @@
+// Ownership : déplacements.
+var s = "bonjour";
+var t = s;
+print(s);
+var arr = [1, 2];
+var arr2 = arr;
+print(len(arr));
+func prend(v string) { print(v); }
+var u = "x";
+prend(u);
+print(u);
+func donne() string { return "y"; }
+var a = donne();
+var b = a;
+print(a);
+var w = "w";
+var dans = [w];
+print(w);
+var cont = [0];
+var z = "z";
+cont[0] = z;
+print(z);
+var r = "r";
+r = "nouveau";
+print(r);

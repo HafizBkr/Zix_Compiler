@@ -1,0 +1,3 @@
+// Syntaxe : try sans catch
+try { }
+print(1);

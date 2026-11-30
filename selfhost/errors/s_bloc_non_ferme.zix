@@ -1,0 +1,3 @@
+// Syntaxe : bloc non ferme
+if true {
+    print(1);

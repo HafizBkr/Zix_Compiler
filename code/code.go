@@ -58,6 +58,24 @@ const (
 	OpGetGlobalPtr               // pousse un pointeur vers la globale[operande]
 	OpDeref                      // pop pointeur, pousse la valeur pointée
 	OpSetPtr                     // pop pointeur, pop valeur, écrit dans la case pointée
+
+	OpLess          // a < b  (a évalué avant b, comme l'interpréteur)
+	OpLessEqual     // a <= b
+	OpSetIndex      // pop valeur, index, conteneur : conteneur[index] = valeur
+	OpCallBuiltin   // appelle le builtin nommé constante[op1] avec op2 arguments
+	OpGetBuiltin    // pousse le builtin nommé constante[op] (builtin utilisé comme valeur)
+	OpClosure       // crée une closure : fonction constante[op1] + op2 cellules du sommet
+	OpGetFree       // pousse la cellule capturée n° op de la closure courante
+	OpNewCell       // pop v, pousse une cellule contenant v
+	OpCellGet       // pop cellule, pousse son contenu
+	OpCellSet       // pop cellule, pop valeur, écrit dans la cellule
+	OpCellSetMaybe  // idem, mais écrit À TRAVERS si la cellule contient un emprunt
+	OpCellPtr       // pop cellule, pousse un emprunt de son contenu (op = mutable)
+	OpTry           // installe un gestionnaire d'erreurs (catch en position op)
+	OpEndTry        // retire le gestionnaire courant
+	OpJumpTrue      // dépile ; si vrai, saute vers op
+	OpDerefIf       // pop v ; si v est un emprunt, pousse la valeur pointée, sinon v
+	OpSetLocalMaybe // locale[op1] = sommet ; à travers l'emprunt si elle en contient un
 )
 
 // Definition décrit un opcode : son nom et la largeur (en octets) de chaque opérande.
@@ -98,7 +116,7 @@ var definitions = map[Opcode]*Definition{
 	OpLen:          {"OpLen", []int{}},
 	OpPush:         {"OpPush", []int{}},
 	OpSlice:        {"OpSlice", []int{}},
-	OpStruct:       {"OpStruct", []int{2}},
+	OpStruct:       {"OpStruct", []int{2, 2}}, // modèle, ordre des champs du littéral
 	OpGetField:     {"OpGetField", []int{2}},
 	OpSetField:     {"OpSetField", []int{2}},
 	OpMap:          {"OpMap", []int{}},
@@ -106,10 +124,28 @@ var definitions = map[Opcode]*Definition{
 	OpMapGet:       {"OpMapGet", []int{}},
 	OpMapHas:       {"OpMapHas", []int{}},
 	OpMapKeys:      {"OpMapKeys", []int{}},
-	OpGetLocalPtr:  {"OpGetLocalPtr", []int{1}},
-	OpGetGlobalPtr: {"OpGetGlobalPtr", []int{2}},
+	OpGetLocalPtr:  {"OpGetLocalPtr", []int{1, 1}},  // index, mutable
+	OpGetGlobalPtr: {"OpGetGlobalPtr", []int{2, 1}}, // index, mutable
 	OpDeref:        {"OpDeref", []int{}},
-	OpSetPtr:       {"OpSetPtr", []int{}},
+	OpSetPtr:       {"OpSetPtr", []int{2}}, // nom (message d'erreur)
+
+	OpLess:          {"OpLess", []int{}},
+	OpLessEqual:     {"OpLessEqual", []int{}},
+	OpSetIndex:      {"OpSetIndex", []int{}},
+	OpCallBuiltin:   {"OpCallBuiltin", []int{2, 1}},
+	OpGetBuiltin:    {"OpGetBuiltin", []int{2}},
+	OpClosure:       {"OpClosure", []int{2, 1}},
+	OpGetFree:       {"OpGetFree", []int{1}},
+	OpNewCell:       {"OpNewCell", []int{}},
+	OpCellGet:       {"OpCellGet", []int{}},
+	OpCellSet:       {"OpCellSet", []int{}},
+	OpCellSetMaybe:  {"OpCellSetMaybe", []int{2}},
+	OpCellPtr:       {"OpCellPtr", []int{1}},
+	OpTry:           {"OpTry", []int{2}},
+	OpEndTry:        {"OpEndTry", []int{}},
+	OpJumpTrue:      {"OpJumpTrue", []int{2}},
+	OpDerefIf:       {"OpDerefIf", []int{}},
+	OpSetLocalMaybe: {"OpSetLocalMaybe", []int{1, 2}},
 }
 
 // Lookup retrouve la définition d'un opcode.

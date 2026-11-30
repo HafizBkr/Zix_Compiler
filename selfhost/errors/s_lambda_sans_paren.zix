@@ -1,0 +1,2 @@
+// Syntaxe : lambda sans paren
+var f = func { };

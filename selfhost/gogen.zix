@@ -1,0 +1,674 @@
+// =====================================================================
+//  gogen.zix — le COMPILATEUR de Zix vers Go, écrit en Zix.
+//
+//  Importé par zix.zix (option -go). C'est la traduction, fonction par
+//  fonction, du mode dynamique du transpileur natif (transpile/dynamic.go) :
+//  pour un même programme, il produit le MÊME code Go, octet par octet.
+//  Compilé par lui-même, il se reproduit à l'identique (point fixe du
+//  bootstrap) : Zix se compile lui-même.
+// =====================================================================
+
+// --- état du générateur --------------------------------------------------
+var GG_OUT = [];                   // tampon courant : liste de lignes
+var GG_INDENT = 0;
+var GG_CONSTS = [];                // déclarations des constantes hissées
+var GG_CONST_IDX = map();          // expression Go -> nom de la constante
+var GG_BUILTINS = map();           // builtins utilisés
+var GG_TOPFUNCS = map();           // fonctions de premier niveau
+var GG_ASSIGNED = map();           // noms réaffectés (pas d'appel direct)
+var GG_STRUCTS = map();            // struct -> champs déclarés
+var GG_ENUMS = map();
+var GG_SCOPES = [];                // pile de portées : nom -> {go, ref}
+var GG_CTX = map();                // {main, tries, loops}
+var GG_TMP = 0;
+
+var GG_OPFN = ["", "Add", "Sub", "Mul", "Div", "Mod", "Eq", "Ne", "Lt", "Gt", "Le", "Ge"];
+
+// --- utilitaires de texte -------------------------------------------------
+func hex2(n) {
+    var digits = "0123456789abcdef";
+    return digits[n / 16] + digits[n % 16];
+}
+
+// Guillemets à la manière de strconv.Quote (Go).
+func go_quote(s) {
+    var out = "\"";
+    for c in s {
+        var o = ord(c);
+        if c == "\"" { out = out + "\\\""; }
+        else if c == "\\" { out = out + "\\\\"; }
+        else if o == 7 { out = out + "\\a"; }
+        else if o == 8 { out = out + "\\b"; }
+        else if o == 12 { out = out + "\\f"; }
+        else if c == "\n" { out = out + "\\n"; }
+        else if c == "\r" { out = out + "\\r"; }
+        else if c == "\t" { out = out + "\\t"; }
+        else if o == 11 { out = out + "\\v"; }
+        else if o < 32 || o == 127 { out = out + "\\x" + hex2(o); }
+        else { out = out + c; }
+    }
+    return out + "\"";
+}
+
+func go_strings(list) {
+    var q = [];
+    for s in list { q = push(q, go_quote(s)); }
+    return "[]string{" + join(q, ", ") + "}";
+}
+
+func gg_line(text) { GG_OUT = push(GG_OUT, repeat("\t", GG_INDENT) + text + "\n"); }
+
+func gg_constant(go_expr) {
+    if has(GG_CONST_IDX, go_expr) { return GG_CONST_IDX[go_expr]; }
+    var name = "k" + str(len(GG_CONST_IDX));
+    GG_CONST_IDX[go_expr] = name;
+    GG_CONSTS = push(GG_CONSTS, "var " + name + " = " + go_expr + "\n");
+    return name;
+}
+
+func gg_builtin(name) {
+    GG_BUILTINS[name] = true;
+    return "b_" + name;
+}
+
+// --- portées ----------------------------------------------------------------
+func gg_push() { GG_SCOPES = push(GG_SCOPES, map()); }
+func gg_pop() { GG_SCOPES = slice(GG_SCOPES, 0, len(GG_SCOPES) - 1); }
+func gg_var(go_name, is_ref) {
+    var v = map();
+    v["go"] = go_name;
+    v["ref"] = is_ref;
+    return v;
+}
+func gg_lookup(name) {
+    var k = len(GG_SCOPES) - 1;
+    while k >= 0 {
+        var sc = GG_SCOPES[k];
+        if has(sc, name) { return sc[name]; }
+        k = k - 1;
+    }
+    return NULL;
+}
+func gg_declare(name, value, is_ref) {
+    var scope = GG_SCOPES[len(GG_SCOPES) - 1];
+    if has(scope, name) {
+        var old = scope[name];
+        old["ref"] = old["ref"] || is_ref;
+        gg_line(old["go"] + " = " + value);
+        return;
+    }
+    var v = gg_var("v_" + name, is_ref);
+    scope[name] = v;
+    if len(GG_SCOPES) == 1 {
+        gg_line(v["go"] + " = " + value);
+        return;
+    }
+    gg_line("var " + v["go"] + " object.Object = " + value);
+    gg_line("_ = " + v["go"]);
+}
+func gg_read(v) {
+    if v["ref"] { return "zrt.Deref(" + v["go"] + ")"; }
+    return v["go"];
+}
+
+func gg_new_ctx(is_main) {
+    var c = map();
+    c["main"] = is_main;
+    c["tries"] = [];
+    c["loops"] = [];
+    return c;
+}
+
+// Ligne du premier nœud qui fixe la ligne courante dans l'interpréteur.
+func gg_tracked(e) int {
+    var k = nk[e];
+    if k == 8 || k == 9 { return nl[e]; }
+    if op_of(k) > 0 || k == 4 || k == 5 {
+        var l = gg_tracked(na[e]);
+        if l != 0 { return l; }
+        return gg_tracked(nb[e]);
+    }
+    if k == 6 || k == 7 || k == 10 { return gg_tracked(na[e]); }
+    if k == 11 {
+        for el in nx[e] {
+            var le = gg_tracked(el);
+            if le != 0 { return le; }
+        }
+    }
+    if k == 12 {
+        var inits = nx[e];
+        var i = 1;
+        while i < len(inits) {
+            var li = gg_tracked(inits[i]);
+            if li != 0 { return li; }
+            i = i + 2;
+        }
+    }
+    return 0;
+}
+
+func gg_set_line(line) { if line > 0 { gg_line("zrt.Line = " + str(line)); } }
+
+// --- relevé préalable : structs, énums, noms réaffectés --------------------
+func gg_scan_expr(e) {
+    var k = nk[e];
+    if k == 13 {
+        gg_scan(nx[nb[e]]);
+    } else if op_of(k) > 0 || k == 4 || k == 5 || k == 9 {
+        gg_scan_expr(na[e]);
+        gg_scan_expr(nb[e]);
+    } else if k == 6 || k == 7 || k == 10 {
+        gg_scan_expr(na[e]);
+    } else if k == 8 || k == 11 {
+        for a in nx[e] { gg_scan_expr(a); }
+    } else if k == 12 {
+        var inits = nx[e];
+        var i = 1;
+        while i < len(inits) {
+            gg_scan_expr(inits[i]);
+            i = i + 2;
+        }
+    }
+}
+func gg_scan(stmts) {
+    for st in stmts {
+        var k = nk[st];
+        if k == 30 { GG_STRUCTS[ns[st]] = nx[st]; }
+        else if k == 31 { GG_ENUMS[ns[st]] = true; }
+        else if k == 21 {
+            var t = na[st];
+            if nk[t] >= 15 && nk[t] <= 19 { GG_ASSIGNED[ns[t]] = true; gg_scan_expr(nb[st]); }
+            else if nk[t] == 9 { gg_scan_expr(na[t]); gg_scan_expr(nb[t]); gg_scan_expr(nb[st]); }
+            else { gg_scan_expr(na[t]); gg_scan_expr(nb[st]); }
+        }
+        else if k == 20 || k == 22 { gg_scan_expr(na[st]); }
+        else if k == 23 { if na[st] >= 0 { gg_scan_expr(na[st]); } }
+        else if k == 29 { gg_scan(nx[nb[na[st]]]); }
+        else if k == 24 {
+            gg_scan_expr(na[st]);
+            gg_scan(nx[nb[st]]);
+            if nc[st] >= 0 { gg_scan(nx[nc[st]]); }
+        }
+        else if k == 25 || k == 26 { gg_scan_expr(na[st]); gg_scan(nx[nb[st]]); }
+        else if k == 32 {
+            gg_scan_expr(na[st]);
+            for cs in nx[st] {
+                for v in nx[cs] { gg_scan_expr(v); }
+                gg_scan(nx[nb[cs]]);
+            }
+        }
+        else if k == 34 { gg_scan(nx[na[st]]); gg_scan(nx[nb[st]]); }
+        else if k == 37 { gg_scan(nx[st]); }
+    }
+}
+
+// --- fonctions ----------------------------------------------------------------
+func gg_bind_params(fnode) {
+    var scope = GG_SCOPES[len(GG_SCOPES) - 1];
+    var sig = nv[fnode];
+    var i = 0;
+    while i < len(nx[fnode]) {
+        // non typé ou `ref` : peut recevoir un emprunt (lecture à travers)
+        scope[nx[fnode][i]] = gg_var("v_" + nx[fnode][i], sig[1][i] || sig[0][i] == "");
+        i = i + 1;
+    }
+}
+
+func gg_body(stmts) {
+    for st in stmts { gg_stmt(st); }
+    gg_line("return zrt.NULL");
+}
+
+func gg_top_function(fd) {
+    var fnode = na[fd];
+    var params = [];
+    for p in nx[fnode] { params = push(params, "v_" + p); }
+    var sig = "";
+    if len(params) > 0 { sig = join(params, ", ") + " object.Object"; }
+    var globals = GG_SCOPES[0];
+    var saved_scopes = GG_SCOPES;
+    var saved_ctx = GG_CTX;
+    GG_SCOPES = [globals, map()];                    // seules les globales sont visibles
+    GG_CTX = gg_new_ctx(false);
+    gg_line("func z_" + ns[fd] + "(" + sig + ") object.Object {");
+    GG_INDENT = GG_INDENT + 1;
+    gg_bind_params(fnode);
+    gg_body(nx[nb[fnode]]);
+    GG_INDENT = GG_INDENT - 1;
+    gg_line("}");
+    gg_line("");
+    GG_SCOPES = saved_scopes;
+    GG_CTX = saved_ctx;
+}
+
+// Valeur fonction : lambda ou fonction locale.
+func gg_func_value(name, fnode) {
+    var saved_out = GG_OUT;
+    var saved_indent = GG_INDENT;
+    var saved_ctx = GG_CTX;
+    GG_OUT = [];
+    GG_INDENT = saved_indent + 1;
+    GG_CTX = gg_new_ctx(false);
+    gg_push();
+    gg_bind_params(fnode);
+    var k = 0;
+    while k < len(nx[fnode]) {
+        gg_line("v_" + nx[fnode][k] + " := zargs[" + str(k) + "]");
+        gg_line("_ = v_" + nx[fnode][k]);
+        k = k + 1;
+    }
+    gg_body(nx[nb[fnode]]);
+    gg_pop();
+    var text = join(GG_OUT, "");
+    GG_OUT = saved_out;
+    GG_INDENT = saved_indent;
+    GG_CTX = saved_ctx;
+    return "zrt.Func(" + go_quote(name) + ", " + go_strings(nx[fnode]) +
+        ", func(zargs []object.Object) object.Object {\n" + text + repeat("\t", GG_INDENT) + "})";
+}
+
+// --- instructions ------------------------------------------------------------
+func gg_block(stmts) {
+    gg_push();
+    for st in stmts { gg_stmt(st); }
+    gg_pop();
+}
+
+func gg_loop_begin(header) {
+    var info = GG_CTX["loops"];
+    GG_CTX["loops"] = push(info, len(GG_CTX["tries"]));
+    gg_line(header);
+    GG_INDENT = GG_INDENT + 1;
+}
+func gg_loop_end() {
+    GG_INDENT = GG_INDENT - 1;
+    gg_line("}");
+    var loops = GG_CTX["loops"];
+    GG_CTX["loops"] = slice(loops, 0, len(loops) - 1);
+}
+
+func gg_stmt(st) {
+    switch nk[st] {
+        case 20 {
+            gg_set_line(nl[st]);
+            var value = gg_expr(na[st]);
+            gg_declare(ns[st], value, nk[na[st]] == 14);
+        }
+        case 21 {
+            var t = na[st];
+            var tk = nk[t];
+            gg_set_line(nl[t]);
+            if tk >= 15 && tk <= 19 {
+                var val = gg_expr(nb[st]);
+                var v = gg_lookup(ns[t]);
+                if v["ref"] {
+                    gg_line("zrt.Store(&" + v["go"] + ", " + val + ", " + go_quote(ns[t]) + ")");
+                } else {
+                    gg_line(v["go"] + " = " + val);
+                }
+            } else if tk == 9 {
+                var c = gg_expr(na[t]);
+                var i = gg_expr(nb[t]);
+                var v2 = gg_expr(nb[st]);
+                gg_line("zrt.SetIndex(" + c + ", " + i + ", " + v2 + ")");
+            } else {
+                var o = gg_expr(na[t]);
+                var v3 = gg_expr(nb[st]);
+                gg_line("zrt.SetField(" + o + ", " + go_quote(ns[t]) + ", " + v3 + ")");
+            }
+        }
+        case 22 {
+            gg_set_line(gg_tracked(na[st]));
+            gg_line("_ = " + gg_expr(na[st]));
+        }
+        case 23 {
+            var rv = "zrt.NULL";
+            if na[st] >= 0 {
+                gg_set_line(gg_tracked(na[st]));
+                rv = gg_expr(na[st]);
+            }
+            gg_emit_return(rv);
+        }
+        case 24 {
+            gg_set_line(gg_tracked(na[st]));
+            gg_line("if zrt.Truthy(" + gg_expr(na[st]) + ") {");
+            GG_INDENT = GG_INDENT + 1;
+            gg_block(nx[nb[st]]);
+            GG_INDENT = GG_INDENT - 1;
+            if nc[st] >= 0 {
+                gg_line("} else {");
+                GG_INDENT = GG_INDENT + 1;
+                gg_block(nx[nc[st]]);
+                GG_INDENT = GG_INDENT - 1;
+            }
+            gg_line("}");
+        }
+        case 25 {
+            gg_set_line(nl[st]);
+            gg_loop_begin("for {");
+            gg_set_line(gg_tracked(na[st]));
+            gg_line("if !zrt.Truthy(" + gg_expr(na[st]) + ") {");
+            gg_line("\tbreak");
+            gg_line("}");
+            gg_block(nx[nb[st]]);
+            gg_loop_end();
+        }
+        case 26 {
+            gg_set_line(nl[st]);
+            GG_TMP = GG_TMP + 1;
+            var item = "zi" + str(GG_TMP);
+            var header = "for _, " + item + " := range zrt.Iter(" + gg_expr(na[st]) + ") {";
+            gg_loop_begin(header);
+            gg_push();
+            gg_declare(ns[st], item, false);
+            for inner in nx[nb[st]] { gg_stmt(inner); }
+            gg_pop();
+            gg_loop_end();
+        }
+        case 27 { gg_emit_jump("break", 2); }
+        case 28 { gg_emit_jump("continue", 3); }
+        case 29 {
+            gg_declare(ns[st], "nil", false);
+            var fv = gg_lookup(ns[st]);
+            var value = gg_func_value(ns[st], na[st]);
+            gg_line(fv["go"] + " = " + value);
+        }
+        case 32 { gg_switch(st); }
+        case 34 { gg_try(st); }
+        case 37 { for inner in nx[st] { gg_stmt(inner); } }
+    }
+}
+
+func gg_emit_return(val) {
+    var tries = GG_CTX["tries"];
+    if len(tries) > 0 {
+        tries[len(tries) - 1]["ret"] = true;
+        gg_line("return 1, " + val);
+        return;
+    }
+    if GG_CTX["main"] {
+        gg_line("return");
+        return;
+    }
+    gg_line("return " + val);
+}
+
+func gg_emit_jump(kind, code) {
+    var loops = GG_CTX["loops"];
+    var tries = GG_CTX["tries"];
+    if len(tries) > loops[len(loops) - 1] {          // boucle hors du try courant
+        var t = tries[len(tries) - 1];
+        if code == 2 { t["brk"] = true; } else { t["cont"] = true; }
+        gg_line("return " + str(code) + ", nil");
+        return;
+    }
+    gg_line(kind);
+}
+
+func gg_switch(st) {
+    GG_TMP = GG_TMP + 1;
+    var subj = "zs" + str(GG_TMP);
+    gg_set_line(gg_tracked(na[st]));
+    gg_line("{");
+    GG_INDENT = GG_INDENT + 1;
+    gg_line(subj + " := " + gg_expr(na[st]));
+    gg_line("_ = " + subj);
+    var deflt = -1;
+    var first = true;
+    for cs in nx[st] {
+        if len(nx[cs]) == 0 {
+            deflt = cs;
+        } else {
+            var conds = [];
+            for v in nx[cs] { conds = push(conds, "zrt.Truthy(zrt.Eq(" + subj + ", " + gg_expr(v) + "))"); }
+            var kw = "} else if";
+            if first {
+                kw = "if";
+                first = false;
+            }
+            gg_line(kw + " " + join(conds, " || ") + " {");
+            GG_INDENT = GG_INDENT + 1;
+            gg_block(nx[nb[cs]]);
+            GG_INDENT = GG_INDENT - 1;
+        }
+    }
+    if deflt >= 0 {
+        if first { gg_line("{"); } else { gg_line("} else {"); }
+        GG_INDENT = GG_INDENT + 1;
+        gg_block(nx[nb[deflt]]);
+        GG_INDENT = GG_INDENT - 1;
+        gg_line("}");
+    } else if !first {
+        gg_line("}");
+    }
+    GG_INDENT = GG_INDENT - 1;
+    gg_line("}");
+}
+
+func gg_try(st) {
+    GG_TMP = GG_TMP + 1;
+    var id = str(GG_TMP);
+    var info = map();
+    info["ret"] = false;
+    info["brk"] = false;
+    info["cont"] = false;
+    GG_CTX["tries"] = push(GG_CTX["tries"], info);
+    var saved_out = GG_OUT;
+    var saved_indent = GG_INDENT;
+    GG_OUT = [];
+    GG_INDENT = saved_indent + 1;
+    gg_block(nx[na[st]]);
+    gg_line("return 0, nil");
+    var body = join(GG_OUT, "");
+    GG_OUT = saved_out;
+    GG_INDENT = saved_indent;
+    var tries = GG_CTX["tries"];
+    GG_CTX["tries"] = slice(tries, 0, len(tries) - 1);
+
+    gg_line("{");
+    GG_INDENT = GG_INDENT + 1;
+    gg_line("zctl" + id + ", zrv" + id + ", zmsg" + id + ", zerr" + id + " := zrt.Try(func() (int, object.Object) {");
+    GG_OUT = push(GG_OUT, body);
+    gg_line("})");
+    gg_line("_, _ = zctl" + id + ", zrv" + id);
+    gg_line("if zerr" + id + " {");
+    GG_INDENT = GG_INDENT + 1;
+    gg_push();
+    if ns[st] != "" {
+        gg_declare(ns[st], "zrt.Str(zmsg" + id + ")", false);
+    } else {
+        gg_line("_ = zmsg" + id);
+    }
+    for inner in nx[nb[st]] { gg_stmt(inner); }
+    gg_pop();
+    GG_INDENT = GG_INDENT - 1;
+    if info["ret"] {
+        gg_line("} else if zctl" + id + " == 1 {");
+        GG_INDENT = GG_INDENT + 1;
+        gg_emit_return("zrv" + id);
+        GG_INDENT = GG_INDENT - 1;
+    }
+    if info["brk"] {
+        gg_line("} else if zctl" + id + " == 2 {");
+        GG_INDENT = GG_INDENT + 1;
+        gg_emit_jump("break", 2);
+        GG_INDENT = GG_INDENT - 1;
+    }
+    if info["cont"] {
+        gg_line("} else if zctl" + id + " == 3 {");
+        GG_INDENT = GG_INDENT + 1;
+        gg_emit_jump("continue", 3);
+        GG_INDENT = GG_INDENT - 1;
+    }
+    gg_line("}");
+    GG_INDENT = GG_INDENT - 1;
+    gg_line("}");
+}
+
+// --- expressions -------------------------------------------------------------
+func gg_exprs(list) {
+    var out = [];
+    for e in list { out = push(out, gg_expr(e)); }
+    return out;
+}
+
+func gg_expr(e) {
+    var k = nk[e];
+    if k >= 15 && k <= 19 {
+        var v = gg_lookup(ns[e]);
+        if v != NULL { return gg_read(v); }
+        return gg_builtin(ns[e]);                    // builtin utilisé comme valeur
+    }
+    var op = op_of(k);
+    if op > 0 {
+        var l = gg_expr(na[e]);
+        var r = gg_expr(nb[e]);
+        return "zrt." + GG_OPFN[op] + "(" + l + ", " + r + ")";
+    }
+    switch k {
+        case 1 {
+            var c = nv[e];
+            var t = type_of(c);
+            if t == "int" { return gg_constant("zrt.Int(" + str(c) + ")"); }
+            if t == "float" { return gg_constant("zrt.Float(" + str(c) + ")"); }
+            if t == "string" { return gg_constant("zrt.Str(" + go_quote(c) + ")"); }
+            if c { return "zrt.TRUE"; }
+            return "zrt.FALSE";
+        }
+        case 4 {
+            var la = gg_expr(na[e]);
+            var ra = gg_expr(nb[e]);
+            return "zrt.Bool(zrt.Truthy(" + la + ") && zrt.Truthy(" + ra + "))";
+        }
+        case 5 {
+            var lo = gg_expr(na[e]);
+            var ro = gg_expr(nb[e]);
+            return "zrt.Bool(zrt.Truthy(" + lo + ") || zrt.Truthy(" + ro + "))";
+        }
+        case 6 { return "zrt.Neg(" + gg_expr(na[e]) + ")"; }
+        case 7 { return "zrt.Not(" + gg_expr(na[e]) + ")"; }
+        case 11 { return "zrt.Array(" + join(gg_exprs(nx[e]), ", ") + ")"; }
+        case 9 {
+            var target = gg_expr(na[e]);
+            var idx = gg_expr(nb[e]);
+            return "zrt.Index(" + str(nl[e]) + ", " + target + ", " + idx + ")";
+        }
+        case 12 {
+            var inits = nx[e];
+            var names = [];
+            var vals = [];
+            var i = 0;
+            while i < len(inits) {
+                names = push(names, inits[i]);
+                vals = push(vals, gg_expr(inits[i + 1]));
+                i = i + 2;
+            }
+            var decl = gg_constant(go_strings(GG_STRUCTS[ns[e]]));
+            var order = gg_constant(go_strings(names));
+            var args = [go_quote(ns[e]), decl, order];
+            for v2 in vals { args = push(args, v2); }
+            return "zrt.NewStruct(" + join(args, ", ") + ")";
+        }
+        case 10 {
+            var tn = na[e];
+            if nk[tn] >= 15 && nk[tn] <= 19 && has(GG_ENUMS, ns[tn]) && gg_lookup(ns[tn]) == NULL {
+                return gg_constant("zrt.Str(" + go_quote(ns[e]) + ")");
+            }
+            return "zrt.Field(" + gg_expr(tn) + ", " + go_quote(ns[e]) + ")";
+        }
+        case 13 { return gg_func_value("", e); }
+        case 14 {
+            var bv = gg_lookup(ns[na[e]]);
+            var m = "false";
+            if nn[e] == 1 { m = "true"; }
+            return "zrt.Borrow(&" + bv["go"] + ", " + m + ")";
+        }
+        case 8 { return gg_call(e); }
+    }
+    return "zrt.NULL";
+}
+
+func gg_call(e) {
+    var name = ns[e];
+    var args = gg_exprs(nx[e]);
+    var v = gg_lookup(name);
+    if has(GG_TOPFUNCS, name) && v == GG_SCOPES[0][name] && !has(GG_ASSIGNED, name) {
+        var np = nn[na[GG_TOPFUNCS[name]]];
+        if len(args) != np {
+            return "zrt.ArityError(" + str(nl[e]) + ", " + go_quote(name) + ", " + str(np) + ", " + str(len(args)) + ")";
+        }
+        return "z_" + name + "(" + join(args, ", ") + ")";
+    }
+    if v != NULL {
+        var all = [str(nl[e]), go_quote(name), gg_read(v)];
+        for a in args { all = push(all, a); }
+        return "zrt.Call(" + join(all, ", ") + ")";
+    }
+    var allb = [str(nl[e]), gg_builtin(name)];
+    for a2 in args { allb = push(allb, a2); }
+    return "zrt.CallB(" + join(allb, ", ") + ")";
+}
+
+// --- programme complet --------------------------------------------------------
+func gen_go(programme) {
+    var top = flatten(programme);
+    gg_scan(top);
+    var globals = map();
+    GG_SCOPES = [globals];
+    var global_names = [];
+    for st in top {
+        if nk[st] == 20 {
+            if !has(globals, ns[st]) {
+                globals[ns[st]] = gg_var("v_" + ns[st], false);
+                global_names = push(global_names, ns[st]);
+            }
+        } else if nk[st] == 29 {
+            if !has(globals, ns[st]) { global_names = push(global_names, ns[st]); }
+            globals[ns[st]] = gg_var("v_" + ns[st], false);
+            GG_TOPFUNCS[ns[st]] = st;
+        }
+    }
+    // fonctions de premier niveau
+    GG_OUT = [];
+    GG_INDENT = 0;
+    for st in top { if nk[st] == 29 { gg_top_function(st); } }
+    var funcs = join(GG_OUT, "");
+    // programme principal
+    GG_OUT = [];
+    GG_INDENT = 1;
+    GG_CTX = gg_new_ctx(true);
+    gg_line("zrt.Run(func() {");
+    GG_INDENT = GG_INDENT + 1;
+    for st in top { if nk[st] != 29 { gg_stmt(st); } }
+    GG_INDENT = GG_INDENT - 1;
+    gg_line("})");
+    var main_code = join(GG_OUT, "");
+
+    var out = ["// Code généré par zix -go (mode dynamique). Ne pas modifier.\n",
+        "package main\n\nimport (\n\t\"hafizbkrcompiler/object\"\n\t\"hafizbkrcompiler/zrt\"\n)\n\n",
+        "var _ object.Object\n\n", join(GG_CONSTS, "")];
+    for b in sort(keys(GG_BUILTINS)) {
+        out = push(out, "var b_" + b + " = zrt.B(" + go_quote(b) + ")\n");
+    }
+    for g in global_names { out = push(out, "var v_" + g + " object.Object\n"); }
+    out = push(out, "\nfunc init() {\n");
+    for st in top {
+        if nk[st] == 29 {
+            var fnode = na[st];
+            var call_args = [];
+            var k = 0;
+            while k < len(nx[fnode]) {
+                call_args = push(call_args, "a[" + str(k) + "]");
+                k = k + 1;
+            }
+            out = push(out, "\tv_" + ns[st] + " = zrt.Func(" + go_quote(ns[st]) + ", " + go_strings(nx[fnode]) +
+                ", func(a []object.Object) object.Object { return z_" + ns[st] + "(" + join(call_args, ", ") + ") })\n");
+        }
+    }
+    out = push(out, "}\n\n");
+    out = push(out, funcs);
+    out = push(out, "func main() {\n");
+    out = push(out, main_code);
+    out = push(out, "}\n");
+    return join(out, "");
+}

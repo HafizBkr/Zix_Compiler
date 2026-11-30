@@ -1,0 +1,2 @@
+// Syntaxe : params non fermes
+func f(a, b { }

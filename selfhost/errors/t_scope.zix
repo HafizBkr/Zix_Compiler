@@ -1,0 +1,12 @@
+// Types : portées, définitions, return/break/continue mal placés.
+print(inconnu);
+x = 5;
+return 1;
+break;
+continue;
+func f() {
+    print(y);        // y est déclarée PLUS BAS : refusée (règle de l'hôte)
+    while true { break; }
+}
+var y = 2;
+var g = func() int { return 1; };

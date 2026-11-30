@@ -313,13 +313,18 @@ Zix partage un seul AST entre quatre backends d'exécution :
 | Commande | Backend | Caractéristique |
 |----------|---------|-----------------|
 | `zix prog.zix`      | Interpréteur (défaut) | langage complet + scripting |
-| `zix -vm prog.zix`  | Machine virtuelle (bytecode) | ≈ vitesse de Python |
-| `zix -go prog.zix`  | Transpileur Go | = vitesse de Go |
-| `zix -c prog.zix`   | Transpileur C | = vitesse de C |
+| `zix -vm prog.zix`  | Machine virtuelle (bytecode) | langage complet, 1,5× à 3× plus rapide |
+| `zix -go prog.zix`  | Transpileur Go (affiche le source) | vitesse native |
+| `zix -c prog.zix`   | Transpileur C (affiche le source) | vitesse native |
+| `zix -build prog.zix -o prog` | exécutable natif via Go | |
+| `zix -build -c prog.zix -o prog` | exécutable natif via gcc | |
 
-> Les fonctionnalités de scripting (stdlib, `float`, lambdas, `try`, `import`)
-> sont propres à l'interpréteur ; la VM et les transpileurs les rejettent
-> proprement.
+> Les quatre backends couvrent tout le langage, avec la même sémantique et le
+> même affichage que l'interpréteur. Différences connues du backend C :
+> expressions régulières POSIX (et non RE2 : `\d`, `\w`, `\s` sont traduits,
+> mais une alternative prend la correspondance la plus longue), majuscules /
+> minuscules Unicode limitées aux alphabets latin, grec et cyrillique, `https`
+> seulement si libcurl est installée.
 
 Autres options :
 
@@ -332,3 +337,4 @@ Autres options :
 | `zix -drops prog.zix`    | trace les libérations de mémoire |
 | `zix -bytecode prog.zix` | affiche le bytecode de la VM |
 | `zix -cpuprofile f.prof prog.zix` | profil CPU (à lire avec `go tool pprof`) |
+| `zix -dynamic -go` / `-c` / `-build` | force le mode dynamique des transpileurs |

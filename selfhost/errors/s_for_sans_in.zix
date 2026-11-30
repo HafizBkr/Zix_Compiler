@@ -1,0 +1,2 @@
+// Syntaxe : for sans in
+for x [1, 2] { }

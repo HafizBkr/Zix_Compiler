@@ -1,0 +1,962 @@
+package ctranspile
+
+// Mode DYNAMIQUE du transpileur C : il couvre TOUT le langage.
+//
+// Le C généré manipule des valeurs Zix (type V du runtime zrt.c, recopié en
+// tête du fichier) et reproduit la sémantique de l'interpréteur :
+//   - code en forme normale A : chaque sous-expression est calculée dans un
+//     temporaire, dans l'ordre (C ne fixe pas l'ordre d'évaluation des
+//     arguments, Zix évalue de gauche à droite) ;
+//   - closures : les lambdas et fonctions locales deviennent des fonctions C
+//     de premier niveau ; une variable capturée vit dans une cellule partagée ;
+//   - try / catch : setjmp / longjmp (les locales d'une fonction qui contient
+//     un try sont volatile, comme l'exige la norme C) ;
+//   - la ligne courante (messages d'erreur) est notée aux mêmes nœuds et au
+//     même moment que dans l'interpréteur ;
+//   - mémoire : ramasse-miettes conservatif du runtime.
+
+import (
+	_ "embed"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	"hafizbkrcompiler/ast"
+	"hafizbkrcompiler/compiler"
+	"hafizbkrcompiler/interp"
+)
+
+//go:embed zrt.c.in
+var runtimeC string
+
+type cvar struct {
+	access string // expression C (lvalue) qui désigne la valeur
+	ref    bool   // peut contenir un emprunt (lecture / écriture à travers)
+	fn     *cfn   // fonction propriétaire (nil : globale)
+	boxed  bool   // vit dans une cellule (capturée par une closure)
+	cname  string // nom de la variable C (locale) qui contient la valeur ou la cellule
+}
+
+type cloop struct{ tryDepth int }
+
+type cfn struct {
+	outer    *cfn
+	captured map[string]bool
+	free     []*cvar         // pour chaque cellule capturée : le symbole côté parent
+	freeSyms map[*cvar]*cvar // symbole d'origine -> symbole libre
+	tries    []int           // identifiants des try ouverts (dans cette fonction)
+	loops    []cloop
+	volatile bool // la fonction contient un try
+	isMain   bool
+}
+
+type cdyn struct {
+	out      *strings.Builder
+	indent   int
+	protos   strings.Builder
+	funcs    strings.Builder
+	statics  strings.Builder
+	consts   []string
+	constIdx map[string]int
+	globals  map[string]*cvar
+	nglobals int
+	structs  map[string]*ast.StructDeclaration
+	enums    map[string]bool
+	topFuncs map[string]*ast.FunctionDeclaration
+	assigned map[string]bool
+	scopes   []map[string]*cvar
+	fn       *cfn
+	tmp      int
+	errs     []string
+}
+
+// generateDynamic produit un programme C complet et autonome.
+func generateDynamic(prog *ast.Program) (string, []string) {
+	g := &cdyn{
+		constIdx: map[string]int{},
+		globals:  map[string]*cvar{},
+		structs:  map[string]*ast.StructDeclaration{},
+		enums:    map[string]bool{},
+		topFuncs: map[string]*ast.FunctionDeclaration{},
+		assigned: map[string]bool{},
+	}
+	g.scan(prog.Statements)
+	for _, name := range sortedNames(g.structs) {
+		fmt.Fprintf(&g.statics, "static const char *zsf_%s[] = {%s};\n", name, cStrings(g.structs[name].Fields))
+	}
+	// Globales : variables et fonctions de premier niveau (zg[i]).
+	addGlobal := func(name string) {
+		if g.globals[name] == nil {
+			g.globals[name] = &cvar{access: fmt.Sprintf("zg[%d]", g.nglobals)}
+			g.nglobals++
+		}
+	}
+	for _, s := range prog.Statements {
+		switch n := s.(type) {
+		case *ast.VariableDeclaration:
+			addGlobal(n.Name)
+		case *ast.FunctionDeclaration:
+			addGlobal(n.Name)
+			g.topFuncs[n.Name] = n
+		}
+	}
+	g.scopes = []map[string]*cvar{g.globals}
+
+	for _, s := range prog.Statements {
+		if fn, ok := s.(*ast.FunctionDeclaration); ok {
+			g.topFunction(fn)
+		}
+	}
+
+	var main strings.Builder
+	g.out, g.indent = &main, 1
+	g.fn = &cfn{isMain: true, freeSyms: map[*cvar]*cvar{},
+		captured: compiler.CapturedNames(nil, prog.Statements), volatile: hasTry(prog.Statements)}
+	for _, s := range prog.Statements {
+		if _, ok := s.(*ast.FunctionDeclaration); !ok {
+			g.stmt(s)
+		}
+	}
+
+	// Noms des paramètres des fonctions de premier niveau (avant d'écrire les
+	// déclarations statiques, qui les contiennent).
+	topParams := map[string]string{}
+	for _, s := range prog.Statements {
+		if fn, ok := s.(*ast.FunctionDeclaration); ok {
+			topParams[fn.Name] = g.paramArray(fn.Parameters)
+		}
+	}
+
+	var out strings.Builder
+	out.WriteString(runtimeC)
+	out.WriteString("\n/* ======== programme généré par zix -c (mode dynamique) ======== */\n")
+	fmt.Fprintf(&out, "static V zk[%d];\nstatic V zg[%d];\n", max1(len(g.consts)), max1(g.nglobals))
+	out.WriteString(g.statics.String())
+	out.WriteString(g.protos.String())
+	out.WriteString("\n")
+	out.WriteString(g.funcs.String())
+	out.WriteString("int main(int argc, char **argv) {\n")
+	out.WriteString("\tzrt_init(argc, argv, (char *)__builtin_frame_address(0) + 256);\n")
+	out.WriteString("\tzgc_root(zk, sizeof zk);\n\tzgc_root(zg, sizeof zg);\n")
+	for k, c := range g.consts {
+		fmt.Fprintf(&out, "\tzk[%d] = %s;\n", k, c)
+	}
+	for _, s := range prog.Statements {
+		if fn, ok := s.(*ast.FunctionDeclaration); ok {
+			fmt.Fprintf(&out, "\t%s = zr_func(%s, %d, %s, zw_%s, 0, NULL);\n", g.globals[fn.Name].access,
+				cQuote(fn.Name), len(fn.Parameters), topParams[fn.Name], fn.Name)
+		}
+	}
+	out.WriteString(main.String())
+	out.WriteString("\tfflush(stdout);\n\treturn 0;\n}\n")
+	return out.String(), g.errs
+}
+
+func max1(n int) int {
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+func sortedNames(m map[string]*ast.StructDeclaration) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j] < out[j-1]; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
+}
+
+// hasTry : la fonction (hors fonctions imbriquées) contient-elle un try ?
+func hasTry(stmts []ast.Statement) bool {
+	for _, s := range stmts {
+		switch n := s.(type) {
+		case *ast.TryStatement:
+			return true
+		case *ast.IfStatement:
+			if hasTry(n.Consequence.Statements) || (n.Alternative != nil && hasTry(n.Alternative.Statements)) {
+				return true
+			}
+		case *ast.WhileStatement:
+			if hasTry(n.Body.Statements) {
+				return true
+			}
+		case *ast.ForStatement:
+			if hasTry(n.Body.Statements) {
+				return true
+			}
+		case *ast.SwitchStatement:
+			for _, c := range n.Cases {
+				if hasTry(c.Body.Statements) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// scan relève structs, énums et noms réaffectés.
+func (g *cdyn) scan(stmts []ast.Statement) {
+	var walkS func([]ast.Statement)
+	var walkE func(ast.Expression)
+	walkE = func(e ast.Expression) {
+		switch n := e.(type) {
+		case *ast.FunctionLiteral:
+			walkS(n.Body.Statements)
+		case *ast.InfixExpression:
+			walkE(n.Left)
+			walkE(n.Right)
+		case *ast.PrefixExpression:
+			walkE(n.Right)
+		case *ast.CallExpression:
+			for _, a := range n.Arguments {
+				walkE(a)
+			}
+		case *ast.ArrayLiteral:
+			for _, a := range n.Elements {
+				walkE(a)
+			}
+		case *ast.IndexExpression:
+			walkE(n.Left)
+			walkE(n.Index)
+		case *ast.FieldAccess:
+			walkE(n.Target)
+		case *ast.StructLiteral:
+			for _, f := range n.Fields {
+				walkE(f.Value)
+			}
+		}
+	}
+	walkS = func(list []ast.Statement) {
+		for _, s := range list {
+			switch n := s.(type) {
+			case *ast.StructDeclaration:
+				g.structs[n.Name] = n
+			case *ast.EnumDeclaration:
+				g.enums[n.Name] = true
+			case *ast.AssignStatement:
+				g.assigned[n.Name] = true
+				walkE(n.Value)
+			case *ast.VariableDeclaration:
+				walkE(n.Value)
+			case *ast.ExpressionStatement:
+				walkE(n.Expression)
+			case *ast.ReturnStatement:
+				if n.Value != nil {
+					walkE(n.Value)
+				}
+			case *ast.FunctionDeclaration:
+				walkS(n.Body.Statements)
+			case *ast.IfStatement:
+				walkE(n.Condition)
+				walkS(n.Consequence.Statements)
+				if n.Alternative != nil {
+					walkS(n.Alternative.Statements)
+				}
+			case *ast.WhileStatement:
+				walkE(n.Condition)
+				walkS(n.Body.Statements)
+			case *ast.ForStatement:
+				walkE(n.Iterable)
+				walkS(n.Body.Statements)
+			case *ast.SwitchStatement:
+				walkE(n.Subject)
+				for _, c := range n.Cases {
+					for _, v := range c.Values {
+						walkE(v)
+					}
+					walkS(c.Body.Statements)
+				}
+			case *ast.TryStatement:
+				walkS(n.Body.Statements)
+				walkS(n.Handler.Statements)
+			case *ast.FieldAssignStatement:
+				walkE(n.Target)
+				walkE(n.Value)
+			case *ast.IndexAssignStatement:
+				walkE(n.Target)
+				walkE(n.Index)
+				walkE(n.Value)
+			}
+		}
+	}
+	walkS(stmts)
+}
+
+// --- émission ----------------------------------------------------------------
+
+func (g *cdyn) line(format string, args ...any) {
+	g.out.WriteString(strings.Repeat("\t", g.indent))
+	fmt.Fprintf(g.out, format, args...)
+	g.out.WriteByte('\n')
+}
+
+func (g *cdyn) errorf(format string, args ...any) {
+	g.errs = append(g.errs, fmt.Sprintf("C transpiler: "+format, args...))
+}
+
+func (g *cdyn) vtype() string {
+	if g.fn.volatile {
+		return "volatile V"
+	}
+	return "V"
+}
+
+// temp range une valeur dans un nouveau temporaire (ordre d'évaluation figé).
+func (g *cdyn) temp(cexpr string) string {
+	g.tmp++
+	name := fmt.Sprintf("t%d", g.tmp)
+	g.line("%s %s = %s;", g.vtype(), name, cexpr)
+	return name
+}
+
+// constant : valeur constante initialisée au démarrage (zk[i], racine du GC).
+func (g *cdyn) constant(init string) string {
+	if k, ok := g.constIdx[init]; ok {
+		return fmt.Sprintf("zk[%d]", k)
+	}
+	k := len(g.consts)
+	g.consts = append(g.consts, init)
+	g.constIdx[init] = k
+	return fmt.Sprintf("zk[%d]", k)
+}
+
+func (g *cdyn) setLine(line int) {
+	if line > 0 {
+		g.line("zline = %d;", line)
+	}
+}
+
+// cQuote : littéral de chaîne C exact (octets non imprimables en octal).
+func cQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '"' || c == '\\' || c == '?':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c >= 0x20 && c < 0x7f:
+			b.WriteByte(c)
+		default:
+			fmt.Fprintf(&b, "\\%03o", c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func cStrings(list []string) string {
+	q := make([]string, len(list))
+	for k, s := range list {
+		q[k] = cQuote(s)
+	}
+	if len(q) == 0 {
+		return "NULL"
+	}
+	return strings.Join(q, ", ")
+}
+
+// paramArray : tableau statique des noms de paramètres (affichage des fonctions).
+func (g *cdyn) paramArray(ps []*ast.Param) string {
+	if len(ps) == 0 {
+		return "NULL"
+	}
+	g.tmp++
+	name := fmt.Sprintf("zp_%d", g.tmp)
+	names := make([]string, len(ps))
+	for k, p := range ps {
+		names[k] = p.Name
+	}
+	fmt.Fprintf(&g.statics, "static const char *%s[] = {%s};\n", name, cStrings(names))
+	return name
+}
+
+// --- portées et variables ----------------------------------------------------
+
+func (g *cdyn) push() { g.scopes = append(g.scopes, map[string]*cvar{}) }
+func (g *cdyn) pop()  { g.scopes = g.scopes[:len(g.scopes)-1] }
+
+func (g *cdyn) lookup(name string) *cvar {
+	for k := len(g.scopes) - 1; k >= 0; k-- {
+		v, ok := g.scopes[k][name]
+		if !ok {
+			continue
+		}
+		if v.fn == nil || v.fn == g.fn {
+			return v
+		}
+		return g.capture(g.fn, v)
+	}
+	return nil
+}
+
+// capture rend une locale d'une fonction englobante accessible (cellule).
+func (g *cdyn) capture(fn *cfn, v *cvar) *cvar {
+	if v.fn == fn {
+		return v
+	}
+	if f, ok := fn.freeSyms[v]; ok {
+		return f
+	}
+	if !v.boxed {
+		g.errorf("internal: captured variable is not boxed (%s)", v.access)
+	}
+	parent := g.capture(fn.outer, v)
+	f := &cvar{access: fmt.Sprintf("self->free[%d]->v", len(fn.free)), ref: v.ref, fn: fn, boxed: true}
+	fn.free = append(fn.free, parent)
+	fn.freeSyms[v] = f
+	return f
+}
+
+// cellOf : la cellule d'une variable capturée, vue depuis la fonction courante.
+func cellOf(v *cvar) string {
+	if v.cname != "" {
+		return fmt.Sprintf("((ZCell *)%s.u.p)", v.cname)
+	}
+	return strings.TrimSuffix(v.access, "->v") // self->free[k]
+}
+
+func (g *cdyn) read(v *cvar) string {
+	if v.ref {
+		return "zr_deref(" + v.access + ")"
+	}
+	return v.access
+}
+
+func (g *cdyn) store(v *cvar, val, name string) {
+	if v.ref {
+		g.line("zr_store((V *)&%s, %s, %s);", v.access, val, cQuote(name))
+		return
+	}
+	g.line("%s = %s;", v.access, val)
+}
+
+// declare déclare name dans la portée courante (réaffectation si elle y existe).
+func (g *cdyn) declare(name, val string, ref bool) {
+	scope := g.scopes[len(g.scopes)-1]
+	if v, ok := scope[name]; ok {
+		v.ref = v.ref || ref
+		g.line("%s = %s;", v.access, val)
+		return
+	}
+	if len(g.scopes) == 1 { // premier niveau : globale
+		v := g.globals[name]
+		v.ref = v.ref || ref
+		scope[name] = v
+		g.line("%s = %s;", v.access, val)
+		return
+	}
+	g.tmp++
+	cname := fmt.Sprintf("v_%s_%d", name, g.tmp)
+	v := &cvar{access: cname, ref: ref, fn: g.fn, cname: cname}
+	if g.fn.captured[name] {
+		v.boxed = true
+		v.access = "ZC(" + cname + ")"
+		g.line("%s %s = zr_cell(%s);", g.vtype(), cname, val)
+	} else {
+		g.line("%s %s = %s;", g.vtype(), cname, val)
+	}
+	scope[name] = v
+}
+
+// --- fonctions ----------------------------------------------------------------
+
+// bindParams déclare les paramètres (copiés dans des locales, en cellule si
+// capturés) ; src(k) donne l'expression C du k-ième argument.
+func (g *cdyn) bindParams(ps []*ast.Param, src func(int) string) {
+	for k, p := range ps {
+		g.declare(p.Name, src(k), p.Ref || p.Type == "")
+	}
+}
+
+func (g *cdyn) topFunction(fn *ast.FunctionDeclaration) {
+	var b strings.Builder
+	params := make([]string, len(fn.Parameters))
+	for k, p := range fn.Parameters {
+		params[k] = "V p_" + p.Name
+	}
+	sig := strings.Join(params, ", ")
+	if sig == "" {
+		sig = "void"
+	}
+	fmt.Fprintf(&g.protos, "static V zt_%s(%s);\n", fn.Name, sig)
+	fmt.Fprintf(&g.protos, "static V zw_%s(ZFunc *self, V *a, int64_t n);\n", fn.Name)
+
+	saved := g.saveState()
+	g.out, g.indent = &b, 1
+	g.scopes = []map[string]*cvar{g.globals, {}}
+	g.fn = &cfn{freeSyms: map[*cvar]*cvar{}, captured: compiler.CapturedNames(paramNamesOf(fn.Parameters), fn.Body.Statements),
+		volatile: hasTry(fn.Body.Statements)}
+	g.bindParams(fn.Parameters, func(k int) string { return "p_" + fn.Parameters[k].Name })
+	for _, s := range fn.Body.Statements {
+		g.stmt(s)
+	}
+	g.line("return ZNIL;")
+	g.restoreState(saved)
+
+	fmt.Fprintf(&g.funcs, "static V zt_%s(%s) {\n%s}\n", fn.Name, sig, b.String())
+	args := make([]string, len(fn.Parameters))
+	for k := range fn.Parameters {
+		args[k] = fmt.Sprintf("a[%d]", k)
+	}
+	fmt.Fprintf(&g.funcs, "static V zw_%s(ZFunc *self, V *a, int64_t n) { (void)self; (void)n; return zt_%s(%s); }\n\n",
+		fn.Name, fn.Name, strings.Join(args, ", "))
+}
+
+func paramNamesOf(ps []*ast.Param) []string {
+	out := make([]string, len(ps))
+	for k, p := range ps {
+		out[k] = p.Name
+	}
+	return out
+}
+
+type cstate struct {
+	out    *strings.Builder
+	indent int
+	scopes []map[string]*cvar
+	fn     *cfn
+}
+
+func (g *cdyn) saveState() cstate { return cstate{g.out, g.indent, g.scopes, g.fn} }
+func (g *cdyn) restoreState(s cstate) {
+	g.out, g.indent, g.scopes, g.fn = s.out, s.indent, s.scopes, s.fn
+}
+
+// closure génère une fonction C (lambda ou fonction locale) et renvoie
+// l'expression qui crée la valeur fonction avec ses cellules capturées.
+func (g *cdyn) closure(name string, ps []*ast.Param, body *ast.BlockStatement) string {
+	g.tmp++
+	id := g.tmp
+	var b strings.Builder
+	saved := g.saveState()
+	g.out, g.indent = &b, 1
+	g.scopes = append(append([]map[string]*cvar{}, g.scopes...), map[string]*cvar{})
+	g.fn = &cfn{outer: saved.fn, freeSyms: map[*cvar]*cvar{},
+		captured: compiler.CapturedNames(paramNamesOf(ps), body.Statements), volatile: hasTry(body.Statements)}
+	fn := g.fn
+	g.bindParams(ps, func(k int) string { return fmt.Sprintf("a[%d]", k) })
+	for _, s := range body.Statements {
+		g.stmt(s)
+	}
+	g.line("return ZNIL;")
+	g.restoreState(saved)
+
+	fmt.Fprintf(&g.protos, "static V zl_%d(ZFunc *self, V *a, int64_t n);\n", id)
+	fmt.Fprintf(&g.funcs, "static V zl_%d(ZFunc *self, V *a, int64_t n) {\n\t(void)self; (void)a; (void)n;\n%s}\n\n", id, b.String())
+	cells := "NULL"
+	if len(fn.free) > 0 {
+		list := make([]string, len(fn.free))
+		for k, parent := range fn.free {
+			if p := g.lookupCapturedInCurrent(parent); p != "" {
+				list[k] = p
+			} else {
+				list[k] = cellOf(parent)
+			}
+		}
+		cells = "(ZCell *[]){" + strings.Join(list, ", ") + "}"
+	}
+	return fmt.Sprintf("zr_func(%s, %d, %s, zl_%d, %d, %s)", cQuote(name), len(ps), g.paramArray(ps), id, len(fn.free), cells)
+}
+
+// lookupCapturedInCurrent : la cellule d'un symbole parent, vue depuis la
+// fonction courante (locale en cellule ou variable libre de la closure).
+func (g *cdyn) lookupCapturedInCurrent(parent *cvar) string {
+	if parent.fn == g.fn {
+		return cellOf(parent)
+	}
+	return ""
+}
+
+// --- instructions ------------------------------------------------------------
+
+func (g *cdyn) block(stmts []ast.Statement) {
+	g.push()
+	for _, s := range stmts {
+		g.stmt(s)
+	}
+	g.pop()
+}
+
+// popTries : retire les gestionnaires des try ouverts depuis la profondeur depth.
+func (g *cdyn) popTries(depth int) {
+	if len(g.fn.tries) > depth {
+		g.line("zh_top = zh_%d.prev;", g.fn.tries[depth])
+	}
+}
+
+func (g *cdyn) stmt(s ast.Statement) {
+	switch n := s.(type) {
+	case *ast.VariableDeclaration:
+		g.setLine(n.Line)
+		val := g.expr(n.Value)
+		_, isBorrow := n.Value.(*ast.BorrowExpression)
+		g.declare(n.Name, val, isBorrow)
+	case *ast.AssignStatement:
+		g.setLine(n.Line)
+		val := g.expr(n.Value)
+		v := g.lookup(n.Name)
+		if v == nil {
+			g.errorf("undefined variable: %s", n.Name)
+			return
+		}
+		g.store(v, val, n.Name)
+	case *ast.ExpressionStatement:
+		g.expr(n.Expression)
+	case *ast.ReturnStatement:
+		val := "ZNIL"
+		if n.Value != nil {
+			val = g.expr(n.Value)
+		}
+		g.popTries(0)
+		if g.fn.isMain {
+			g.line("fflush(stdout); return 0;")
+		} else {
+			g.line("return %s;", val)
+		}
+	case *ast.IfStatement:
+		c := g.expr(n.Condition)
+		g.line("if (zr_truthy(%s)) {", c)
+		g.indent++
+		g.block(n.Consequence.Statements)
+		g.indent--
+		if n.Alternative != nil {
+			g.line("} else {")
+			g.indent++
+			g.block(n.Alternative.Statements)
+			g.indent--
+		}
+		g.line("}")
+	case *ast.WhileStatement:
+		g.setLine(n.Line)
+		g.line("for (;;) {")
+		g.indent++
+		g.fn.loops = append(g.fn.loops, cloop{tryDepth: len(g.fn.tries)})
+		c := g.expr(n.Condition)
+		g.line("if (!zr_truthy(%s)) break;", c)
+		g.block(n.Body.Statements)
+		g.fn.loops = g.fn.loops[:len(g.fn.loops)-1]
+		g.indent--
+		g.line("}")
+	case *ast.ForStatement:
+		g.setLine(n.Line)
+		it := g.expr(n.Iterable)
+		g.tmp++
+		id := g.tmp
+		g.line("{")
+		g.indent++
+		g.line("int64_t zn_%d; V *zit_%d = zr_iter(%s, &zn_%d);", id, id, it, id)
+		g.line("for (int64_t zi_%d = 0; zi_%d < zn_%d; zi_%d++) {", id, id, id, id)
+		g.indent++
+		g.fn.loops = append(g.fn.loops, cloop{tryDepth: len(g.fn.tries)})
+		g.push()
+		g.declare(n.Var, fmt.Sprintf("zit_%d[zi_%d]", id, id), false)
+		for _, st := range n.Body.Statements {
+			g.stmt(st)
+		}
+		g.pop()
+		g.fn.loops = g.fn.loops[:len(g.fn.loops)-1]
+		g.indent--
+		g.line("}")
+		g.indent--
+		g.line("}")
+	case *ast.BreakStatement, *ast.ContinueStatement:
+		if len(g.fn.loops) == 0 {
+			g.errorf("'break' or 'continue' outside a loop")
+			return
+		}
+		g.popTries(g.fn.loops[len(g.fn.loops)-1].tryDepth)
+		if _, ok := s.(*ast.BreakStatement); ok {
+			g.line("break;")
+		} else {
+			g.line("continue;")
+		}
+	case *ast.FunctionDeclaration:
+		boxed := g.fn.captured[n.Name]
+		if boxed {
+			g.declare(n.Name, "ZNIL", false) // cellule d'abord : récursion
+			v := g.scopes[len(g.scopes)-1][n.Name]
+			val := g.temp(g.closure(n.Name, n.Parameters, n.Body))
+			g.line("%s = %s;", v.access, val)
+		} else {
+			g.declare(n.Name, g.temp(g.closure(n.Name, n.Parameters, n.Body)), false)
+		}
+	case *ast.StructDeclaration, *ast.EnumDeclaration, *ast.ImportStatement:
+	case *ast.FieldAssignStatement:
+		g.setLine(n.Line)
+		t := g.expr(n.Target)
+		v := g.expr(n.Value)
+		g.line("zr_setfield(%s, %s, %s);", t, cQuote(n.Field), v)
+	case *ast.IndexAssignStatement:
+		g.setLine(n.Line)
+		t := g.expr(n.Target)
+		i := g.expr(n.Index)
+		v := g.expr(n.Value)
+		g.line("zr_setindex(%s, %s, %s);", t, i, v)
+	case *ast.SwitchStatement:
+		g.switchStmt(n)
+	case *ast.TryStatement:
+		g.tryStmt(n)
+	default:
+		g.errorf("unsupported statement: %T", s)
+	}
+}
+
+// switchStmt : le sujet est évalué une fois ; les valeurs des case sont
+// comparées dans l'ordre, jusqu'à la première égale ; pas de fallthrough.
+func (g *cdyn) switchStmt(n *ast.SwitchStatement) {
+	subj := g.expr(n.Subject)
+	g.tmp++
+	m := fmt.Sprintf("zm_%d", g.tmp)
+	g.line("{")
+	g.indent++
+	g.line("int %s = 0;", m)
+	for k, c := range n.Cases {
+		for _, v := range c.Values {
+			g.line("if (!%s) {", m)
+			g.indent++
+			val := g.expr(v)
+			g.line("if (zr_truthy(zr_eq(%s, %s))) %s = %d;", subj, val, m, k+1)
+			g.indent--
+			g.line("}")
+		}
+	}
+	first := true
+	for k, c := range n.Cases {
+		if len(c.Values) == 0 {
+			continue
+		}
+		kw := "} else if"
+		if first {
+			kw, first = "if", false
+		}
+		g.line("%s (%s == %d) {", kw, m, k+1)
+		g.indent++
+		g.block(c.Body.Statements)
+		g.indent--
+	}
+	for _, c := range n.Cases {
+		if len(c.Values) == 0 {
+			if first {
+				g.line("{")
+				first = false
+			} else {
+				g.line("} else {")
+			}
+			g.indent++
+			g.block(c.Body.Statements)
+			g.indent--
+			break
+		}
+	}
+	if !first {
+		g.line("}")
+	}
+	g.indent--
+	g.line("}")
+}
+
+func (g *cdyn) tryStmt(n *ast.TryStatement) {
+	g.tmp++
+	id := g.tmp
+	g.line("{")
+	g.indent++
+	g.line("ZHandler zh_%d; zh_%d.prev = zh_top; zh_top = &zh_%d;", id, id, id)
+	g.line("if (setjmp(zh_%d.jb) == 0) {", id)
+	g.indent++
+	g.fn.tries = append(g.fn.tries, id)
+	g.block(n.Body.Statements)
+	g.fn.tries = g.fn.tries[:len(g.fn.tries)-1]
+	g.line("zh_top = zh_%d.prev;", id)
+	g.indent--
+	g.line("} else {") // le gestionnaire a déjà été retiré par zthrow
+	g.indent++
+	g.push()
+	if n.ErrVar != "" {
+		g.declare(n.ErrVar, "zerr_msg", false)
+	}
+	for _, st := range n.Handler.Statements {
+		g.stmt(st)
+	}
+	g.pop()
+	g.indent--
+	g.line("}")
+	g.indent--
+	g.line("}")
+}
+
+// --- expressions (forme normale A) ---------------------------------------------
+
+var infixC = map[string]string{
+	"+": "zr_add", "-": "zr_sub", "*": "zr_mul", "/": "zr_div", "%": "zr_mod",
+	"==": "zr_eq", "!=": "zr_ne", "<": "zr_lt", "<=": "zr_le", ">": "zr_gt", ">=": "zr_ge",
+}
+
+// args évalue une liste d'expressions, dans l'ordre, en temporaires.
+func (g *cdyn) args(list []ast.Expression) (string, int) {
+	if len(list) == 0 {
+		return "NULL", 0
+	}
+	vals := make([]string, len(list))
+	for k, e := range list {
+		vals[k] = g.expr(e)
+	}
+	return "(V[]){" + strings.Join(vals, ", ") + "}", len(list)
+}
+
+func cFloat(f float64) string {
+	switch {
+	case math.IsInf(f, 1):
+		return "INFINITY"
+	case math.IsInf(f, -1):
+		return "-INFINITY"
+	case math.IsNaN(f):
+		return "NAN"
+	}
+	return strconv.FormatFloat(f, 'x', -1, 64)
+}
+
+// expr calcule e et renvoie une expression C sans effet de bord (temporaire
+// ou constante), les calculs ayant été émis avant, dans l'ordre.
+func (g *cdyn) expr(e ast.Expression) string {
+	switch n := e.(type) {
+	case *ast.IntegerLiteral:
+		return g.constant(fmt.Sprintf("zr_int(INT64_C(%d))", n.Value))
+	case *ast.FloatLiteral:
+		return g.constant("zr_float(" + cFloat(n.Value) + ")")
+	case *ast.StringLiteral:
+		return g.constant(fmt.Sprintf("zr_str_n(%s, %d)", cQuote(n.Value), len(n.Value)))
+	case *ast.BooleanLiteral:
+		if n.Value {
+			return "ZTRUE"
+		}
+		return "ZFALSE"
+	case *ast.Identifier:
+		if v := g.lookup(n.Name); v != nil {
+			return g.temp(g.read(v))
+		}
+		if interp.IsBuiltin(n.Name) {
+			return g.constant(fmt.Sprintf("zbuiltin_value(%s, zbi_%s)", cQuote(n.Name), n.Name))
+		}
+		g.errorf("undefined variable: %s", n.Name)
+		return "ZNIL"
+	case *ast.PrefixExpression:
+		r := g.expr(n.Right)
+		if n.Operator == "-" {
+			return g.temp("zr_neg(" + r + ")")
+		}
+		return g.temp("zr_not(" + r + ")")
+	case *ast.InfixExpression:
+		switch n.Operator {
+		case "&&", "||":
+			l := g.expr(n.Left)
+			g.tmp++
+			res := fmt.Sprintf("t%d", g.tmp)
+			if n.Operator == "&&" {
+				g.line("%s %s = ZFALSE;", g.vtype(), res)
+				g.line("if (zr_truthy(%s)) {", l)
+			} else {
+				g.line("%s %s = ZTRUE;", g.vtype(), res)
+				g.line("if (!zr_truthy(%s)) {", l)
+			}
+			g.indent++
+			r := g.expr(n.Right)
+			g.line("%s = zr_bool(zr_truthy(%s));", res, r)
+			g.indent--
+			g.line("}")
+			return res
+		}
+		l := g.expr(n.Left)
+		r := g.expr(n.Right)
+		return g.temp(fmt.Sprintf("%s(%s, %s)", infixC[n.Operator], l, r))
+	case *ast.ArrayLiteral:
+		list, cnt := g.args(n.Elements)
+		return g.temp(fmt.Sprintf("zr_array(%d, %s)", cnt, list))
+	case *ast.IndexExpression:
+		g.setLine(n.Line) // l'interpréteur fixe la ligne AVANT d'évaluer les opérandes
+		l := g.expr(n.Left)
+		i := g.expr(n.Index)
+		return g.temp(fmt.Sprintf("zr_index(%s, %s)", l, i))
+	case *ast.StructLiteral:
+		decl, ok := g.structs[n.Name]
+		if !ok {
+			g.errorf("unknown struct: %s", n.Name)
+			return "ZNIL"
+		}
+		vals := make([]string, len(n.Fields))
+		names := make([]string, len(n.Fields))
+		for k, f := range n.Fields {
+			vals[k] = g.expr(f.Value)
+			names[k] = cQuote(f.Name)
+		}
+		lit := "NULL"
+		vlist := "NULL"
+		if len(n.Fields) > 0 {
+			lit = "(const char *[]){" + strings.Join(names, ", ") + "}"
+			vlist = "(V[]){" + strings.Join(vals, ", ") + "}"
+		}
+		fields := fmt.Sprintf("zsf_%s", n.Name)
+		if len(decl.Fields) == 0 {
+			fields = "NULL"
+		}
+		return g.temp(fmt.Sprintf("zr_struct(%s, %d, %s, %d, %s, %s)", cQuote(n.Name), len(decl.Fields), fields, len(n.Fields), lit, vlist))
+	case *ast.FieldAccess:
+		if id, ok := n.Target.(*ast.Identifier); ok && g.enums[id.Name] && g.lookup(id.Name) == nil {
+			return g.constant(fmt.Sprintf("zr_str_n(%s, %d)", cQuote(n.Field), len(n.Field)))
+		}
+		t := g.expr(n.Target)
+		return g.temp(fmt.Sprintf("zr_field(%s, %s)", t, cQuote(n.Field)))
+	case *ast.FunctionLiteral:
+		return g.temp(g.closure("", n.Parameters, n.Body))
+	case *ast.BorrowExpression:
+		v := g.lookup(n.Name)
+		if v == nil {
+			g.errorf("undefined variable: %s", n.Name)
+			return "ZNIL"
+		}
+		mut := 0
+		if n.Mutable {
+			mut = 1
+		}
+		return g.temp(fmt.Sprintf("zr_borrow((V *)&%s, %d)", v.access, mut))
+	case *ast.CallExpression:
+		return g.call(n)
+	}
+	g.errorf("unsupported expression: %T", e)
+	return "ZNIL"
+}
+
+func (g *cdyn) call(n *ast.CallExpression) string {
+	g.setLine(n.Line) // l'appel fixe la ligne avant d'évaluer ses arguments
+	v := g.lookup(n.Callee)
+	if fn, ok := g.topFuncs[n.Callee]; ok && v == g.globals[n.Callee] && !g.assigned[n.Callee] {
+		if len(n.Arguments) != len(fn.Parameters) {
+			return g.temp(fmt.Sprintf("zr_arity_error(%s, %d, %d)", cQuote(n.Callee), len(fn.Parameters), len(n.Arguments)))
+		}
+		vals := make([]string, len(n.Arguments))
+		for k, a := range n.Arguments {
+			vals[k] = g.expr(a)
+		}
+		return g.temp(fmt.Sprintf("zt_%s(%s)", n.Callee, strings.Join(vals, ", ")))
+	}
+	if v != nil {
+		callee := g.temp(g.read(v))
+		list, cnt := g.args(n.Arguments)
+		return g.temp(fmt.Sprintf("zr_call(%s, %s, %d, %s)", cQuote(n.Callee), callee, cnt, list))
+	}
+	if interp.IsBuiltin(n.Callee) {
+		list, cnt := g.args(n.Arguments)
+		return g.temp(fmt.Sprintf("zbi_%s(NULL, %s, %d)", n.Callee, list, cnt))
+	}
+	g.errorf("undefined function: %s", n.Callee)
+	return "ZNIL"
+}

@@ -554,8 +554,17 @@ func TestPushAliasingSafety(t *testing.T) {
 		var i = 0;
 		while i < 100000 { big = push(big, i); i = i + 1; }
 		print(len(big), big[99999]);
+		// écrire dans le NOUVEAU tableau ne doit pas fuir dans l'ancien
+		var p1 = push(push([1, 2], 3), 4);
+		var p2 = push(p1, 5);
+		var p3 = push(p2, 6);
+		p3[0] = 70;             // préfixe partagé : détachement
+		p2[4] = 50;             // case propre à p2 : visible de p3 ? non (p3 détaché)
+		p3[5] = 60;             // case fraîche de p3 : gratuite
+		print(p1, p2, p3);
 	`
-	want := "[9, 2] [1, 2, 3] [1, 2, 4] [1, 2, 3, 5]\n100000 99999\n"
+	want := "[9, 2] [1, 2, 3] [1, 2, 4] [1, 2, 3, 5]\n100000 99999\n" +
+		"[1, 2, 3, 4] [1, 2, 3, 4, 50] [70, 2, 3, 4, 5, 60]\n"
 	if got := run(t, src); got != want {
 		t.Errorf("attendu %q, obtenu %q", want, got)
 	}
@@ -576,6 +585,14 @@ func TestGlobalLookupCache(t *testing.T) {
 		print(f());
 	`
 	if got := run(t, src); got != "1 5 2\n7 6\n99\n" {
+		t.Errorf("obtenu %q", got)
+	}
+}
+
+// Négation et abs sur les flottants (refusés jusqu'ici, au checker comme à
+// l'exécution).
+func TestNegativeFloats(t *testing.T) {
+	if got := run(t, `var x = -2.5; print(x, -x * 2, abs(-1.5), abs(-3), -(4));`); got != "-2.5 5 1.5 3 -4\n" {
 		t.Errorf("obtenu %q", got)
 	}
 }

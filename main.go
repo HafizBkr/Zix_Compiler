@@ -12,9 +12,12 @@ package main
 
 import (
 	"bufio"
+	"embed"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/pprof"
 	"strings"
@@ -33,6 +36,12 @@ import (
 	"hafizbkrcompiler/vm"
 )
 
+// runtimeFS : les sources du runtime des programmes compilés en Go, embarquées
+// dans le binaire zix pour que `zix -build` produise un exécutable autonome.
+//
+//go:embed go.mod ast/*.go object/*.go interp/*.go zrt/*.go
+var runtimeFS embed.FS
+
 func main() {
 	showTokens := flag.Bool("tokens", false, "print tokens and exit")
 	showAST := flag.Bool("ast", false, "print the AST and exit")
@@ -41,7 +50,10 @@ func main() {
 	useVM := flag.Bool("vm", false, "run via the compiled backend (bytecode + VM)")
 	showBytecode := flag.Bool("bytecode", false, "compile and print the bytecode, then exit")
 	emitGo := flag.Bool("go", false, "transpile to Go source and print it, then exit")
+	dynamic := flag.Bool("dynamic", false, "with -go / -c / -build: always use the dynamic mode")
 	emitC := flag.Bool("c", false, "transpile to C source and print it, then exit")
+	build := flag.Bool("build", false, "compile the program to a native executable (Go toolchain; with -c: a C compiler)")
+	outPath := flag.String("o", "", "output file for -build (default: program name)")
 	doFmt := flag.Bool("fmt", false, "reformat the source and print it, then exit")
 	cpuProfile := flag.String("cpuprofile", "", "write a CPU profile to this file")
 	flag.Parse()
@@ -66,6 +78,20 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cannot read %s: %v\n", filename, err)
 		os.Exit(1)
+	}
+
+	// -- zix -build prog.go : compile un programme Go déjà généré (par exemple
+	// par le compilateur écrit en Zix) avec le runtime embarqué.
+	if *build && strings.HasSuffix(filename, ".go") {
+		out := *outPath
+		if out == "" {
+			out = strings.TrimSuffix(filepath.Base(filename), ".go")
+		}
+		if err := buildExecutable(string(src), out); err != nil {
+			fmt.Fprintf(os.Stderr, "build: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	// -- Formateur : reparse puis réaffiche à partir de l'AST --------------
@@ -133,8 +159,48 @@ func main() {
 	}
 
 	// -- Backends natifs : transpilation vers Go ou C (optionnel) ----------
+	generate := transpile.Generate
+	if *dynamic {
+		generate = transpile.GenerateDynamic
+	}
+	if *build && *emitC {
+		cgen := ctranspile.Generate
+		if *dynamic {
+			cgen = ctranspile.GenerateDynamic
+		}
+		src, errs := cgen(program)
+		if len(errs) > 0 {
+			reportErrors("C transpiler errors", errs)
+			os.Exit(1)
+		}
+		out := *outPath
+		if out == "" {
+			out = strings.TrimSuffix(filepath.Base(filename), filepath.Ext(filename))
+		}
+		if err := buildCExecutable(src, out); err != nil {
+			fmt.Fprintf(os.Stderr, "build: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *build {
+		src, errs := generate(program)
+		if len(errs) > 0 {
+			reportErrors("Transpiler errors", errs)
+			os.Exit(1)
+		}
+		out := *outPath
+		if out == "" {
+			out = strings.TrimSuffix(filepath.Base(filename), filepath.Ext(filename))
+		}
+		if err := buildExecutable(src, out); err != nil {
+			fmt.Fprintf(os.Stderr, "build: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *emitGo {
-		src, errs := transpile.Generate(program)
+		src, errs := generate(program)
 		if len(errs) > 0 {
 			reportErrors("Transpiler errors", errs)
 			os.Exit(1)
@@ -143,7 +209,11 @@ func main() {
 		return
 	}
 	if *emitC {
-		src, errs := ctranspile.Generate(program)
+		cgen := ctranspile.Generate
+		if *dynamic {
+			cgen = ctranspile.GenerateDynamic
+		}
+		src, errs := cgen(program)
 		if len(errs) > 0 {
 			reportErrors("C transpiler errors", errs)
 			os.Exit(1)
@@ -173,10 +243,13 @@ func main() {
 		}
 
 		machine := vm.New(bc)
+		machine.Args = flag.Args()[1:]
+		machine.BeforeExit = pprof.StopCPUProfile
 		err := machine.Run()
 		fmt.Print(machine.Output())
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "VM error: %v\n", err)
+			fmt.Fprintf(os.Stderr, "%v\n", err) // même format que l'interpréteur
+			pprof.StopCPUProfile()
 			os.Exit(1)
 		}
 		return
@@ -185,7 +258,8 @@ func main() {
 	// -- Étape 5 : exécution (interpréteur, backend par défaut) ------------
 	machine := interp.New()
 	machine.TraceDrops = *showDrops
-	machine.Args = flag.Args()[1:] // arguments après le nom du script
+	machine.Args = flag.Args()[1:]            // arguments après le nom du script
+	machine.BeforeExit = pprof.StopCPUProfile // exit() ne doit pas perdre le profil
 	result := machine.Run(program)
 	fmt.Print(machine.Output())
 	if errObj, ok := result.(*object.Error); ok {
@@ -193,6 +267,74 @@ func main() {
 		pprof.StopCPUProfile()
 		os.Exit(1)
 	}
+}
+
+// buildExecutable compile un programme Go généré en exécutable autonome : le
+// runtime embarqué est écrit à côté dans un module temporaire, puis go build.
+func buildExecutable(goSrc, out string) error {
+	if _, err := exec.LookPath("go"); err != nil {
+		return fmt.Errorf("the Go toolchain is required (go not found in PATH)")
+	}
+	absOut, err := filepath.Abs(out)
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "zix-build-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	err = fs.WalkDir(runtimeFS, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		data, err := runtimeFS.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(goSrc), 0o644); err != nil {
+		return err
+	}
+	cmd := exec.Command("go", "build", "-o", absOut, ".")
+	cmd.Dir = dir
+	if msg, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("go build failed: %v\n%s", err, msg)
+	}
+	return nil
+}
+
+// buildCExecutable compile un programme C généré (runtime inclus) avec gcc.
+func buildCExecutable(cSrc, out string) error {
+	cc := os.Getenv("CC")
+	if cc == "" {
+		cc = "gcc"
+	}
+	if _, err := exec.LookPath(cc); err != nil {
+		return fmt.Errorf("a C compiler is required (%s not found in PATH)", cc)
+	}
+	dir, err := os.MkdirTemp("", "zix-cbuild-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, "prog.c")
+	if err := os.WriteFile(file, []byte(cSrc), 0o644); err != nil {
+		return err
+	}
+	cmd := exec.Command(cc, "-std=gnu11", "-O2", "-w", "-o", out, file, "-lm", "-ldl")
+	if msg, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s failed: %v\n%s", cc, err, msg)
+	}
+	return nil
 }
 
 // collectStructNames scanne lexicalement un fichier (et ses imports) pour

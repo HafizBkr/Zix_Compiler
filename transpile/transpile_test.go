@@ -29,11 +29,21 @@ func TestGeneratesValidStructure(t *testing.T) {
 	}
 }
 
-func TestUnresolvableEmptyArrayReportsError(t *testing.T) {
-	// Tableau vide jamais rempli : type d'élément inconnu -> erreur claire.
-	_, errs := gen(t, `var x = []; print(len(x));`)
-	if len(errs) == 0 {
-		t.Errorf("expected an error for an empty array with no inferable element type")
+// Ce que le mode typé ne sait pas traduire passe en mode dynamique : un
+// tableau vide jamais rempli (type d'élément inconnu) est désormais accepté.
+func TestUntypableProgramUsesDynamicMode(t *testing.T) {
+	code, errs := gen(t, `var x = []; print(len(x), x);`)
+	if len(errs) > 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	if !strings.Contains(code, "mode dynamique") {
+		t.Errorf("expected the dynamic mode\n%s", code)
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go toolchain not found")
+	}
+	if got := runGo(t, `var x = []; print(len(x), x);`); got != "0 []" {
+		t.Errorf("expected \"0 []\", got %q", got)
 	}
 }
 
@@ -128,7 +138,15 @@ func runGo(t *testing.T, src string) string {
 	if len(errs) > 0 {
 		t.Fatalf("transpile errors: %v", errs)
 	}
-	dir := t.TempDir()
+	// Dans le module : le mode dynamique importe le runtime (zrt, object).
+	if err := os.MkdirAll("../bench/_build", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp("../bench/_build", "gotest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	f := filepath.Join(dir, "main.go")
 	if err := os.WriteFile(f, []byte(code), 0o644); err != nil {
 		t.Fatal(err)
@@ -161,7 +179,15 @@ func TestEndToEnd(t *testing.T) {
 	if len(errs) > 0 {
 		t.Fatalf("transpile errors: %v", errs)
 	}
-	dir := t.TempDir()
+	// Dans le module : le mode dynamique importe le runtime (zrt, object).
+	if err := os.MkdirAll("../bench/_build", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp("../bench/_build", "gotest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	f := filepath.Join(dir, "main.go")
 	if err := os.WriteFile(f, []byte(code), 0o644); err != nil {
 		t.Fatal(err)

@@ -79,6 +79,13 @@ type Interpreter struct {
 
 	// Args : arguments passés au script (builtin cli_args).
 	Args []string
+	// BeforeExit (optionnel) est appelé par le builtin exit() juste avant de
+	// terminer le processus (ex. pour écrire un profil CPU).
+	BeforeExit func()
+	// ExitFunc (optionnel) remplace la fin du processus par exit() : elle ne doit
+	// pas revenir (les tests l'utilisent pour arrêter proprement le programme,
+	// la sortie restant dans le tampon).
+	ExitFunc func(code int)
 }
 
 // New crée un interpréteur. La sortie de `print` est capturée dans un buffer
@@ -204,10 +211,7 @@ func builtinLen(args ...object.Object) object.Object {
 	}
 	switch a := args[0].(type) {
 	case *object.String:
-		if a.IsASCII() {
-			return makeInt(int64(len(a.Value)))
-		}
-		return makeInt(int64(len([]rune(a.Value))))
+		return makeInt(int64(a.Len()))
 	case *object.Array:
 		return makeInt(int64(len(a.Elements)))
 	case *object.Map:
@@ -236,7 +240,7 @@ func builtinSlice(args ...object.Object) object.Object {
 			}
 			return &object.String{Value: v.Value[a:b]}
 		}
-		r := []rune(v.Value)
+		r := v.Runes()
 		a, b := clamp(start.Value, len(r)), clamp(end.Value, len(r))
 		if a > b {
 			a = b
@@ -526,14 +530,16 @@ func builtinAbs(args ...object.Object) object.Object {
 	if len(args) != 1 {
 		return newError("abs expects 1 argument")
 	}
-	n, ok := args[0].(*object.Integer)
-	if !ok {
-		return newError("abs expects an integer, got %s", args[0].Type())
+	switch n := args[0].(type) {
+	case *object.Integer:
+		if n.Value < 0 {
+			return makeInt(-n.Value)
+		}
+		return n
+	case *object.Float:
+		return &object.Float{Value: math.Abs(n.Value)}
 	}
-	if n.Value < 0 {
-		return makeInt(-n.Value)
-	}
-	return n
+	return newError("abs expects a number, got %s", args[0].Type())
 }
 
 // builtinMinMax fabrique min/max (variadiques, au moins 1 argument entier).
@@ -774,8 +780,14 @@ func (i *Interpreter) builtinExit(args ...object.Object) object.Object {
 			code = int(n.Value)
 		}
 	}
+	if i.ExitFunc != nil {
+		i.ExitFunc(code) // ne revient pas
+	}
 	os.Stdout.WriteString(i.out.String())
 	i.out.Reset()
+	if i.BeforeExit != nil {
+		i.BeforeExit()
+	}
 	os.Exit(code)
 	return NULL
 }
@@ -948,7 +960,8 @@ func builtinTypeOf(args ...object.Object) object.Object {
 		name = "map"
 	case *object.Struct:
 		name = "struct"
-	case *object.Function, *object.Builtin:
+	case *object.Function, *object.Builtin, *object.CompiledFunction, *object.Closure,
+		*object.NativeFunction:
 		name = "func"
 	}
 	return &object.String{Value: name}
@@ -1812,6 +1825,12 @@ func (i *Interpreter) evalIndexAssign(n *ast.IndexAssignStatement, env *object.E
 	if isError(val) {
 		return val
 	}
+	return SetIndex(target, idx, val)
+}
+
+// SetIndex exécute `target[idx] = val` (tableau ou map) ; renvoie NULL ou une
+// erreur. Partagé avec la VM (même sémantique, mêmes messages).
+func SetIndex(target, idx, val object.Object) object.Object {
 	switch t := target.(type) {
 	case *object.Array:
 		k, ok := idx.(*object.Integer)
@@ -1821,7 +1840,7 @@ func (i *Interpreter) evalIndexAssign(n *ast.IndexAssignStatement, env *object.E
 		if k.Value < 0 || k.Value >= int64(len(t.Elements)) {
 			return newError("index out of bounds: %d (size %d)", k.Value, len(t.Elements))
 		}
-		t.Detach()
+		t.DetachFor(int(k.Value))
 		t.Elements[k.Value] = val
 	case *object.Map:
 		k, ok := idx.(*object.String)
@@ -1912,17 +1931,11 @@ func evalIndex(left, index object.Object) object.Object {
 		}
 		return l.Elements[idx.Value]
 	case *object.String:
-		if l.IsASCII() {
-			if idx.Value < 0 || idx.Value >= int64(len(l.Value)) {
-				return newError("index out of bounds: %d (length %d)", idx.Value, len(l.Value))
-			}
-			return object.ASCIIChar(l.Value[idx.Value])
+		n := l.Len()
+		if idx.Value < 0 || idx.Value >= int64(n) {
+			return newError("index out of bounds: %d (length %d)", idx.Value, n)
 		}
-		runes := []rune(l.Value)
-		if idx.Value < 0 || idx.Value >= int64(len(runes)) {
-			return newError("index out of bounds: %d (length %d)", idx.Value, len(runes))
-		}
-		return &object.String{Value: string(runes[idx.Value])}
+		return l.CharAt(int(idx.Value))
 	default:
 		return newError("cannot index %s", left.Type())
 	}
@@ -2011,11 +2024,13 @@ func (i *Interpreter) evalCall(n *ast.CallExpression, env *object.Environment) o
 func (i *Interpreter) evalPrefix(op string, right object.Object) object.Object {
 	switch op {
 	case "-":
-		n, ok := right.(*object.Integer)
-		if !ok {
-			return newError("invalid unary operator '-' on %s", right.Type())
+		switch n := right.(type) {
+		case *object.Integer:
+			return makeInt(-n.Value)
+		case *object.Float:
+			return &object.Float{Value: -n.Value}
 		}
-		return makeInt(-n.Value)
+		return newError("invalid unary operator '-' on %s", right.Type())
 	case "!":
 		return boolToObj(!isTruthy(right))
 	default:
@@ -2176,3 +2191,54 @@ func newError(format string, args ...any) *object.Error {
 	}
 	return &object.Error{Message: msg}
 }
+
+// ---------------------------------------------------------------------------
+// Sémantique partagée avec la VM
+// ---------------------------------------------------------------------------
+//
+// La VM bytecode garde ses propres chemins rapides (entiers, tableaux) et
+// délègue tout le reste ici : un seul endroit définit ce que font les
+// opérateurs et la bibliothèque standard, quel que soit le moteur d'exécution.
+
+// Infix applique un opérateur binaire (+ - * / % == != < > <= >=).
+func Infix(op string, left, right object.Object) object.Object {
+	var i *Interpreter // evalInfix n'utilise aucun état de l'interpréteur
+	return i.evalInfix(op, left, right)
+}
+
+// Prefix applique un opérateur unaire (- ou !).
+func Prefix(op string, right object.Object) object.Object {
+	var i *Interpreter
+	return i.evalPrefix(op, right)
+}
+
+// Index lit target[idx] (tableau, chaîne, map).
+func Index(target, idx object.Object) object.Object { return evalIndex(target, idx) }
+
+// IsTruthy : vérité d'une valeur dans une condition.
+func IsTruthy(o object.Object) bool { return isTruthy(o) }
+
+// ResetLine efface la ligne courante : les erreurs créées ensuite (par les
+// builtins appelés depuis la VM) ne portent pas de préfixe « line N: », que
+// la VM ajoute elle-même à partir de sa table des lignes.
+func ResetLine() { curLine = 0 }
+
+// Builtin renvoie la fonction native de ce nom.
+func (i *Interpreter) Builtin(name string) (*object.Builtin, bool) {
+	b, ok := i.builtins[name]
+	return b, ok
+}
+
+// IsBuiltin indique si name est une fonction de la bibliothèque standard.
+func IsBuiltin(name string) bool {
+	_, ok := builtinNames[name]
+	return ok
+}
+
+var builtinNames = func() map[string]bool {
+	m := map[string]bool{}
+	for name := range New().builtins {
+		m[name] = true
+	}
+	return m
+}()

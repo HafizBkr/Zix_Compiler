@@ -1,0 +1,10 @@
+// Types : appels.
+func deux(a int, b int) int { return a + b; }
+print(len(1, 2));
+print(nulle_part(1));
+var n = 3;
+n(1);
+print(deux(1));
+var lam = func(x int) int { return x; };
+print(lam(1, 2, 3));
+print(min(1, 2, 3), format("{}", 1));

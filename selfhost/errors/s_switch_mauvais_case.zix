@@ -1,0 +1,4 @@
+// Syntaxe : switch mauvais case
+switch 1 {
+    foo { }
+}

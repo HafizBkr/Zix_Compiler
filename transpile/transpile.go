@@ -29,8 +29,27 @@ type Transpiler struct {
 	refParams   map[string]bool                   // paramètres référence (pointeurs Go) à déréférencer
 }
 
-// Generate renvoie le source Go et la liste d'erreurs (vide si tout va bien).
+// Generate renvoie le source Go d'un programme et la liste d'erreurs.
+//
+// Deux modes : le mode TYPÉ (Go natif, int64/string : la vitesse de Go) pour
+// les programmes qu'il traduit exactement, et le mode DYNAMIQUE (valeurs Zix +
+// runtime zrt) pour tout le reste. Le résultat a toujours la sémantique de
+// l'interpréteur.
 func Generate(prog *ast.Program) (string, []string) {
+	if typedSafe(prog) {
+		return generateTyped(prog)
+	}
+	return generateDynamic(prog)
+}
+
+// GenerateDynamic force le mode dynamique (tests, comparaisons).
+func GenerateDynamic(prog *ast.Program) (string, []string) { return generateDynamic(prog) }
+
+// typedSafe : le mode typé est réservé aux programmes qu'il traduit à
+// l'identique (pour l'instant : aucun ; voir typed_safe.go).
+var typedSafe = func(prog *ast.Program) bool { return false }
+
+func generateTyped(prog *ast.Program) (string, []string) {
 	t := &Transpiler{
 		structs:    map[string]*ast.StructDeclaration{},
 		fieldTypes: map[string]map[string]string{},
@@ -454,6 +473,7 @@ func (t *Transpiler) genStmt(s ast.Statement, depth int) {
 		}
 		t.scope()[n.Name] = t.inferType(n.Value)
 		t.line(depth, n.Name+" := "+t.genExpr(n.Value))
+		t.line(depth, "_ = "+n.Name) // Go refuse une variable déclarée mais inutilisée
 	case *ast.AssignStatement:
 		if t.refParams[n.Name] { // écriture à travers la référence mutable
 			t.line(depth, "*"+n.Name+" = "+t.genExpr(n.Value))

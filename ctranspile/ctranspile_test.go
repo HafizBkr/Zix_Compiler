@@ -29,9 +29,35 @@ func TestGeneratesC(t *testing.T) {
 	}
 }
 
-func TestUnsupportedReportsError(t *testing.T) {
-	if _, errs := cgen(t, `struct P { x, y }`); len(errs) == 0 {
-		t.Errorf("expected an error for an unsupported feature (struct)")
+// Ce que le mode typé ne couvre pas (ici une struct) passe en mode dynamique,
+// qui couvre tout le langage : le programme compile et s'exécute.
+func TestStructUsesDynamicMode(t *testing.T) {
+	gcc, err := exec.LookPath("gcc")
+	if err != nil {
+		t.Skip("gcc not found")
+	}
+	code, errs := cgen(t, `struct P { x, y } var p = P{x: 1, y: 2}; p.y = 5; print(p, p.x + p.y);`)
+	if len(errs) > 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	if !strings.Contains(code, "mode dynamique") {
+		t.Fatal("expected the dynamic mode")
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "p.c")
+	if err := os.WriteFile(src, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "p")
+	if out, err := exec.Command(gcc, "-std=gnu11", "-O2", "-w", "-o", bin, src, "-lm", "-ldl").CombinedOutput(); err != nil {
+		t.Fatalf("gcc: %v\n%s", err, out)
+	}
+	out, err := exec.Command(bin).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); got != "P{x: 1, y: 5} 6\n" {
+		t.Errorf("got %q", got)
 	}
 }
 

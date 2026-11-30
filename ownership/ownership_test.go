@@ -205,3 +205,38 @@ func TestSwitchBranchesAreExclusive(t *testing.T) {
 		t.Fatal("usage après move dans une branche non détecté")
 	}
 }
+
+// Retour anticipé : les moves d'une branche qui se termine par `return` ne
+// sont pas visibles après le if / switch (la fonction est déjà sortie).
+func TestEarlyReturnBranchDoesNotLeakMoves(t *testing.T) {
+	wantOK(t, `
+		func choisir(s string, c bool) string {
+			if c { return s; }
+			return s;
+		}
+		func trier(s string, k int) string {
+			switch k {
+				case 1 { return s; }
+				default { print("autre"); }
+			}
+			return s;
+		}
+	`)
+	// Sans return, le move se voit toujours après le if.
+	wantError(t, `
+		func prend(v string) { print(v); }
+		var s = "x";
+		var c = true;
+		if c { prend(s); }
+		print(s);
+	`, "use of 's' after it was moved")
+	// break n'est PAS un retour : on sort de la boucle avec s déplacée.
+	wantError(t, `
+		func prend(v string) { print(v); }
+		var s = "x";
+		while true {
+			if true { prend(s); break; }
+		}
+		print(s);
+	`, "moved inside a loop")
+}

@@ -1,0 +1,1542 @@
+/* ======================================================================
+ * zrt.c — runtime des programmes Zix compilés en C (zix -c, mode dynamique)
+ *
+ * Ce fichier est recopié en tête de chaque programme généré : le résultat est
+ * un unique fichier C autonome (gcc -O2 prog.c -lm -ldl). Il reproduit la
+ * sémantique de l'interpréteur de référence : valeurs, opérateurs, affichage
+ * (jusqu'au format des flottants), messages d'erreur et bibliothèque standard.
+ *
+ * Mémoire : ramasse-miettes conservatif « mark and sweep » (pile, registres et
+ * racines déclarées sont parcourus à la recherche de pointeurs vers le tas),
+ * comme le fait Boehm GC, sans dépendance externe.
+ * ====================================================================== */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#include <stdarg.h>
+#include <setjmp.h>
+#include <math.h>
+#include <time.h>
+#include <errno.h>
+#include <regex.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <netdb.h>
+#include <sys/socket.h>
+#include <dlfcn.h>
+
+/* ---------------------------------------------------------------- valeurs */
+typedef enum { ZNULL, ZBOOL, ZINT, ZFLOAT, ZSTR, ZARR, ZMAP, ZSTRUCT, ZFUNC, ZPTR, ZCELL } ZTag;
+typedef struct V { ZTag t; union { int64_t i; double f; void *p; } u; } V;
+
+typedef struct ZStr { int64_t len, nr; int64_t *off; int8_t ascii; char s[]; } ZStr;
+typedef struct ZArr { int64_t len, cap, shared; V *items; int extended; } ZArr;
+typedef struct ZMap { int64_t n, cap, icap; ZStr **keys; V *vals; int64_t *idx; } ZMap;
+typedef struct ZStruct { const char *name; int64_t n; const char **fields; V *vals; } ZStruct;
+typedef struct ZCell { V v; } ZCell;
+struct ZFunc;
+typedef V (*ZFn)(struct ZFunc *self, V *args, int64_t argc);
+typedef struct ZFunc {
+    const char *name; int64_t np; const char **params; ZFn fn;
+    int64_t nfree; ZCell **free; int builtin;
+} ZFunc;
+typedef struct ZPtr { V *slot; int mut; } ZPtr;
+
+static const V ZNIL = {ZNULL, {0}};
+static const V ZTRUE = {ZBOOL, {1}};
+static const V ZFALSE = {ZBOOL, {0}};
+
+static int zline = 0;                     /* ligne courante (messages d'erreur) */
+
+/* ------------------------------------------------- ramasse-miettes (GC) */
+enum { KRAW = 0, KSCAN = 1, KSTR = 2 };   /* contenu : sans pointeurs / à parcourir / chaîne */
+#define ZPAGE ((size_t)1 << 16)
+typedef struct ZPage {
+    char *base; size_t osize; int64_t nobj;
+    uint8_t *used, *mark, *kind; void *freelist; struct ZPage *next;
+} ZPage;
+typedef struct ZLarge { char *p; size_t size; uint8_t mark, kind; } ZLarge;
+
+static const size_t zclasses[] = {16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048, 4096, 8192};
+#define ZNCLASS ((int)(sizeof zclasses / sizeof zclasses[0]))
+static ZPage *zpages_by_class[ZNCLASS];
+static ZPage **zpage_tab; static size_t zpage_cap, zpage_count;   /* table de hachage des pages */
+static ZLarge *zlarge; static size_t zlarge_n, zlarge_cap;          /* gros objets, triés */
+static char *zstack_base;
+typedef struct { void *p; size_t n; } ZRoot;
+static ZRoot zroots[64]; static int zroot_n;
+static size_t zgc_allocated, zgc_threshold = (size_t)8 << 20, zgc_live;
+static void **zmark_stack; static size_t zmark_n, zmark_cap;
+
+static void zgc_root(void *p, size_t n) { zroots[zroot_n].p = p; zroots[zroot_n].n = n; zroot_n++; }
+
+static size_t zphash(uintptr_t base) { return (size_t)((base >> 16) * 11400714819323198485ull); }
+static void zpage_insert(ZPage *pg);
+static void zpage_grow(void) {
+    ZPage **old = zpage_tab; size_t oldcap = zpage_cap;
+    zpage_cap = zpage_cap ? zpage_cap * 2 : 256;
+    zpage_tab = calloc(zpage_cap, sizeof *zpage_tab);
+    zpage_count = 0;
+    for (size_t i = 0; i < oldcap; i++) if (old[i]) zpage_insert(old[i]);
+    free(old);
+}
+static void zpage_insert(ZPage *pg) {
+    if ((zpage_count + 1) * 2 > zpage_cap) zpage_grow();
+    size_t h = zphash((uintptr_t)pg->base) & (zpage_cap - 1);
+    while (zpage_tab[h]) h = (h + 1) & (zpage_cap - 1);
+    zpage_tab[h] = pg; zpage_count++;
+}
+static ZPage *zpage_find(uintptr_t base) {
+    if (!zpage_cap) return NULL;
+    size_t h = zphash(base) & (zpage_cap - 1);
+    while (zpage_tab[h]) {
+        if ((uintptr_t)zpage_tab[h]->base == base) return zpage_tab[h];
+        h = (h + 1) & (zpage_cap - 1);
+    }
+    return NULL;
+}
+
+static void zmark_push(void *p) {
+    if (zmark_n == zmark_cap) {
+        zmark_cap = zmark_cap ? zmark_cap * 2 : 4096;
+        zmark_stack = realloc(zmark_stack, zmark_cap * sizeof *zmark_stack);
+    }
+    zmark_stack[zmark_n++] = p;
+}
+
+/* Marque l'objet contenant l'adresse w, s'il y en a un (pointeurs intérieurs acceptés). */
+static void zmark_word(uintptr_t w) {
+    ZPage *pg = zpage_find(w & ~(uintptr_t)(ZPAGE - 1));
+    if (pg) {
+        int64_t idx = (int64_t)((w - (uintptr_t)pg->base) / pg->osize);
+        if (idx < pg->nobj && pg->used[idx] && !pg->mark[idx]) {
+            pg->mark[idx] = 1;
+            if (pg->kind[idx] != KRAW) zmark_push(pg->base + idx * pg->osize);
+        }
+        return;
+    }
+    if (!zlarge_n || w < (uintptr_t)zlarge[0].p) return;
+    size_t lo = 0, hi = zlarge_n;
+    while (hi - lo > 1) { size_t mid = (lo + hi) / 2; if ((uintptr_t)zlarge[mid].p <= w) lo = mid; else hi = mid; }
+    ZLarge *L = &zlarge[lo];
+    if (w < (uintptr_t)L->p + L->size && !L->mark) {
+        L->mark = 1;
+        if (L->kind != KRAW) zmark_push(L->p);
+    }
+}
+static void zscan(const void *from, const void *to) {
+    uintptr_t a = ((uintptr_t)from + 7) & ~(uintptr_t)7;
+    for (; a + sizeof(uintptr_t) <= (uintptr_t)to; a += sizeof(uintptr_t)) zmark_word(*(uintptr_t *)a);
+}
+static void zobj_bounds(void *p, size_t *size, uint8_t *kind) {
+    ZPage *pg = zpage_find((uintptr_t)p & ~(uintptr_t)(ZPAGE - 1));
+    if (pg) { *size = pg->osize; *kind = pg->kind[((char *)p - pg->base) / pg->osize]; return; }
+    size_t lo = 0, hi = zlarge_n;
+    while (hi - lo > 1) { size_t mid = (lo + hi) / 2; if (zlarge[mid].p <= (char *)p) lo = mid; else hi = mid; }
+    *size = zlarge[lo].size; *kind = zlarge[lo].kind;
+}
+
+static void zgc_collect(void) __attribute__((noinline));
+static void zgc_collect(void) {
+    jmp_buf regs;
+    setjmp(regs);                                  /* les registres passent sur la pile */
+    volatile char probe = 0;
+    zscan((const void *)&probe, zstack_base);
+    zscan(&regs, (char *)&regs + sizeof regs);
+    for (int i = 0; i < zroot_n; i++) zscan(zroots[i].p, (char *)zroots[i].p + zroots[i].n);
+    while (zmark_n) {
+        void *p = zmark_stack[--zmark_n];
+        size_t size; uint8_t kind;
+        zobj_bounds(p, &size, &kind);
+        if (kind == KSTR) zmark_word((uintptr_t)((ZStr *)p)->off);
+        else zscan(p, (char *)p + size);
+    }
+    zgc_live = 0;
+    for (int c = 0; c < ZNCLASS; c++)
+        for (ZPage *pg = zpages_by_class[c]; pg; pg = pg->next)
+            for (int64_t i = 0; i < pg->nobj; i++) {
+                if (!pg->used[i]) continue;
+                if (pg->mark[i]) { pg->mark[i] = 0; zgc_live += pg->osize; continue; }
+                pg->used[i] = 0;
+                void *obj = pg->base + i * pg->osize;
+                *(void **)obj = pg->freelist; pg->freelist = obj;
+            }
+    size_t j = 0;
+    for (size_t i = 0; i < zlarge_n; i++) {
+        if (zlarge[i].mark) { zlarge[i].mark = 0; zgc_live += zlarge[i].size; zlarge[j++] = zlarge[i]; }
+        else free(zlarge[i].p);
+    }
+    zlarge_n = j;
+    zgc_allocated = 0;
+    zgc_threshold = zgc_live * 2 > ((size_t)8 << 20) ? zgc_live * 2 : ((size_t)8 << 20);
+}
+
+static void *zalloc(size_t n, int kind) {
+    if (zgc_allocated > zgc_threshold) zgc_collect();
+    if (n == 0) n = 1;
+    zgc_allocated += n;
+    if (n > zclasses[ZNCLASS - 1]) {
+        char *p = calloc(1, n);
+        if (!p) { fputs("out of memory\n", stderr); exit(1); }
+        if (zlarge_n == zlarge_cap) {
+            zlarge_cap = zlarge_cap ? zlarge_cap * 2 : 64;
+            zlarge = realloc(zlarge, zlarge_cap * sizeof *zlarge);
+        }
+        size_t pos = zlarge_n;
+        while (pos > 0 && zlarge[pos - 1].p > p) pos--;
+        memmove(&zlarge[pos + 1], &zlarge[pos], (zlarge_n - pos) * sizeof *zlarge);
+        zlarge[pos].p = p; zlarge[pos].size = n; zlarge[pos].mark = 0; zlarge[pos].kind = (uint8_t)kind;
+        zlarge_n++;
+        return p;
+    }
+    int c = 0;
+    while (zclasses[c] < n) c++;
+    for (ZPage *pg = zpages_by_class[c]; pg; pg = pg->next) {
+        if (pg->freelist) {
+            void *obj = pg->freelist;
+            pg->freelist = *(void **)obj;
+            int64_t idx = (int64_t)(((char *)obj - pg->base) / pg->osize);
+            pg->used[idx] = 1; pg->kind[idx] = (uint8_t)kind;
+            memset(obj, 0, pg->osize);
+            /* page la plus récemment utile en tête de liste */
+            return obj;
+        }
+    }
+    ZPage *pg = calloc(1, sizeof *pg);
+    if (posix_memalign((void **)&pg->base, ZPAGE, ZPAGE) != 0) { fputs("out of memory\n", stderr); exit(1); }
+    pg->osize = zclasses[c];
+    pg->nobj = (int64_t)(ZPAGE / pg->osize);
+    pg->used = calloc((size_t)pg->nobj, 1); pg->mark = calloc((size_t)pg->nobj, 1); pg->kind = calloc((size_t)pg->nobj, 1);
+    for (int64_t i = pg->nobj - 1; i >= 1; i--) {
+        void *obj = pg->base + i * pg->osize;
+        *(void **)obj = pg->freelist; pg->freelist = obj;
+    }
+    pg->next = zpages_by_class[c]; zpages_by_class[c] = pg;
+    zpage_insert(pg);
+    pg->used[0] = 1; pg->kind[0] = (uint8_t)kind;
+    memset(pg->base, 0, pg->osize);
+    return pg->base;
+}
+
+/* ------------------------------------------------------------ sortie */
+static char zoutbuf[1 << 16];
+typedef struct { char *d; size_t n, cap; } ZBuf;
+static void zb_grow(ZBuf *b, size_t extra) {
+    if (b->n + extra + 1 > b->cap) {
+        b->cap = (b->n + extra + 1) * 2;
+        b->d = realloc(b->d, b->cap);
+    }
+}
+static void zb_put(ZBuf *b, const char *s, size_t n) { zb_grow(b, n); memcpy(b->d + b->n, s, n); b->n += n; b->d[b->n] = 0; }
+static void zb_puts(ZBuf *b, const char *s) { zb_put(b, s, strlen(s)); }
+static void zb_putc(ZBuf *b, char c) { zb_put(b, &c, 1); }
+static void zb_printf(ZBuf *b, const char *fmt, ...) {
+    char tmp[512]; va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof tmp, fmt, ap); va_end(ap);
+    if (n < (int)sizeof tmp) { zb_put(b, tmp, (size_t)n); return; }
+    char *big = malloc((size_t)n + 1);
+    va_start(ap, fmt); vsnprintf(big, (size_t)n + 1, fmt, ap); va_end(ap);
+    zb_put(b, big, (size_t)n); free(big);
+}
+
+/* ------------------------------------------------------------ erreurs */
+typedef struct ZHandler { jmp_buf jb; struct ZHandler *prev; } ZHandler;
+static ZHandler *zh_top = NULL;
+static V zerr_msg;                         /* message de la dernière erreur (racine) */
+static V zr_str_n(const char *s, size_t n);
+
+/* Lève une erreur Zix (préfixée par la ligne courante, comme l'interpréteur). */
+static void zthrow(const char *fmt, ...) __attribute__((noreturn));
+static void zthrow(const char *fmt, ...) {
+    ZBuf b = {0};
+    if (zline > 0) zb_printf(&b, "line %d: ", zline);
+    char tmp[1024]; va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof tmp, fmt, ap); va_end(ap);
+    if (n >= (int)sizeof tmp) {
+        char *big = malloc((size_t)n + 1);
+        va_start(ap, fmt); vsnprintf(big, (size_t)n + 1, fmt, ap); va_end(ap);
+        zb_put(&b, big, (size_t)n); free(big);
+    } else zb_put(&b, tmp, (size_t)n);
+    if (!zh_top) {
+        fflush(stdout);
+        fprintf(stderr, "%s\n", b.d);
+        exit(1);
+    }
+    zerr_msg = zr_str_n(b.d, b.n);
+    free(b.d);
+    ZHandler *h = zh_top;
+    zh_top = h->prev;
+    longjmp(h->jb, 1);
+}
+
+/* ------------------------------------------------------------ chaînes */
+static V zr_str_n(const char *s, size_t n) {
+    ZStr *z = zalloc(sizeof(ZStr) + n + 1, KSTR);
+    z->len = (int64_t)n; z->nr = -1; z->ascii = -1;
+    memcpy(z->s, s, n); z->s[n] = 0;
+    V v; v.t = ZSTR; v.u.p = z; return v;
+}
+static V zr_cstr(const char *s) { return zr_str_n(s, strlen(s)); }
+#define ZS(v) ((ZStr *)(v).u.p)
+
+/* Décode une rune UTF-8 (une séquence invalide donne U+FFFD sur 1 octet, comme Go). */
+static int32_t zutf8_decode(const unsigned char *s, int64_t n, int64_t *adv) {
+    unsigned char c = s[0];
+    if (c < 0x80) { *adv = 1; return c; }
+    int len; int32_t r;
+    if ((c & 0xE0) == 0xC0) { len = 2; r = c & 0x1F; }
+    else if ((c & 0xF0) == 0xE0) { len = 3; r = c & 0x0F; }
+    else if ((c & 0xF8) == 0xF0) { len = 4; r = c & 0x07; }
+    else { *adv = 1; return 0xFFFD; }
+    if (n < len) { *adv = 1; return 0xFFFD; }
+    for (int k = 1; k < len; k++) {
+        if ((s[k] & 0xC0) != 0x80) { *adv = 1; return 0xFFFD; }
+        r = (r << 6) | (s[k] & 0x3F);
+    }
+    if ((len == 2 && r < 0x80) || (len == 3 && r < 0x800) || (len == 4 && (r < 0x10000 || r > 0x10FFFF)) ||
+        (r >= 0xD800 && r <= 0xDFFF)) { *adv = 1; return 0xFFFD; }
+    *adv = len; return r;
+}
+static int zutf8_encode(int32_t r, char *out) {
+    if (r < 0 || r > 0x10FFFF || (r >= 0xD800 && r <= 0xDFFF)) r = 0xFFFD;
+    if (r < 0x80) { out[0] = (char)r; return 1; }
+    if (r < 0x800) { out[0] = (char)(0xC0 | (r >> 6)); out[1] = (char)(0x80 | (r & 0x3F)); return 2; }
+    if (r < 0x10000) { out[0] = (char)(0xE0 | (r >> 12)); out[1] = (char)(0x80 | ((r >> 6) & 0x3F)); out[2] = (char)(0x80 | (r & 0x3F)); return 3; }
+    out[0] = (char)(0xF0 | (r >> 18)); out[1] = (char)(0x80 | ((r >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((r >> 6) & 0x3F)); out[3] = (char)(0x80 | (r & 0x3F)); return 4;
+}
+static int zstr_is_ascii(ZStr *z) {
+    if (z->ascii < 0) {
+        z->ascii = 1;
+        for (int64_t i = 0; i < z->len; i++) if ((unsigned char)z->s[i] >= 0x80) { z->ascii = 0; break; }
+    }
+    return z->ascii;
+}
+/* Analyse (mémorisée) des runes d'une chaîne non ASCII : début de chaque rune. */
+static void zstr_runes(ZStr *z) {
+    if (z->nr >= 0) return;
+    int64_t n = 0, adv;
+    for (int64_t i = 0; i < z->len; i += adv) { zutf8_decode((unsigned char *)z->s + i, z->len - i, &adv); n++; }
+    int64_t *off = zalloc((size_t)(n + 1) * sizeof(int64_t), KRAW);
+    int64_t k = 0;
+    for (int64_t i = 0; i < z->len; i += adv) { off[k++] = i; zutf8_decode((unsigned char *)z->s + i, z->len - i, &adv); }
+    off[n] = z->len;
+    z->off = off; z->nr = n;
+}
+static int64_t zstr_len(ZStr *z) { if (zstr_is_ascii(z)) return z->len; zstr_runes(z); return z->nr; }
+static int32_t zstr_rune(ZStr *z, int64_t k) {
+    if (zstr_is_ascii(z)) return (unsigned char)z->s[k];
+    zstr_runes(z);
+    int64_t adv;
+    return zutf8_decode((unsigned char *)z->s + z->off[k], z->len - z->off[k], &adv);
+}
+static V zascii_chars[128];
+static V zr_char(int32_t r) {
+    if (r >= 0 && r < 128) return zascii_chars[r];
+    char tmp[4]; int n = zutf8_encode(r, tmp);
+    return zr_str_n(tmp, (size_t)n);
+}
+/* Sous-chaîne de runes [a, b[ (ré-encodée comme le fait Go). */
+static V zstr_sub(ZStr *z, int64_t a, int64_t b) {
+    if (zstr_is_ascii(z)) return zr_str_n(z->s + a, (size_t)(b - a));
+    ZBuf buf = {0}; char tmp[4];
+    for (int64_t k = a; k < b; k++) { int n = zutf8_encode(zstr_rune(z, k), tmp); zb_put(&buf, tmp, (size_t)n); }
+    V v = zr_str_n(buf.d ? buf.d : "", buf.n); free(buf.d); return v;
+}
+
+/* Guillemets à la manière de strconv.Quote. */
+static void zb_goquote(ZBuf *b, const char *s, int64_t n) {
+    zb_putc(b, '"');
+    for (int64_t i = 0; i < n;) {
+        int64_t adv; int32_t r = zutf8_decode((const unsigned char *)s + i, n - i, &adv);
+        if (r == 0xFFFD && adv == 1 && (unsigned char)s[i] >= 0x80) { zb_printf(b, "\\x%02x", (unsigned char)s[i]); i++; continue; }
+        i += adv;
+        switch (r) {
+        case '"': zb_puts(b, "\\\""); break;
+        case '\\': zb_puts(b, "\\\\"); break;
+        case 7: zb_puts(b, "\\a"); break;
+        case 8: zb_puts(b, "\\b"); break;
+        case 12: zb_puts(b, "\\f"); break;
+        case '\n': zb_puts(b, "\\n"); break;
+        case '\r': zb_puts(b, "\\r"); break;
+        case '\t': zb_puts(b, "\\t"); break;
+        case 11: zb_puts(b, "\\v"); break;
+        default:
+            if (r < 0x20 || r == 0x7F) zb_printf(b, "\\x%02x", r);
+            else { char tmp[4]; int k = zutf8_encode(r, tmp); zb_put(b, tmp, (size_t)k); }
+        }
+    }
+    zb_putc(b, '"');
+}
+
+/* ------------------------------------------------------------ nombres */
+static V zint_cache[4096 + 257];
+static inline V zr_int(int64_t i) {
+    if (i >= -256 && i <= 4096) return zint_cache[i + 256];
+    V v; v.t = ZINT; v.u.i = i; return v;
+}
+static inline V zr_float(double f) { V v; v.t = ZFLOAT; v.u.f = f; return v; }
+static inline V zr_bool(int b) { return b ? ZTRUE : ZFALSE; }
+
+/* Chiffres les plus courts qui redonnent f (comme strconv, précision -1). */
+static void zshortest(double f, char *digits, int *nd, int *dp) {
+    char buf[64];
+    for (int p = 1; p <= 17; p++) {
+        snprintf(buf, sizeof buf, "%.*e", p - 1, f);
+        if (strtod(buf, NULL) == f) break;
+    }
+    /* buf = "d.ddde±XX" (sans signe : f >= 0) */
+    int n = 0; char *q = buf;
+    for (; *q && *q != 'e'; q++) if (*q >= '0' && *q <= '9') digits[n++] = *q;
+    int e = atoi(q + 1);
+    while (n > 1 && digits[n - 1] == '0') n--;
+    digits[n] = 0; *nd = n; *dp = e + 1;
+}
+/* Format 'f' (fmt == 'f') ou 'e' / 'g' de Go avec précision la plus courte. */
+static void zfmt_float(ZBuf *b, double f, char fmt) {
+    if (isnan(f)) { zb_puts(b, "NaN"); return; }
+    if (isinf(f)) { zb_puts(b, f > 0 ? "+Inf" : "-Inf"); return; }
+    if (signbit(f)) { zb_putc(b, '-'); f = -f; }
+    char d[32]; int nd, dp;
+    if (f == 0) { d[0] = '0'; d[1] = 0; nd = 1; dp = 1; } else zshortest(f, d, &nd, &dp);
+    int exp = dp - 1;
+    /* 'G' = FormatFloat(f, 'g', -1, 64) : en précision la plus courte, Go
+     * passe en notation exponentielle si exp < -4 ou exp >= 6 (strconv). */
+    int use_e = fmt == 'e' || (fmt == 'G' && (exp < -4 || exp >= 6));
+    if (use_e) {
+        zb_putc(b, d[0]);
+        if (nd > 1) { zb_putc(b, '.'); zb_put(b, d + 1, (size_t)(nd - 1)); }
+        zb_printf(b, "e%c%02d", exp < 0 ? '-' : '+', exp < 0 ? -exp : exp);
+        return;
+    }
+    if (dp <= 0) { zb_puts(b, "0."); for (int k = 0; k < -dp; k++) zb_putc(b, '0'); zb_put(b, d, (size_t)nd); }
+    else if (dp >= nd) { zb_put(b, d, (size_t)nd); for (int k = nd; k < dp; k++) zb_putc(b, '0'); }
+    else { zb_put(b, d, (size_t)dp); zb_putc(b, '.'); zb_put(b, d + dp, (size_t)(nd - dp)); }
+}
+
+/* ------------------------------------------------------------ objets */
+static V zr_arr(int64_t n) {
+    ZArr *a = zalloc(sizeof(ZArr), KSCAN);
+    a->len = n; a->cap = n;
+    a->items = n ? zalloc((size_t)n * sizeof(V), KSCAN) : NULL;
+    V v; v.t = ZARR; v.u.p = a; return v;
+}
+#define ZA(v) ((ZArr *)(v).u.p)
+static V zr_array(int64_t n, const V *items) {
+    V v = zr_arr(n);
+    if (n) memcpy(ZA(v)->items, items, (size_t)n * sizeof(V));
+    return v;
+}
+#define ZM(v) ((ZMap *)(v).u.p)
+static V zr_map(void) { ZMap *m = zalloc(sizeof(ZMap), KSCAN); V v; v.t = ZMAP; v.u.p = m; return v; }
+static uint64_t zhash(const char *s, int64_t n) {
+    uint64_t h = 1469598103934665603ull;
+    for (int64_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ull; }
+    return h;
+}
+static int64_t zmap_find(ZMap *m, const char *k, int64_t n) {
+    if (!m->icap) return -1;
+    uint64_t h = zhash(k, n) & (uint64_t)(m->icap - 1);
+    while (m->idx[h] >= 0) {
+        ZStr *key = m->keys[m->idx[h]];
+        if (key->len == n && memcmp(key->s, k, (size_t)n) == 0) return m->idx[h];
+        h = (h + 1) & (uint64_t)(m->icap - 1);
+    }
+    return -1;
+}
+static void zmap_reindex(ZMap *m) {
+    m->icap = m->icap ? m->icap * 2 : 16;
+    while (m->icap < m->n * 2 + 2) m->icap *= 2;
+    m->idx = zalloc((size_t)m->icap * sizeof(int64_t), KRAW);
+    for (int64_t i = 0; i < m->icap; i++) m->idx[i] = -1;
+    for (int64_t j = 0; j < m->n; j++) {
+        uint64_t h = zhash(m->keys[j]->s, m->keys[j]->len) & (uint64_t)(m->icap - 1);
+        while (m->idx[h] >= 0) h = (h + 1) & (uint64_t)(m->icap - 1);
+        m->idx[h] = j;
+    }
+}
+static void zmap_put(ZMap *m, ZStr *k, V v) {
+    int64_t j = zmap_find(m, k->s, k->len);
+    if (j >= 0) { m->vals[j] = v; return; }
+    if (m->n == m->cap) {
+        int64_t cap = m->cap ? m->cap * 2 : 8;
+        ZStr **keys = zalloc((size_t)cap * sizeof(ZStr *), KSCAN);
+        V *vals = zalloc((size_t)cap * sizeof(V), KSCAN);
+        if (m->n) { memcpy(keys, m->keys, (size_t)m->n * sizeof(ZStr *)); memcpy(vals, m->vals, (size_t)m->n * sizeof(V)); }
+        m->keys = keys; m->vals = vals; m->cap = cap;
+    }
+    m->keys[m->n] = k; m->vals[m->n] = v; m->n++;
+    if ((m->n) * 2 > m->icap) zmap_reindex(m);
+    else {
+        uint64_t h = zhash(k->s, k->len) & (uint64_t)(m->icap - 1);
+        while (m->idx[h] >= 0) h = (h + 1) & (uint64_t)(m->icap - 1);
+        m->idx[h] = m->n - 1;
+    }
+}
+static V zr_cell(V v) { ZCell *c = zalloc(sizeof(ZCell), KSCAN); c->v = v; V r; r.t = ZCELL; r.u.p = c; return r; }
+#define ZC(x) (((ZCell *)(x).u.p)->v)
+static V zr_func(const char *name, int64_t np, const char **params, ZFn fn, int64_t nfree, ZCell **cells) {
+    ZFunc *f = zalloc(sizeof(ZFunc), KSCAN);
+    f->name = name; f->np = np; f->params = params; f->fn = fn; f->nfree = nfree;
+    if (nfree) { f->free = zalloc((size_t)nfree * sizeof(ZCell *), KSCAN); memcpy(f->free, cells, (size_t)nfree * sizeof(ZCell *)); }
+    V v; v.t = ZFUNC; v.u.p = f; return v;
+}
+
+/* ------------------------------------------------------------ types et affichage */
+static const char *ztype(V v) {
+    switch (v.t) {
+    case ZNULL: return "NULL"; case ZBOOL: return "BOOLEAN"; case ZINT: return "INTEGER";
+    case ZFLOAT: return "FLOAT"; case ZSTR: return "STRING"; case ZARR: return "ARRAY";
+    case ZMAP: return "MAP"; case ZSTRUCT: return "STRUCT"; case ZPTR: return "POINTER";
+    case ZCELL: return "CELL";
+    case ZFUNC: return ((ZFunc *)v.u.p)->builtin ? "BUILTIN" : "FUNCTION";
+    }
+    return "?";
+}
+static void zinspect(ZBuf *b, V v) {
+    switch (v.t) {
+    case ZNULL: zb_puts(b, "null"); return;
+    case ZBOOL: zb_puts(b, v.u.i ? "true" : "false"); return;
+    case ZINT: zb_printf(b, "%lld", (long long)v.u.i); return;
+    case ZFLOAT: zfmt_float(b, v.u.f, 'G'); return;
+    case ZSTR: zb_put(b, ZS(v)->s, (size_t)ZS(v)->len); return;
+    case ZARR: {
+        ZArr *a = ZA(v); zb_putc(b, '[');
+        for (int64_t i = 0; i < a->len; i++) { if (i) zb_puts(b, ", "); zinspect(b, a->items[i]); }
+        zb_putc(b, ']'); return;
+    }
+    case ZMAP: {
+        ZMap *m = ZM(v); zb_putc(b, '{');
+        for (int64_t i = 0; i < m->n; i++) {
+            if (i) zb_puts(b, ", ");
+            zb_put(b, m->keys[i]->s, (size_t)m->keys[i]->len); zb_puts(b, ": "); zinspect(b, m->vals[i]);
+        }
+        zb_putc(b, '}'); return;
+    }
+    case ZSTRUCT: {
+        ZStruct *s = v.u.p; zb_puts(b, s->name); zb_putc(b, '{');
+        for (int64_t i = 0; i < s->n; i++) {
+            if (i) zb_puts(b, ", ");
+            zb_puts(b, s->fields[i]); zb_puts(b, ": "); zinspect(b, s->vals[i]);
+        }
+        zb_putc(b, '}'); return;
+    }
+    case ZFUNC: {
+        ZFunc *f = v.u.p;
+        if (f->builtin) { zb_puts(b, "builtin "); zb_puts(b, f->name); return; }
+        zb_puts(b, "func(");
+        for (int64_t i = 0; i < f->np; i++) { if (i) zb_puts(b, ", "); zb_puts(b, f->params[i]); }
+        zb_puts(b, ") { ... }"); return;
+    }
+    case ZPTR: zinspect(b, *((ZPtr *)v.u.p)->slot); return;
+    case ZCELL: zinspect(b, ZC(v)); return;
+    }
+}
+static V zr_inspect_str(V v) {
+    if (v.t == ZSTR) return v;
+    ZBuf b = {0}; zinspect(&b, v);
+    V r = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return r;
+}
+
+/* ------------------------------------------------------------ opérateurs */
+static inline int zr_truthy(V v) {
+    switch (v.t) { case ZNULL: return 0; case ZBOOL: case ZINT: return v.u.i != 0; default: return 1; }
+}
+static int zsame(V a, V b) {               /* égalité d'identité (interface Go) */
+    if (a.t != b.t) return 0;
+    switch (a.t) {
+    case ZNULL: return 1;
+    case ZBOOL: return a.u.i == b.u.i;
+    default: return a.u.p == b.u.p;
+    }
+}
+static int zstr_cmp(ZStr *a, ZStr *b) {
+    int64_t n = a->len < b->len ? a->len : b->len;
+    int c = memcmp(a->s, b->s, (size_t)n);
+    if (c) return c;
+    return a->len < b->len ? -1 : a->len > b->len ? 1 : 0;
+}
+static V zinfix(const char *op, V l, V r) {
+    if (l.t == ZINT && r.t == ZINT) {
+        int64_t a = l.u.i, b = r.u.i;
+        switch (op[0]) {
+        case '+': return zr_int((int64_t)((uint64_t)a + (uint64_t)b));
+        case '-': return zr_int((int64_t)((uint64_t)a - (uint64_t)b));
+        case '*': return zr_int((int64_t)((uint64_t)a * (uint64_t)b));
+        case '/': if (!b) zthrow("division by zero"); if (b == -1) return zr_int((int64_t)(0 - (uint64_t)a)); return zr_int(a / b);
+        case '%': if (!b) zthrow("modulo by zero"); if (b == -1) return zr_int(0); return zr_int(a % b);
+        case '<': return zr_bool(op[1] == '=' ? a <= b : a < b);
+        case '>': return zr_bool(op[1] == '=' ? a >= b : a > b);
+        case '=': return zr_bool(a == b);
+        case '!': return zr_bool(a != b);
+        }
+        zthrow("unknown integer operator: %s", op);
+    }
+    if ((l.t == ZINT || l.t == ZFLOAT) && (r.t == ZINT || r.t == ZFLOAT)) {
+        double a = l.t == ZINT ? (double)l.u.i : l.u.f, b = r.t == ZINT ? (double)r.u.i : r.u.f;
+        switch (op[0]) {
+        case '+': return zr_float(a + b);
+        case '-': return zr_float(a - b);
+        case '*': return zr_float(a * b);
+        case '/': if (b == 0) zthrow("division by zero"); return zr_float(a / b);
+        case '<': return zr_bool(op[1] == '=' ? a <= b : a < b);
+        case '>': return zr_bool(op[1] == '=' ? a >= b : a > b);
+        case '=': return zr_bool(a == b);
+        case '!': return zr_bool(a != b);
+        }
+        zthrow("invalid operator '%s' between floats", op);
+    }
+    if (l.t == ZSTR && r.t == ZSTR) {
+        ZStr *a = ZS(l), *b = ZS(r);
+        if (op[0] == '+') {
+            ZStr *z = zalloc(sizeof(ZStr) + (size_t)(a->len + b->len) + 1, KSTR);
+            z->len = a->len + b->len; z->nr = -1; z->ascii = -1;
+            memcpy(z->s, a->s, (size_t)a->len); memcpy(z->s + a->len, b->s, (size_t)b->len); z->s[z->len] = 0;
+            V v; v.t = ZSTR; v.u.p = z; return v;
+        }
+        int c = zstr_cmp(a, b);
+        switch (op[0]) {
+        case '=': return zr_bool(c == 0);
+        case '!': return zr_bool(c != 0);
+        case '<': return zr_bool(op[1] == '=' ? c <= 0 : c < 0);
+        case '>': return zr_bool(op[1] == '=' ? c >= 0 : c > 0);
+        }
+        zthrow("invalid operator '%s' between strings", op);
+    }
+    if (op[0] == '=' && op[1] == '=') return zr_bool(zsame(l, r));
+    if (op[0] == '!' && op[1] == '=') return zr_bool(!zsame(l, r));
+    zthrow("invalid operator '%s' between %s and %s", op, ztype(l), ztype(r));
+}
+static inline V zr_add(V a, V b) { if (a.t == ZINT && b.t == ZINT) return zr_int((int64_t)((uint64_t)a.u.i + (uint64_t)b.u.i)); return zinfix("+", a, b); }
+static inline V zr_sub(V a, V b) { if (a.t == ZINT && b.t == ZINT) return zr_int((int64_t)((uint64_t)a.u.i - (uint64_t)b.u.i)); return zinfix("-", a, b); }
+static inline V zr_mul(V a, V b) { if (a.t == ZINT && b.t == ZINT) return zr_int((int64_t)((uint64_t)a.u.i * (uint64_t)b.u.i)); return zinfix("*", a, b); }
+static inline V zr_div(V a, V b) { return zinfix("/", a, b); }
+static inline V zr_mod(V a, V b) { return zinfix("%", a, b); }
+static inline V zr_eq(V a, V b) { if (a.t == ZINT && b.t == ZINT) return zr_bool(a.u.i == b.u.i); return zinfix("==", a, b); }
+static inline V zr_ne(V a, V b) { if (a.t == ZINT && b.t == ZINT) return zr_bool(a.u.i != b.u.i); return zinfix("!=", a, b); }
+static inline V zr_lt(V a, V b) { if (a.t == ZINT && b.t == ZINT) return zr_bool(a.u.i < b.u.i); return zinfix("<", a, b); }
+static inline V zr_le(V a, V b) { if (a.t == ZINT && b.t == ZINT) return zr_bool(a.u.i <= b.u.i); return zinfix("<=", a, b); }
+static inline V zr_gt(V a, V b) { if (a.t == ZINT && b.t == ZINT) return zr_bool(a.u.i > b.u.i); return zinfix(">", a, b); }
+static inline V zr_ge(V a, V b) { if (a.t == ZINT && b.t == ZINT) return zr_bool(a.u.i >= b.u.i); return zinfix(">=", a, b); }
+static V zr_neg(V a) {
+    if (a.t == ZINT) return zr_int((int64_t)(0 - (uint64_t)a.u.i));
+    if (a.t == ZFLOAT) return zr_float(-a.u.f);
+    zthrow("invalid unary operator '-' on %s", ztype(a));
+}
+static inline V zr_not(V a) { return zr_bool(!zr_truthy(a)); }
+
+/* ------------------------------------------------------------ collections */
+/* a + [v] en O(1) amorti, sans jamais modifier a (même règle que l'interpréteur). */
+static V zarr_append(V av, V x) {
+    ZArr *a = ZA(av);
+    if (!a->extended && a->len < a->cap) {
+        a->extended = 1;
+        ZArr *n = zalloc(sizeof(ZArr), KSCAN);
+        n->len = a->len + 1; n->cap = a->cap; n->items = a->items; n->shared = a->len;
+        n->items[a->len] = x;
+        V v; v.t = ZARR; v.u.p = n; return v;
+    }
+    int64_t cap = a->len * 2; if (cap < 4) cap = 4;
+    ZArr *n = zalloc(sizeof(ZArr), KSCAN);
+    n->items = zalloc((size_t)cap * sizeof(V), KSCAN);
+    if (a->len) memcpy(n->items, a->items, (size_t)a->len * sizeof(V));
+    n->items[a->len] = x; n->len = a->len + 1; n->cap = cap;
+    V v; v.t = ZARR; v.u.p = n; return v;
+}
+static void zarr_detach_for(ZArr *a, int64_t i) {
+    if (a->extended || i < a->shared) {
+        V *items = zalloc((size_t)(a->len ? a->len : 1) * sizeof(V), KSCAN);
+        if (a->len) memcpy(items, a->items, (size_t)a->len * sizeof(V));
+        a->items = items; a->cap = a->len; a->extended = 0; a->shared = 0;
+    }
+}
+static V zr_index(V l, V i) {
+    if (l.t == ZMAP) {
+        if (i.t != ZSTR) zthrow("map key must be a string, got %s", ztype(i));
+        int64_t j = zmap_find(ZM(l), ZS(i)->s, ZS(i)->len);
+        if (j < 0) { ZBuf b = {0}; zb_goquote(&b, ZS(i)->s, ZS(i)->len); zthrow("key not found: %s", b.d); }
+        return ZM(l)->vals[j];
+    }
+    if (i.t != ZINT) zthrow("index must be an integer, got %s", ztype(i));
+    int64_t k = i.u.i;
+    if (l.t == ZARR) {
+        if (k < 0 || k >= ZA(l)->len) zthrow("index out of bounds: %lld (size %lld)", (long long)k, (long long)ZA(l)->len);
+        return ZA(l)->items[k];
+    }
+    if (l.t == ZSTR) {
+        int64_t n = zstr_len(ZS(l));
+        if (k < 0 || k >= n) zthrow("index out of bounds: %lld (length %lld)", (long long)k, (long long)n);
+        return zr_char(zstr_rune(ZS(l), k));
+    }
+    zthrow("cannot index %s", ztype(l));
+}
+static void zr_setindex(V t, V i, V v) {
+    if (t.t == ZARR) {
+        if (i.t != ZINT) zthrow("array index must be an integer, got %s", ztype(i));
+        ZArr *a = ZA(t);
+        if (i.u.i < 0 || i.u.i >= a->len) zthrow("index out of bounds: %lld (size %lld)", (long long)i.u.i, (long long)a->len);
+        zarr_detach_for(a, i.u.i);
+        a->items[i.u.i] = v; return;
+    }
+    if (t.t == ZMAP) {
+        if (i.t != ZSTR) zthrow("map key must be a string, got %s", ztype(i));
+        zmap_put(ZM(t), ZS(i), v); return;
+    }
+    zthrow("index assignment on %s (array or map expected)", ztype(t));
+}
+/* Éléments parcourus par `for x in v` (tableau ou chaîne). */
+static V *zr_iter(V v, int64_t *n) {
+    if (v.t == ZARR) { *n = ZA(v)->len; return ZA(v)->items; }
+    if (v.t == ZSTR) {
+        int64_t len = zstr_len(ZS(v));
+        V *items = zalloc((size_t)(len ? len : 1) * sizeof(V), KSCAN);
+        for (int64_t k = 0; k < len; k++) items[k] = zr_char(zstr_rune(ZS(v), k));
+        *n = len; return items;
+    }
+    zthrow("for: %s is not iterable (array or string expected)", ztype(v));
+}
+static V zr_struct(const char *name, int64_t n, const char **fields, int64_t nlit, const char **names, const V *vals) {
+    ZStruct *s = zalloc(sizeof(ZStruct), KSCAN);
+    s->name = name; s->n = n; s->fields = fields;
+    s->vals = zalloc((size_t)(n ? n : 1) * sizeof(V), KSCAN);
+    for (int64_t k = 0; k < nlit; k++)
+        for (int64_t j = 0; j < n; j++) if (strcmp(fields[j], names[k]) == 0) s->vals[j] = vals[k];
+    V v; v.t = ZSTRUCT; v.u.p = s; return v;
+}
+static V zr_field(V o, const char *name) {
+    if (o.t != ZSTRUCT) zthrow("field access '.%s' on %s (struct expected)", name, ztype(o));
+    ZStruct *s = o.u.p;
+    for (int64_t j = 0; j < s->n; j++) if (strcmp(s->fields[j], name) == 0) return s->vals[j];
+    zthrow("unknown field: %s.%s", s->name, name);
+}
+static void zr_setfield(V o, const char *name, V v) {
+    if (o.t != ZSTRUCT) zthrow("field assignment '.%s' on %s (struct expected)", name, ztype(o));
+    ZStruct *s = o.u.p;
+    for (int64_t j = 0; j < s->n; j++) if (strcmp(s->fields[j], name) == 0) { s->vals[j] = v; return; }
+    zthrow("unknown field: %s.%s", s->name, name);
+}
+
+/* ------------------------------------------------------------ fonctions et emprunts */
+static V zr_call(const char *name, V f, int64_t argc, V *args) {
+    if (f.t != ZFUNC) zthrow("%s is not a function", name);
+    ZFunc *fn = f.u.p;
+    if (!fn->builtin && argc != fn->np) zthrow("%s expects %lld argument(s), got %lld", name, (long long)fn->np, (long long)argc);
+    return fn->fn(fn, args, argc);
+}
+static V zr_arity_error(const char *name, int64_t want, int64_t got) {
+    zthrow("%s expects %lld argument(s), got %lld", name, (long long)want, (long long)got);
+}
+static V zr_borrow(V *slot, int mut) {
+    if (slot->t == ZPTR) return *slot;
+    ZPtr *p = zalloc(sizeof(ZPtr), KSCAN); p->slot = slot; p->mut = mut;
+    V v; v.t = ZPTR; v.u.p = p; return v;
+}
+static inline V zr_deref(V v) { return v.t == ZPTR ? *((ZPtr *)v.u.p)->slot : v; }
+static void zr_store(V *slot, V v, const char *name) {
+    if (slot->t == ZPTR) {
+        ZPtr *p = slot->u.p;
+        if (!p->mut) zthrow("write through a non-mutable reference: %s", name);
+        *p->slot = v; return;
+    }
+    *slot = v;
+}
+
+/* ====================================================== bibliothèque standard */
+#define ZB(name) static V zbi_##name(ZFunc *self, V *a, int64_t n)
+#define ARGC(k, msg) do { if (n != (k)) zthrow msg; } while (0)
+static V zcli_args;
+
+static void zprint_args(int64_t n, V *a) {
+    ZBuf b = {0};
+    for (int64_t i = 0; i < n; i++) { if (i) zb_putc(&b, ' '); zinspect(&b, a[i]); }
+    zb_putc(&b, '\n');
+    fwrite(b.d, 1, b.n, stdout); free(b.d);
+}
+ZB(print) { (void)self; zprint_args(n, a); return ZNIL; }
+ZB(len) {
+    (void)self; ARGC(1, ("len expects 1 argument, got %lld", (long long)n));
+    switch (a[0].t) {
+    case ZSTR: return zr_int(zstr_len(ZS(a[0])));
+    case ZARR: return zr_int(ZA(a[0])->len);
+    case ZMAP: return zr_int(ZM(a[0])->n);
+    default: zthrow("len does not accept %s", ztype(a[0]));
+    }
+}
+ZB(push) {
+    (void)self; ARGC(2, ("push expects 2 arguments, got %lld", (long long)n));
+    if (a[0].t != ZARR) zthrow("push expects an array as first argument, got %s", ztype(a[0]));
+    return zarr_append(a[0], a[1]);
+}
+static int64_t zclamp(int64_t i, int64_t n) { return i < 0 ? 0 : i > n ? n : i; }
+ZB(slice) {
+    (void)self; ARGC(3, ("slice expects 3 arguments (value, start, end), got %lld", (long long)n));
+    if (a[1].t != ZINT || a[2].t != ZINT) zthrow("slice: start and end must be integers");
+    if (a[0].t == ZSTR) {
+        int64_t len = zstr_len(ZS(a[0])), x = zclamp(a[1].u.i, len), y = zclamp(a[2].u.i, len);
+        if (x > y) x = y;
+        return zstr_sub(ZS(a[0]), x, y);
+    }
+    if (a[0].t == ZARR) {
+        int64_t len = ZA(a[0])->len, x = zclamp(a[1].u.i, len), y = zclamp(a[2].u.i, len);
+        if (x > y) x = y;
+        return zr_array(y - x, ZA(a[0])->items + x);
+    }
+    zthrow("slice does not accept %s", ztype(a[0]));
+}
+ZB(map) { (void)self; (void)a; ARGC(0, ("map expects no argument")); return zr_map(); }
+static ZStr *zmapkey(V k) { if (k.t != ZSTR) zthrow("invalid map key: %s (string expected)", ztype(k)); return ZS(k); }
+ZB(put) {
+    (void)self; ARGC(3, ("put expects 3 arguments (map, key, value)"));
+    if (a[0].t != ZMAP) zthrow("put: first argument must be a map, got %s", ztype(a[0]));
+    zmap_put(ZM(a[0]), zmapkey(a[1]), a[2]); return ZNIL;
+}
+ZB(get) {
+    (void)self; ARGC(2, ("get expects 2 arguments (map, key)"));
+    if (a[0].t != ZMAP) zthrow("get: first argument must be a map, got %s", ztype(a[0]));
+    ZStr *k = zmapkey(a[1]); int64_t j = zmap_find(ZM(a[0]), k->s, k->len);
+    return j < 0 ? ZNIL : ZM(a[0])->vals[j];
+}
+ZB(has) {
+    (void)self; ARGC(2, ("has expects 2 arguments (map, key)"));
+    if (a[0].t != ZMAP) zthrow("has: first argument must be a map, got %s", ztype(a[0]));
+    ZStr *k = zmapkey(a[1]);
+    return zr_bool(zmap_find(ZM(a[0]), k->s, k->len) >= 0);
+}
+ZB(keys) {
+    (void)self; ARGC(1, ("keys expects 1 argument (map)"));
+    if (a[0].t != ZMAP) zthrow("keys: argument must be a map, got %s", ztype(a[0]));
+    ZMap *m = ZM(a[0]); V r = zr_arr(m->n);
+    for (int64_t i = 0; i < m->n; i++) { V k; k.t = ZSTR; k.u.p = m->keys[i]; ZA(r)->items[i] = k; }
+    return r;
+}
+ZB(str) { (void)self; ARGC(1, ("str expects 1 argument, got %lld", (long long)n)); return zr_inspect_str(a[0]); }
+
+/* TrimSpace de Go : espaces Unicode aux deux extrémités. */
+static int zis_space(int32_t r) {
+    return r == ' ' || (r >= 9 && r <= 13) || r == 0x85 || r == 0xA0 || r == 0x1680 ||
+           (r >= 0x2000 && r <= 0x200A) || r == 0x2028 || r == 0x2029 || r == 0x202F || r == 0x205F || r == 0x3000;
+}
+static void ztrim_bounds(const char *s, int64_t len, int64_t *from, int64_t *to) {
+    int64_t i = 0, adv;
+    while (i < len) { int32_t r = zutf8_decode((const unsigned char *)s + i, len - i, &adv); if (!zis_space(r)) break; i += adv; }
+    int64_t j = len;
+    while (j > i) {
+        int64_t k = j - 1;
+        while (k > i && ((unsigned char)s[k] & 0xC0) == 0x80) k--;
+        int32_t r = zutf8_decode((const unsigned char *)s + k, j - k, &adv);
+        if (adv != j - k || !zis_space(r)) break;
+        j = k;
+    }
+    *from = i; *to = j;
+}
+ZB(int) {
+    (void)self; ARGC(1, ("int expects 1 argument, got %lld", (long long)n));
+    switch (a[0].t) {
+    case ZINT: return a[0];
+    case ZFLOAT: return zr_int((int64_t)a[0].u.f);
+    case ZSTR: {
+        ZStr *s = ZS(a[0]); int64_t x, y; ztrim_bounds(s->s, s->len, &x, &y);
+        const char *p = s->s + x; int64_t len = y - x; int neg = 0, ok = len > 0;
+        if (ok && (*p == '+' || *p == '-')) { neg = *p == '-'; p++; len--; ok = len > 0; }
+        uint64_t v = 0;
+        for (int64_t k = 0; ok && k < len; k++) {
+            if (p[k] < '0' || p[k] > '9') { ok = 0; break; }
+            uint64_t d = (uint64_t)(p[k] - '0');
+            if (v > (UINT64_MAX - d) / 10) { ok = 0; break; }
+            v = v * 10 + d;
+        }
+        if (ok && (neg ? v > (uint64_t)INT64_MAX + 1 : v > (uint64_t)INT64_MAX)) ok = 0;
+        if (!ok) { ZBuf b = {0}; zb_goquote(&b, s->s, s->len); zthrow("int: cannot convert %s to an integer", b.d); }
+        return zr_int(neg ? (int64_t)(0 - v) : (int64_t)v);
+    }
+    default: zthrow("int: cannot convert %s", ztype(a[0]));
+    }
+}
+ZB(float) {
+    (void)self; ARGC(1, ("float expects 1 argument, got %lld", (long long)n));
+    switch (a[0].t) {
+    case ZFLOAT: return a[0];
+    case ZINT: return zr_float((double)a[0].u.i);
+    case ZSTR: {
+        ZStr *s = ZS(a[0]); int64_t x, y; ztrim_bounds(s->s, s->len, &x, &y);
+        char *tmp = malloc((size_t)(y - x) + 1); memcpy(tmp, s->s + x, (size_t)(y - x)); tmp[y - x] = 0;
+        char *end; errno = 0; double v = strtod(tmp, &end);
+        int ok = y > x && *end == 0 && errno != ERANGE;
+        free(tmp);
+        if (!ok) { ZBuf b = {0}; zb_goquote(&b, s->s, s->len); zthrow("float: cannot convert %s to a float", b.d); }
+        return zr_float(v);
+    }
+    default: zthrow("float: cannot convert %s", ztype(a[0]));
+    }
+}
+/* Majuscule / minuscule d'une rune (ASCII, Latin-1, Latin étendu A, grec, cyrillique). */
+static int32_t zupper(int32_t r) {
+    if (r >= 'a' && r <= 'z') return r - 32;
+    if ((r >= 0xE0 && r <= 0xFE && r != 0xF7)) return r - 32;
+    if (r == 0xFF) return 0x178;
+    if (r >= 0x100 && r <= 0x17F && r != 0x130 && r != 0x131 && r != 0x138 && r != 0x149 && r != 0x17F) {
+        if ((r >= 0x139 && r <= 0x148) || (r >= 0x179 && r <= 0x17E)) return (r % 2 == 0) ? r - 1 : r;
+        return (r % 2 == 1) ? r - 1 : r;
+    }
+    if (r >= 0x3B1 && r <= 0x3C9 && r != 0x3C2) return r - 32;
+    if (r == 0x3C2) return 0x3A3;
+    if (r >= 0x430 && r <= 0x44F) return r - 32;
+    if (r >= 0x450 && r <= 0x45F) return r - 80;
+    return r;
+}
+static int32_t zlower(int32_t r) {
+    if (r >= 'A' && r <= 'Z') return r + 32;
+    if ((r >= 0xC0 && r <= 0xDE && r != 0xD7)) return r + 32;
+    if (r == 0x178) return 0xFF;
+    if (r >= 0x100 && r <= 0x17F && r != 0x130 && r != 0x131 && r != 0x138 && r != 0x149 && r != 0x17F) {
+        if ((r >= 0x139 && r <= 0x148) || (r >= 0x179 && r <= 0x17E)) return (r % 2 == 1) ? r + 1 : r;
+        return (r % 2 == 0) ? r + 1 : r;
+    }
+    if (r >= 0x391 && r <= 0x3A9 && r != 0x3A2) return r + 32;
+    if (r >= 0x410 && r <= 0x42F) return r + 32;
+    if (r >= 0x400 && r <= 0x40F) return r + 80;
+    return r;
+}
+static V zmap_runes(const char *name, V *a, int64_t n, int32_t (*fn)(int32_t)) {
+    ARGC(1, ("%s expects 1 argument, got %lld", name, (long long)n));
+    if (a[0].t != ZSTR) zthrow("%s expects a string, got %s", name, ztype(a[0]));
+    ZStr *s = ZS(a[0]); ZBuf b = {0}; char tmp[4];
+    for (int64_t i = 0; i < s->len;) {
+        int64_t adv; int32_t r = zutf8_decode((unsigned char *)s->s + i, s->len - i, &adv);
+        if (r == 0xFFFD && adv == 1 && (unsigned char)s->s[i] >= 0x80) { zb_put(&b, s->s + i, 1); i++; continue; }
+        i += adv; int k = zutf8_encode(fn(r), tmp); zb_put(&b, tmp, (size_t)k);
+    }
+    V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
+}
+ZB(upper) { (void)self; return zmap_runes("upper", a, n, zupper); }
+ZB(lower) { (void)self; return zmap_runes("lower", a, n, zlower); }
+ZB(trim) {
+    (void)self; ARGC(1, ("trim expects 1 argument, got %lld", (long long)n));
+    if (a[0].t != ZSTR) zthrow("trim expects a string, got %s", ztype(a[0]));
+    int64_t x, y; ztrim_bounds(ZS(a[0])->s, ZS(a[0])->len, &x, &y);
+    return zr_str_n(ZS(a[0])->s + x, (size_t)(y - x));
+}
+static const char *zmemmem(const char *h, int64_t hn, const char *nd, int64_t nn) {
+    if (nn == 0) return h;
+    for (int64_t i = 0; i + nn <= hn; i++) if (memcmp(h + i, nd, (size_t)nn) == 0) return h + i;
+    return NULL;
+}
+ZB(split) {
+    (void)self; ARGC(2, ("split expects 2 arguments (string, separator)"));
+    if (a[0].t != ZSTR || a[1].t != ZSTR) zthrow("split expects two strings");
+    ZStr *s = ZS(a[0]), *sep = ZS(a[1]);
+    V out = zr_arr(0);
+    if (sep->len == 0) {                       /* découpe en caractères UTF-8 */
+        for (int64_t i = 0, adv; i < s->len; i += adv) {
+            zutf8_decode((unsigned char *)s->s + i, s->len - i, &adv);
+            out = zarr_append(out, zr_str_n(s->s + i, (size_t)adv));
+        }
+        return out;
+    }
+    const char *p = s->s, *end = s->s + s->len;
+    for (;;) {
+        const char *q = zmemmem(p, end - p, sep->s, sep->len);
+        if (!q) { out = zarr_append(out, zr_str_n(p, (size_t)(end - p))); break; }
+        out = zarr_append(out, zr_str_n(p, (size_t)(q - p)));
+        p = q + sep->len;
+    }
+    return out;
+}
+ZB(join) {
+    (void)self; ARGC(2, ("join expects 2 arguments (array, separator)"));
+    if (a[0].t != ZARR || a[1].t != ZSTR) zthrow("join expects an array and a string");
+    ZBuf b = {0}; ZArr *arr = ZA(a[0]);
+    for (int64_t i = 0; i < arr->len; i++) {
+        if (i) zb_put(&b, ZS(a[1])->s, (size_t)ZS(a[1])->len);
+        zinspect(&b, arr->items[i]);
+    }
+    V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
+}
+ZB(contains) {
+    (void)self; ARGC(2, ("contains expects 2 arguments"));
+    if (a[0].t != ZSTR || a[1].t != ZSTR) zthrow("contains expects two strings");
+    return zr_bool(zmemmem(ZS(a[0])->s, ZS(a[0])->len, ZS(a[1])->s, ZS(a[1])->len) != NULL);
+}
+ZB(replace) {
+    (void)self; ARGC(3, ("replace expects 3 arguments (string, old, new)"));
+    if (a[0].t != ZSTR || a[1].t != ZSTR || a[2].t != ZSTR) zthrow("replace expects three strings");
+    ZStr *s = ZS(a[0]), *old = ZS(a[1]), *nw = ZS(a[2]); ZBuf b = {0};
+    if (old->len == 0) {                       /* insère entre chaque rune (strings.ReplaceAll) */
+        zb_put(&b, nw->s, (size_t)nw->len);
+        for (int64_t i = 0, adv; i < s->len; i += adv) {
+            zutf8_decode((unsigned char *)s->s + i, s->len - i, &adv);
+            zb_put(&b, s->s + i, (size_t)adv); zb_put(&b, nw->s, (size_t)nw->len);
+        }
+    } else {
+        const char *p = s->s, *end = s->s + s->len;
+        for (;;) {
+            const char *q = zmemmem(p, end - p, old->s, old->len);
+            if (!q) { zb_put(&b, p, (size_t)(end - p)); break; }
+            zb_put(&b, p, (size_t)(q - p)); zb_put(&b, nw->s, (size_t)nw->len); p = q + old->len;
+        }
+    }
+    V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
+}
+/* Messages d'erreur système au format de Go (« no such file or directory »). */
+static const char *zgo_errno(int e) {
+    switch (e) {
+    case ENOENT: return "no such file or directory";
+    case EACCES: return "permission denied";
+    case EISDIR: return "is a directory";
+    case ENOTDIR: return "not a directory";
+    case EEXIST: return "file exists";
+    default: { static char buf[128]; snprintf(buf, sizeof buf, "%s", strerror(e)); if (buf[0] >= 'A' && buf[0] <= 'Z') buf[0] += 32; return buf; }
+    }
+}
+static char *zread_all(const char *path, size_t *len, const char *fn) {
+    FILE *f = fopen(path, "rb");
+    if (!f) zthrow("%s: open %s: %s", fn, path, zgo_errno(errno));
+    struct stat st;
+    if (fstat(fileno(f), &st) == 0 && S_ISDIR(st.st_mode)) { fclose(f); zthrow("%s: read %s: is a directory", fn, path); }
+    ZBuf b = {0}; char tmp[1 << 15]; size_t k;
+    while ((k = fread(tmp, 1, sizeof tmp, f)) > 0) zb_put(&b, tmp, k);
+    fclose(f);
+    *len = b.n; if (!b.d) { b.d = malloc(1); b.d[0] = 0; }
+    return b.d;
+}
+ZB(read_file) {
+    (void)self; ARGC(1, ("read_file expects 1 argument (path)"));
+    if (a[0].t != ZSTR) zthrow("read_file: path must be a string, got %s", ztype(a[0]));
+    size_t len; char *d = zread_all(ZS(a[0])->s, &len, "read_file");
+    V v = zr_str_n(d, len); free(d); return v;
+}
+ZB(read_lines) {
+    (void)self; ARGC(1, ("read_lines expects 1 argument (path)"));
+    if (a[0].t != ZSTR) zthrow("read_lines: path must be a string");
+    size_t len; char *d = zread_all(ZS(a[0])->s, &len, "read_lines");
+    while (len > 0 && d[len - 1] == '\n') len--;
+    V out = zr_arr(0);
+    if (len > 0) {
+        size_t start = 0;
+        for (size_t i = 0; i <= len; i++)
+            if (i == len || d[i] == '\n') { out = zarr_append(out, zr_str_n(d + start, i - start)); start = i + 1; }
+    }
+    free(d); return out;
+}
+ZB(write_file) {
+    (void)self; ARGC(2, ("write_file expects 2 arguments (path, content)"));
+    if (a[0].t != ZSTR || a[1].t != ZSTR) zthrow("write_file expects two strings");
+    FILE *f = fopen(ZS(a[0])->s, "wb");
+    if (!f) zthrow("write_file: open %s: %s", ZS(a[0])->s, zgo_errno(errno));
+    fwrite(ZS(a[1])->s, 1, (size_t)ZS(a[1])->len, f); fclose(f);
+    return ZNIL;
+}
+ZB(input) {
+    (void)self; (void)a; ARGC(0, ("input expects no argument"));
+    fflush(stdout);
+    ZBuf b = {0}; int c;
+    while ((c = getchar()) != EOF && c != '\n') zb_putc(&b, (char)c);
+    while (b.n && b.d[b.n - 1] == '\r') b.n--;
+    V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
+}
+ZB(cli_args) { (void)self; (void)a; (void)n; return zcli_args; }
+ZB(abs) {
+    (void)self; ARGC(1, ("abs expects 1 argument"));
+    if (a[0].t == ZINT) return a[0].u.i < 0 ? zr_int((int64_t)(0 - (uint64_t)a[0].u.i)) : a[0];
+    if (a[0].t == ZFLOAT) return zr_float(fabs(a[0].u.f));
+    zthrow("abs expects a number, got %s", ztype(a[0]));
+}
+static V zminmax(const char *name, V *a, int64_t n, int is_min) {
+    if (n == 0) zthrow("%s expects at least 1 argument", name);
+    if (a[0].t != ZINT) zthrow("%s expects integers", name);
+    int64_t best = a[0].u.i;
+    for (int64_t i = 1; i < n; i++) {
+        if (a[i].t != ZINT) zthrow("%s expects integers", name);
+        if (is_min ? a[i].u.i < best : a[i].u.i > best) best = a[i].u.i;
+    }
+    return zr_int(best);
+}
+ZB(min) { (void)self; return zminmax("min", a, n, 1); }
+ZB(max) { (void)self; return zminmax("max", a, n, 0); }
+ZB(range) {
+    (void)self; int64_t start = 0, end;
+    if (n == 1) { if (a[0].t != ZINT) zthrow("range expects integers"); end = a[0].u.i; }
+    else if (n == 2) { if (a[0].t != ZINT || a[1].t != ZINT) zthrow("range expects integers"); start = a[0].u.i; end = a[1].u.i; }
+    else zthrow("range expects 1 or 2 arguments");
+    int64_t len = end > start ? end - start : 0;
+    V r = zr_arr(len);
+    for (int64_t k = 0; k < len; k++) ZA(r)->items[k] = zr_int(start + k);
+    return r;
+}
+ZB(reverse) {
+    (void)self; ARGC(1, ("reverse expects 1 argument"));
+    if (a[0].t == ZARR) {
+        int64_t len = ZA(a[0])->len; V r = zr_arr(len);
+        for (int64_t k = 0; k < len; k++) ZA(r)->items[len - 1 - k] = ZA(a[0])->items[k];
+        return r;
+    }
+    if (a[0].t == ZSTR) {
+        ZStr *s = ZS(a[0]); int64_t len = zstr_len(s); ZBuf b = {0}; char tmp[4];
+        for (int64_t k = len - 1; k >= 0; k--) { int m = zutf8_encode(zstr_rune(s, k), tmp); zb_put(&b, tmp, (size_t)m); }
+        V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
+    }
+    zthrow("reverse does not accept %s", ztype(a[0]));
+}
+static int zcmp_int(const void *x, const void *y) {
+    int64_t a = ((const V *)x)->u.i, b = ((const V *)y)->u.i; return a < b ? -1 : a > b;
+}
+static int zcmp_str(const void *x, const void *y) { return zstr_cmp(ZS(*(const V *)x), ZS(*(const V *)y)); }
+ZB(sort) {
+    (void)self; ARGC(1, ("sort expects 1 argument"));
+    if (a[0].t != ZARR) zthrow("sort expects an array");
+    V r = zr_array(ZA(a[0])->len, ZA(a[0])->items);
+    int64_t len = ZA(r)->len;
+    if (len == 0) return r;
+    if (ZA(r)->items[0].t == ZINT) qsort(ZA(r)->items, (size_t)len, sizeof(V), zcmp_int);
+    else if (ZA(r)->items[0].t == ZSTR) qsort(ZA(r)->items, (size_t)len, sizeof(V), zcmp_str);
+    else zthrow("sort: array of integers or strings expected");
+    return r;
+}
+ZB(repeat) {
+    (void)self; ARGC(2, ("repeat expects 2 arguments (string, count)"));
+    if (a[0].t != ZSTR || a[1].t != ZINT) zthrow("repeat expects a string and an integer");
+    if (a[1].u.i < 0) zthrow("repeat: negative count");
+    ZBuf b = {0};
+    for (int64_t k = 0; k < a[1].u.i; k++) zb_put(&b, ZS(a[0])->s, (size_t)ZS(a[0])->len);
+    V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
+}
+ZB(ord) {
+    (void)self; ARGC(1, ("ord expects 1 argument"));
+    if (a[0].t != ZSTR || ZS(a[0])->len == 0) zthrow("ord expects a non-empty string");
+    return zr_int(zstr_rune(ZS(a[0]), 0));
+}
+ZB(chr) {
+    (void)self; ARGC(1, ("chr expects 1 argument"));
+    if (a[0].t != ZINT) zthrow("chr expects an integer");
+    int64_t r = a[0].u.i;
+    return zr_char(r < 0 || r > 0x10FFFF ? 0xFFFD : (int32_t)r);
+}
+static double znum(const char *name, V *a, int64_t n) {
+    if (n != 1) zthrow("%s expects 1 argument", name);
+    if (a[0].t == ZINT) return (double)a[0].u.i;
+    if (a[0].t == ZFLOAT) return a[0].u.f;
+    zthrow("%s expects a number, got %s", name, ztype(a[0]));
+}
+ZB(sqrt) { (void)self; return zr_float(sqrt(znum("sqrt", a, n))); }
+ZB(floor) { (void)self; return zr_int((int64_t)floor(znum("floor", a, n))); }
+ZB(ceil) { (void)self; return zr_int((int64_t)ceil(znum("ceil", a, n))); }
+ZB(round) { (void)self; return zr_int((int64_t)round(znum("round", a, n))); }
+ZB(pow) {
+    (void)self; ARGC(2, ("pow expects 2 arguments"));
+    double x = znum("pow", a, 1), y = znum("pow", a + 1, 1);
+    return zr_float(pow(x, y));
+}
+ZB(random) { (void)self; (void)a; ARGC(0, ("random expects no argument")); return zr_float(drand48()); }
+ZB(random_int) {
+    (void)self; ARGC(1, ("random_int expects 1 argument"));
+    if (a[0].t != ZINT || a[0].u.i <= 0) zthrow("random_int expects a positive integer");
+    return zr_int((int64_t)(drand48() * (double)a[0].u.i));
+}
+ZB(now) { (void)self; (void)a; ARGC(0, ("now expects no argument")); return zr_int((int64_t)time(NULL)); }
+ZB(getenv) {
+    (void)self; ARGC(1, ("getenv expects 1 argument"));
+    if (a[0].t != ZSTR) zthrow("getenv expects a string");
+    const char *v = getenv(ZS(a[0])->s);
+    return zr_cstr(v ? v : "");
+}
+ZB(exit) {
+    (void)self; int code = 0;
+    if (n == 1 && a[0].t == ZINT) code = (int)a[0].u.i;
+    fflush(stdout); exit(code);
+}
+ZB(format) {
+    (void)self;
+    if (n == 0) zthrow("format expects at least a template string");
+    if (a[0].t != ZSTR) zthrow("format: first argument must be a string");
+    ZBuf b = {0}; const char *s = ZS(a[0])->s, *end = s + ZS(a[0])->len; int64_t k = 1;
+    for (;;) {
+        const char *q = zmemmem(s, end - s, "{}", 2);
+        if (!q || k >= n) { zb_put(&b, s, (size_t)(end - s)); break; }
+        zb_put(&b, s, (size_t)(q - s)); zinspect(&b, a[k++]); s = q + 2;
+    }
+    V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
+}
+ZB(type_of) {
+    (void)self; ARGC(1, ("type_of expects 1 argument"));
+    V v = zr_deref(a[0]);
+    const char *t = "null";
+    switch (v.t) {
+    case ZINT: t = "int"; break; case ZFLOAT: t = "float"; break; case ZSTR: t = "string"; break;
+    case ZBOOL: t = "bool"; break; case ZARR: t = "array"; break; case ZMAP: t = "map"; break;
+    case ZSTRUCT: t = "struct"; break; case ZFUNC: t = "func"; break; default: break;
+    }
+    return zr_cstr(t);
+}
+ZB(raise) {
+    (void)self; ARGC(1, ("raise expects 1 argument (message)"));
+    ZBuf b = {0}; zinspect(&b, a[0]);
+    zthrow("%s", b.d ? b.d : "");
+}
+ZB(exists) {
+    (void)self; ARGC(1, ("exists expects 1 argument"));
+    if (a[0].t != ZSTR) zthrow("exists expects a string");
+    struct stat st; return zr_bool(stat(ZS(a[0])->s, &st) == 0);
+}
+static int zcmp_cstr(const void *x, const void *y) { return strcmp(*(char *const *)x, *(char *const *)y); }
+ZB(list_dir) {
+    (void)self; ARGC(1, ("list_dir expects 1 argument"));
+    if (a[0].t != ZSTR) zthrow("list_dir expects a string");
+    DIR *d = opendir(ZS(a[0])->s);
+    if (!d) zthrow("list_dir: open %s: %s", ZS(a[0])->s, zgo_errno(errno));
+    char **names = NULL; size_t cnt = 0, cap = 0; struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (cnt == cap) { cap = cap ? cap * 2 : 16; names = realloc(names, cap * sizeof *names); }
+        names[cnt++] = strdup(e->d_name);
+    }
+    closedir(d);
+    qsort(names, cnt, sizeof *names, zcmp_cstr);
+    V r = zr_arr((int64_t)cnt);
+    for (size_t i = 0; i < cnt; i++) { ZA(r)->items[i] = zr_cstr(names[i]); free(names[i]); }
+    free(names); return r;
+}
+
+/* Expressions régulières : regex POSIX étendues ; \d \w \s (syntaxe RE2) traduits. */
+static void zregex(const char *fn, V pat, regex_t *re) {
+    ZBuf b = {0}; const char *p = ZS(pat)->s;
+    for (; *p; p++) {
+        if (*p == '\\' && p[1]) {
+            switch (p[1]) {
+            case 'd': zb_puts(&b, "[0-9]"); p++; continue;
+            case 'D': zb_puts(&b, "[^0-9]"); p++; continue;
+            case 'w': zb_puts(&b, "[A-Za-z0-9_]"); p++; continue;
+            case 'W': zb_puts(&b, "[^A-Za-z0-9_]"); p++; continue;
+            case 's': zb_puts(&b, "[[:space:]]"); p++; continue;
+            case 'S': zb_puts(&b, "[^[:space:]]"); p++; continue;
+            }
+        }
+        zb_putc(&b, *p);
+    }
+    int rc = regcomp(re, b.d ? b.d : "", REG_EXTENDED);
+    free(b.d);
+    if (rc) { char msg[256]; regerror(rc, re, msg, sizeof msg); zthrow("%s: invalid pattern: %s", fn, msg); }
+}
+ZB(match) {
+    (void)self; ARGC(2, ("match expects 2 arguments (pattern, string)"));
+    if (a[0].t != ZSTR || a[1].t != ZSTR) zthrow("match expects two strings");
+    regex_t re; zregex("match", a[0], &re);
+    int ok = regexec(&re, ZS(a[1])->s, 0, NULL, 0) == 0;
+    regfree(&re); return zr_bool(ok);
+}
+ZB(find_all) {
+    (void)self; ARGC(2, ("find_all expects 2 arguments (pattern, string)"));
+    if (a[0].t != ZSTR || a[1].t != ZSTR) zthrow("find_all expects two strings");
+    regex_t re; zregex("find_all", a[0], &re);
+    V out = zr_arr(0); const char *s = ZS(a[1])->s; int64_t len = ZS(a[1])->len, pos = 0;
+    while (pos <= len) {
+        regmatch_t m;
+        if (regexec(&re, s + pos, 1, &m, pos ? REG_NOTBOL : 0) != 0) break;
+        out = zarr_append(out, zr_str_n(s + pos + m.rm_so, (size_t)(m.rm_eo - m.rm_so)));
+        if (m.rm_eo == m.rm_so) { if (pos + m.rm_eo >= len) break; int64_t adv; zutf8_decode((unsigned char *)s + pos + m.rm_eo, len - pos - m.rm_eo, &adv); pos += m.rm_eo + adv; }
+        else pos += m.rm_eo;
+    }
+    regfree(&re); return out;
+}
+
+/* http_get : http:// par sockets ; https:// via libcurl si elle est installée. */
+typedef struct { ZBuf *b; } ZCurlCtx;
+static size_t zcurl_write(char *d, size_t sz, size_t nm, void *ud) { zb_put((ZBuf *)ud, d, sz * nm); return sz * nm; }
+ZB(http_get) {
+    (void)self; ARGC(1, ("http_get expects 1 argument (url)"));
+    if (a[0].t != ZSTR) zthrow("http_get expects a string");
+    const char *url = ZS(a[0])->s;
+    if (!strncmp(url, "https://", 8)) {
+        void *h = dlopen("libcurl.so.4", RTLD_NOW);
+        if (!h) zthrow("http_get: https requires libcurl (not found)");
+        void *(*init)(void) = (void *(*)(void))dlsym(h, "curl_easy_init");
+        int (*setopt)(void *, int, ...) = (int (*)(void *, int, ...))dlsym(h, "curl_easy_setopt");
+        int (*perform)(void *) = (int (*)(void *))dlsym(h, "curl_easy_perform");
+        void (*cleanup)(void *) = (void (*)(void *))dlsym(h, "curl_easy_cleanup");
+        const char *(*strerr)(int) = (const char *(*)(int))dlsym(h, "curl_easy_strerror");
+        void *c = init(); ZBuf b = {0};
+        setopt(c, 10002, url);                 /* CURLOPT_URL */
+        setopt(c, 20011, zcurl_write);         /* CURLOPT_WRITEFUNCTION */
+        setopt(c, 10001, &b);                  /* CURLOPT_WRITEDATA */
+        setopt(c, 52, 1L);                     /* CURLOPT_FOLLOWLOCATION */
+        setopt(c, 13, 30L);                    /* CURLOPT_TIMEOUT */
+        int rc = perform(c); cleanup(c);
+        if (rc) zthrow("http_get: %s", strerr(rc));
+        V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
+    }
+    if (strncmp(url, "http://", 7)) zthrow("http_get: unsupported protocol scheme");
+    char host[256] = {0}, port[16] = "80"; const char *path = "/";
+    const char *p = url + 7, *slash = strchr(p, '/');
+    size_t hl = slash ? (size_t)(slash - p) : strlen(p);
+    if (hl >= sizeof host) hl = sizeof host - 1;
+    memcpy(host, p, hl); if (slash) path = slash;
+    char *colon = strchr(host, ':');
+    if (colon) { *colon = 0; snprintf(port, sizeof port, "%s", colon + 1); }
+    struct addrinfo hints = {0}, *res; hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port, &hints, &res)) zthrow("http_get: lookup %s: no such host", host);
+    int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd < 0 || connect(fd, res->ai_addr, res->ai_addrlen)) { freeaddrinfo(res); zthrow("http_get: connection refused"); }
+    freeaddrinfo(res);
+    ZBuf req = {0};
+    zb_printf(&req, "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: zix\r\nConnection: close\r\n\r\n", path, host);
+    if (write(fd, req.d, req.n) < 0) { free(req.d); close(fd); zthrow("http_get: write failed"); }
+    free(req.d);
+    ZBuf resp = {0}; char tmp[1 << 14]; ssize_t k;
+    while ((k = read(fd, tmp, sizeof tmp)) > 0) zb_put(&resp, tmp, (size_t)k);
+    close(fd);
+    const char *body = resp.d ? strstr(resp.d, "\r\n\r\n") : NULL;
+    V v = body ? zr_str_n(body + 4, resp.n - (size_t)(body + 4 - resp.d)) : zr_cstr("");
+    free(resp.d); return v;
+}
+
+/* ---- JSON (même comportement que encoding/json de Go) ---- */
+typedef struct { const char *s; int64_t n, i; } ZJ;
+static void zj_quote_char(ZBuf *b, unsigned char c) {
+    if (c == '\'') { zb_puts(b, "'\\''"); return; }
+    if (c == '"') { zb_puts(b, "'\"'"); return; }
+    ZBuf q = {0}; char one = (char)c; zb_goquote(&q, &one, 1);
+    zb_putc(b, '\''); zb_put(b, q.d + 1, q.n - 2); zb_putc(b, '\''); free(q.d);
+}
+static void zj_fail(ZJ *j, const char *ctx) __attribute__((noreturn));
+static void zj_fail(ZJ *j, const char *ctx) {
+    if (j->i >= j->n) zthrow("json_parse: unexpected end of JSON input");
+    ZBuf b = {0}; zb_puts(&b, "json_parse: invalid character ");
+    zj_quote_char(&b, (unsigned char)j->s[j->i]); zb_puts(&b, " "); zb_puts(&b, ctx);
+    zthrow("%s", b.d);
+}
+static void zj_ws(ZJ *j) { while (j->i < j->n && strchr(" \t\r\n", j->s[j->i])) j->i++; }
+static V zj_value(ZJ *j);
+static int zj_hex4(ZJ *j, int32_t *out) {
+    int32_t v = 0;
+    for (int k = 0; k < 4; k++) {
+        if (j->i >= j->n) return 0;
+        char c = j->s[j->i]; int d;
+        if (c >= '0' && c <= '9') d = c - '0'; else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10; else return 0;
+        v = v * 16 + d; j->i++;
+    }
+    *out = v; return 1;
+}
+static V zj_string(ZJ *j) {
+    j->i++; ZBuf b = {0}; char tmp[4];
+    for (;;) {
+        if (j->i >= j->n) { free(b.d); zthrow("json_parse: unexpected end of JSON input"); }
+        unsigned char c = (unsigned char)j->s[j->i];
+        if (c == '"') { j->i++; break; }
+        if (c < 0x20) { free(b.d); zj_fail(j, "in string literal"); }
+        if (c == '\\') {
+            j->i++;
+            if (j->i >= j->n) { free(b.d); zthrow("json_parse: unexpected end of JSON input"); }
+            char e = j->s[j->i++];
+            switch (e) {
+            case '"': zb_putc(&b, '"'); break; case '\\': zb_putc(&b, '\\'); break; case '/': zb_putc(&b, '/'); break;
+            case 'b': zb_putc(&b, '\b'); break; case 'f': zb_putc(&b, '\f'); break; case 'n': zb_putc(&b, '\n'); break;
+            case 'r': zb_putc(&b, '\r'); break; case 't': zb_putc(&b, '\t'); break;
+            case 'u': {
+                int32_t r;
+                if (!zj_hex4(j, &r)) { free(b.d); zj_fail(j, "in \\u hexadecimal character escape"); }
+                if (r >= 0xD800 && r < 0xDC00 && j->i + 6 <= j->n && j->s[j->i] == '\\' && j->s[j->i + 1] == 'u') {
+                    int64_t save = j->i; int32_t lo; j->i += 2;
+                    if (zj_hex4(j, &lo) && lo >= 0xDC00 && lo < 0xE000) r = 0x10000 + ((r - 0xD800) << 10) + (lo - 0xDC00);
+                    else { j->i = save; r = 0xFFFD; }
+                } else if (r >= 0xD800 && r < 0xE000) r = 0xFFFD;
+                int k = zutf8_encode(r, tmp); zb_put(&b, tmp, (size_t)k); break;
+            }
+            default: j->i--; free(b.d); zj_fail(j, "in string escape code");
+            }
+            continue;
+        }
+        int64_t adv; int32_t r = zutf8_decode((unsigned char *)j->s + j->i, j->n - j->i, &adv);
+        if (r == 0xFFFD && adv == 1 && c >= 0x80) { int k = zutf8_encode(0xFFFD, tmp); zb_put(&b, tmp, (size_t)k); }
+        else zb_put(&b, j->s + j->i, (size_t)adv);
+        j->i += adv;
+    }
+    V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
+}
+typedef struct { ZStr *k; V v; int64_t order; } ZJPair;
+static int zj_paircmp(const void *x, const void *y) {
+    const ZJPair *a = x, *b = y; int c = zstr_cmp(a->k, b->k);
+    return c ? c : (a->order < b->order ? -1 : 1);
+}
+static V zj_value(ZJ *j) {
+    zj_ws(j);
+    if (j->i >= j->n) zthrow("json_parse: unexpected end of JSON input");
+    char c = j->s[j->i];
+    if (c == '"') return zj_string(j);
+    if (c == '{') {
+        j->i++; ZJPair *pairs = NULL; int64_t np = 0, cap = 0;
+        zj_ws(j);
+        if (j->i < j->n && j->s[j->i] == '}') j->i++;
+        else for (;;) {
+            zj_ws(j);
+            if (j->i >= j->n || j->s[j->i] != '"') { free(pairs); zj_fail(j, "looking for beginning of object key string"); }
+            V k = zj_string(j); zj_ws(j);
+            if (j->i >= j->n || j->s[j->i] != ':') { free(pairs); zj_fail(j, "after object key"); }
+            j->i++;
+            V v = zj_value(j);
+            if (np == cap) { cap = cap ? cap * 2 : 8; pairs = realloc(pairs, (size_t)cap * sizeof *pairs); }
+            pairs[np].k = ZS(k); pairs[np].v = v; pairs[np].order = np; np++;
+            zj_ws(j);
+            if (j->i < j->n && j->s[j->i] == ',') { j->i++; continue; }
+            if (j->i < j->n && j->s[j->i] == '}') { j->i++; break; }
+            free(pairs); zj_fail(j, "after object key:value pair");
+        }
+        qsort(pairs, (size_t)np, sizeof *pairs, zj_paircmp);   /* clés triées, la dernière gagne */
+        V m = zr_map();
+        for (int64_t k = 0; k < np; k++) zmap_put(ZM(m), pairs[k].k, pairs[k].v);
+        free(pairs); return m;
+    }
+    if (c == '[') {
+        j->i++; V out = zr_arr(0); zj_ws(j);
+        if (j->i < j->n && j->s[j->i] == ']') { j->i++; return out; }
+        for (;;) {
+            out = zarr_append(out, zj_value(j)); zj_ws(j);
+            if (j->i < j->n && j->s[j->i] == ',') { j->i++; continue; }
+            if (j->i < j->n && j->s[j->i] == ']') { j->i++; return out; }
+            zj_fail(j, "after array element");
+        }
+    }
+    const char *lits[] = {"true", "false", "null"};
+    for (int k = 0; k < 3; k++) if (c == lits[k][0]) {
+        for (int q = 1; lits[k][q]; q++) {
+            j->i++;
+            if (j->i >= j->n) zthrow("json_parse: unexpected end of JSON input");
+            if (j->s[j->i] != lits[k][q]) {
+                char ctx[64]; snprintf(ctx, sizeof ctx, "in literal %s (expecting '%c')", lits[k], lits[k][q]);
+                zj_fail(j, ctx);
+            }
+        }
+        j->i++;
+        return k == 0 ? ZTRUE : k == 1 ? ZFALSE : ZNIL;
+    }
+    if (c == '-' || (c >= '0' && c <= '9')) {
+        int64_t start = j->i;
+        if (j->s[j->i] == '-') j->i++;
+        if (j->i >= j->n) zthrow("json_parse: unexpected end of JSON input");
+        if (j->s[j->i] == '0') j->i++;
+        else if (j->s[j->i] >= '1' && j->s[j->i] <= '9') while (j->i < j->n && j->s[j->i] >= '0' && j->s[j->i] <= '9') j->i++;
+        else zj_fail(j, "in numeric literal");
+        if (j->i < j->n && j->s[j->i] == '.') {
+            j->i++;
+            if (j->i >= j->n || j->s[j->i] < '0' || j->s[j->i] > '9') zj_fail(j, "after decimal point in numeric literal");
+            while (j->i < j->n && j->s[j->i] >= '0' && j->s[j->i] <= '9') j->i++;
+        }
+        if (j->i < j->n && (j->s[j->i] == 'e' || j->s[j->i] == 'E')) {
+            j->i++;
+            if (j->i < j->n && (j->s[j->i] == '+' || j->s[j->i] == '-')) j->i++;
+            if (j->i >= j->n || j->s[j->i] < '0' || j->s[j->i] > '9') zj_fail(j, "in exponent of numeric literal");
+            while (j->i < j->n && j->s[j->i] >= '0' && j->s[j->i] <= '9') j->i++;
+        }
+        char tmp[64]; int64_t len = j->i - start; if (len > 63) len = 63;
+        memcpy(tmp, j->s + start, (size_t)len); tmp[len] = 0;
+        double f = strtod(tmp, NULL);
+        if (f == trunc(f)) return zr_int((int64_t)f);
+        return zr_float(f);
+    }
+    zj_fail(j, "looking for beginning of value");
+}
+ZB(json_parse) {
+    (void)self; ARGC(1, ("json_parse expects 1 argument"));
+    if (a[0].t != ZSTR) zthrow("json_parse expects a string");
+    ZJ j = {ZS(a[0])->s, ZS(a[0])->len, 0};
+    V v = zj_value(&j); zj_ws(&j);
+    if (j.i < j.n) zj_fail(&j, "after top-level value");
+    return v;
+}
+static void zj_str(ZBuf *b, const char *s, int64_t n) {
+    static const char *hex = "0123456789abcdef";
+    zb_putc(b, '"');
+    for (int64_t i = 0; i < n;) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x80) {
+            if (c == '"' || c == '\\') { zb_putc(b, '\\'); zb_putc(b, (char)c); }
+            else if (c == '\n') zb_puts(b, "\\n");
+            else if (c == '\r') zb_puts(b, "\\r");
+            else if (c == '\t') zb_puts(b, "\\t");
+            else if (c == '\b') zb_puts(b, "\\b");
+            else if (c == '\f') zb_puts(b, "\\f");
+            else if (c < 0x20 || c == '<' || c == '>' || c == '&') { zb_puts(b, "\\u00"); zb_putc(b, hex[c >> 4]); zb_putc(b, hex[c & 15]); }
+            else zb_putc(b, (char)c);
+            i++; continue;
+        }
+        int64_t adv; int32_t r = zutf8_decode((const unsigned char *)s + i, n - i, &adv);
+        if (r == 0xFFFD && adv == 1) zb_puts(b, "\\ufffd");
+        else if (r == 0x2028 || r == 0x2029) zb_printf(b, "\\u%04x", r);
+        else zb_put(b, s + i, (size_t)adv);
+        i += adv;
+    }
+    zb_putc(b, '"');
+}
+static void zj_float(ZBuf *b, double f) {
+    double af = fabs(f);
+    if (af != 0 && (af < 1e-6 || af >= 1e21)) {
+        ZBuf t = {0}; zfmt_float(&t, f, 'e');
+        /* encoding/json : e-09 -> e-9 */
+        if (t.n >= 4 && t.d[t.n - 4] == 'e' && t.d[t.n - 3] == '-' && t.d[t.n - 2] == '0') { t.d[t.n - 2] = t.d[t.n - 1]; t.n--; }
+        zb_put(b, t.d, t.n); free(t.d);
+    } else zfmt_float(b, f, 'f');
+}
+typedef struct { const char *k; int64_t kn; V v; } ZJOut;
+static int zj_outcmp(const void *x, const void *y) {
+    const ZJOut *a = x, *b = y; int64_t n = a->kn < b->kn ? a->kn : b->kn;
+    int c = memcmp(a->k, b->k, (size_t)n); return c ? c : (a->kn < b->kn ? -1 : a->kn > b->kn);
+}
+static void zj_encode(ZBuf *b, V v) {
+    switch (v.t) {
+    case ZNULL: zb_puts(b, "null"); return;
+    case ZBOOL: zb_puts(b, v.u.i ? "true" : "false"); return;
+    case ZINT: zb_printf(b, "%lld", (long long)v.u.i); return;
+    case ZFLOAT:
+        if (isnan(v.u.f) || isinf(v.u.f)) { ZBuf t = {0}; zfmt_float(&t, v.u.f, 'G'); zthrow("json_str: json: unsupported value: %s", t.d); }
+        zj_float(b, v.u.f); return;
+    case ZSTR: zj_str(b, ZS(v)->s, ZS(v)->len); return;
+    case ZARR: {
+        zb_putc(b, '[');
+        for (int64_t i = 0; i < ZA(v)->len; i++) { if (i) zb_putc(b, ','); zj_encode(b, ZA(v)->items[i]); }
+        zb_putc(b, ']'); return;
+    }
+    case ZMAP: case ZSTRUCT: {
+        int64_t cnt = v.t == ZMAP ? ZM(v)->n : ((ZStruct *)v.u.p)->n;
+        ZJOut *items = malloc((size_t)(cnt ? cnt : 1) * sizeof *items);
+        for (int64_t i = 0; i < cnt; i++) {
+            if (v.t == ZMAP) { items[i].k = ZM(v)->keys[i]->s; items[i].kn = ZM(v)->keys[i]->len; items[i].v = ZM(v)->vals[i]; }
+            else { ZStruct *s = v.u.p; items[i].k = s->fields[i]; items[i].kn = (int64_t)strlen(s->fields[i]); items[i].v = s->vals[i]; }
+        }
+        qsort(items, (size_t)cnt, sizeof *items, zj_outcmp);   /* Go trie les clés */
+        zb_putc(b, '{');
+        for (int64_t i = 0; i < cnt; i++) {
+            if (i) zb_putc(b, ',');
+            zj_str(b, items[i].k, items[i].kn); zb_putc(b, ':'); zj_encode(b, items[i].v);
+        }
+        zb_putc(b, '}'); free(items); return;
+    }
+    default: zthrow("json_str: cannot serialize %s", ztype(v));
+    }
+}
+ZB(json_str) {
+    (void)self; ARGC(1, ("json_str expects 1 argument"));
+    ZBuf b = {0}; zj_encode(&b, a[0]);
+    V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
+}
+
+/* Table des builtins (valeurs fonction : builtin utilisé comme valeur). */
+static V zbuiltin_value(const char *name, ZFn fn) { V v = zr_func(name, 0, NULL, fn, 0, NULL); ((ZFunc *)v.u.p)->builtin = 1; return v; }
+
+/* ------------------------------------------------------------ démarrage */
+static void zrt_init(int argc, char **argv, char *stack_base) {
+    zstack_base = stack_base;
+    setvbuf(stdout, zoutbuf, _IOFBF, sizeof zoutbuf);
+    srand48((long)time(NULL));
+    zgc_root(zint_cache, sizeof zint_cache);
+    zgc_root(zascii_chars, sizeof zascii_chars);
+    zgc_root(&zerr_msg, sizeof zerr_msg);
+    zgc_root(&zcli_args, sizeof zcli_args);
+    for (int i = 0; i < 4096 + 257; i++) { zint_cache[i].t = ZINT; zint_cache[i].u.i = i - 256; }
+    for (int c = 0; c < 128; c++) { char ch = (char)c; zascii_chars[c] = zr_str_n(&ch, 1); ZS(zascii_chars[c])->ascii = 1; }
+    zcli_args = zr_arr(argc > 1 ? argc - 1 : 0);
+    for (int i = 1; i < argc; i++) ZA(zcli_args)->items[i - 1] = zr_cstr(argv[i]);
+}
+/* ====================================================== fin du runtime ===== */

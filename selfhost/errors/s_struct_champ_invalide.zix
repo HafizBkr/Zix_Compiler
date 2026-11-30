@@ -1,0 +1,2 @@
+// Syntaxe : struct champ invalide
+struct P { 1 }

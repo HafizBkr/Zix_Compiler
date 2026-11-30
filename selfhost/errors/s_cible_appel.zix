@@ -1,0 +1,3 @@
+// Syntaxe : cible appel
+func f() { }
+f() = 3;

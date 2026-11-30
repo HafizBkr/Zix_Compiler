@@ -47,7 +47,38 @@ func (f *Float) Inspect() string { return strconv.FormatFloat(f.Value, 'g', -1, 
 
 type String struct {
 	Value string
-	ascii int8 // cache : 0 inconnu, 1 ASCII pur, 2 non-ASCII (la chaîne est immuable)
+	ascii int8   // cache : 0 inconnu, 1 ASCII pur, 2 non-ASCII (la chaîne est immuable)
+	runes []rune // cache : la chaîne en runes, calculé à la 1re indexation (non-ASCII)
+}
+
+// Runes renvoie la chaîne découpée en runes, mémorisée (la chaîne est immuable) :
+// indexer ou mesurer une chaîne non-ASCII ne la reconvertit plus à chaque fois.
+func (s *String) Runes() []rune {
+	if s.runes == nil {
+		s.runes = []rune(s.Value)
+	}
+	return s.runes
+}
+
+// CharAt renvoie le caractère d'indice i (0 <= i < longueur) sans allocation
+// pour les caractères ASCII.
+func (s *String) CharAt(i int) *String {
+	if s.IsASCII() {
+		return asciiChars[s.Value[i]]
+	}
+	r := s.Runes()[i]
+	if r < 128 {
+		return asciiChars[r]
+	}
+	return &String{Value: string(r)}
+}
+
+// Len renvoie la longueur en caractères (O(1) une fois la chaîne analysée).
+func (s *String) Len() int {
+	if s.IsASCII() {
+		return len(s.Value)
+	}
+	return len(s.Runes())
 }
 
 // IsASCII indique (en mémorisant le résultat) si la chaîne n'a que des octets
@@ -87,10 +118,15 @@ func (b *Boolean) Inspect() string { return fmt.Sprintf("%t", b.Value) }
 
 type Array struct {
 	Elements []Object
-	// extended : un autre tableau (issu de push) partage la mémoire de celui-ci
-	// au-delà de sa longueur. Un nouveau push doit alors copier, et une écriture
-	// a[i] = v doit d'abord détacher ce tableau (copie à l'écriture).
+	// Partage mémoire créé par Append (push en O(1) amorti) :
+	//  - extended : un tableau plus récent partage la mémoire de celui-ci
+	//    au-delà de sa longueur (un nouveau push doit donc copier) ;
+	//  - shared : les `shared` premiers éléments sont partagés avec un tableau
+	//    plus ancien (qui reste lisible : les builtins ne déplacent pas).
+	// Toute écriture qui serait visible de l'autre tableau détache d'abord
+	// celui-ci (copie à l'écriture) : chaque tableau garde une sémantique de valeur.
 	extended bool
+	shared   int
 }
 
 // Append renvoie un tableau = a + [v] en O(1) amorti : il réutilise la capacité
@@ -100,7 +136,7 @@ func (a *Array) Append(v Object) *Array {
 	n := len(a.Elements)
 	if !a.extended && n < cap(a.Elements) {
 		a.extended = true
-		return &Array{Elements: append(a.Elements, v)}
+		return &Array{Elements: append(a.Elements, v), shared: n}
 	}
 	c := 2 * n
 	if c < 4 {
@@ -112,11 +148,14 @@ func (a *Array) Append(v Object) *Array {
 	return &Array{Elements: elems}
 }
 
-// Detach garantit que ce tableau possède sa mémoire avant une écriture en place.
-func (a *Array) Detach() {
-	if a.extended {
+// DetachFor garantit qu'écrire à l'indice i n'affectera aucun autre tableau.
+// Écrire au-delà du préfixe partagé (ex. dans la case qu'on vient d'ajouter)
+// reste gratuit.
+func (a *Array) DetachFor(i int) {
+	if a.extended || i < a.shared {
 		a.Elements = append([]Object(nil), a.Elements...)
 		a.extended = false
+		a.shared = 0
 	}
 }
 
@@ -241,14 +280,67 @@ type CompiledFunction struct {
 	Instructions []byte // code.Instructions, évité pour ne pas importer code
 	NumLocals    int
 	NumParams    int
+	Name         string     // pour les messages d'erreur
+	Params       []string   // pour l'affichage (identique à l'interpréteur)
+	Lines        []LineInfo // position d'instruction -> ligne source (erreurs)
 }
 
-func (*CompiledFunction) Type() Type      { return "COMPILED_FUNCTION" }
-func (*CompiledFunction) Inspect() string { return "compiled_function" }
+// LineInfo : à partir de l'instruction Pos, le code provient de la ligne Line.
+type LineInfo struct{ Pos, Line int }
+
+// LineAt renvoie la ligne source de l'instruction à la position ip (0 si inconnue).
+func (f *CompiledFunction) LineAt(ip int) int {
+	line := 0
+	for _, li := range f.Lines {
+		if li.Pos > ip {
+			break
+		}
+		line = li.Line
+	}
+	return line
+}
+
+func (*CompiledFunction) Type() Type { return FunctionType }
+func (f *CompiledFunction) Inspect() string {
+	return fmt.Sprintf("func(%s) { ... }", strings.Join(f.Params, ", "))
+}
+
+// NativeFunction : une fonction Zix compilée en Go (backend -go). Elle reçoit
+// ses arguments et renvoie une valeur ; son affichage est celui de l'interpréteur.
+type NativeFunction struct {
+	Name   string
+	Params []string
+	Fn     func(args []Object) Object
+}
+
+func (*NativeFunction) Type() Type { return FunctionType }
+func (f *NativeFunction) Inspect() string {
+	return fmt.Sprintf("func(%s) { ... }", strings.Join(f.Params, ", "))
+}
+
+// Cell : une case partagée. Une variable capturée par une closure y est
+// stockée, si bien que la closure et la fonction qui l'a créée voient (et
+// modifient) la même variable, comme dans l'interpréteur.
+type Cell struct{ Value Object }
+
+func (*Cell) Type() Type        { return "CELL" }
+func (c *Cell) Inspect() string { return c.Value.Inspect() }
+
+// Closure : une fonction compilée + les cellules des variables qu'elle capture.
+type Closure struct {
+	Fn   *CompiledFunction
+	Free []*Cell
+}
+
+func (*Closure) Type() Type        { return FunctionType }
+func (c *Closure) Inspect() string { return c.Fn.Inspect() }
 
 // Pointer : un emprunt dans la VM — pointe directement vers une case (globale ou
 // locale sur la pile). Lire déréférence, écrire modifie la variable d'origine.
-type Pointer struct{ Elem *Object }
+type Pointer struct {
+	Elem    *Object
+	Mutable bool // emprunt `ref mut` (écriture permise)
+}
 
 func (*Pointer) Type() Type { return "POINTER" }
 func (p *Pointer) Inspect() string {

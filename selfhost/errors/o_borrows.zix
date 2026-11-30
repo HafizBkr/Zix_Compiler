@@ -1,0 +1,11 @@
+// Ownership : emprunts.
+func lit(x ref string) int { return len(x); }
+func modifie(x ref mut string) { x = x + "!"; }
+func tente(x ref string) { x = "non"; }
+func deux(a ref mut string, b ref string) { print(a, b); }
+var s = "texte";
+modifie(ref s);
+modifie(ref mut s);
+deux(ref mut s, ref s);
+deux(ref mut s, ref mut s);
+print(lit(ref s), s);

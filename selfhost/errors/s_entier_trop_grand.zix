@@ -1,0 +1,2 @@
+// Syntaxe : entier trop grand
+var x = 99999999999999999999;

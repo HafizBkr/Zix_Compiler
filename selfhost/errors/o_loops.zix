@@ -1,0 +1,30 @@
+// Ownership : moves dans les boucles, branches.
+func prend(v string) { print(v); }
+var s = "a";
+while true {
+    prend(s);
+    break;
+}
+var t = "b";
+for i in [1, 2] {
+    var local = "ok";
+    prend(local);
+    prend(t);
+}
+var c = "c";
+if true {
+    prend(c);
+} else {
+    print("rien");
+}
+print(c);
+var d = "d";
+var k = 1;
+switch k {
+    case 1 { prend(d); }
+    case 2 { prend(d); }
+}
+print(d);
+var e = "e";
+var f = func() { prend(e); };
+print(e);
