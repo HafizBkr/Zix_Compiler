@@ -1,9 +1,9 @@
 # Zix Compiler
 
 Zix est un petit langage de programmation et son implémentation de référence,
-écrits en Go. Objectif de design : **une syntaxe simple à lire comme Go, mais une
-gestion mémoire sûre et sans ramasse-miettes comme Rust** (modèle d'*ownership*
-avec déplacements, sans *lifetimes*).
+écrits en Go. Objectif de design : **une syntaxe simple à lire comme Go, avec une
+discipline de propriété inspirée de Rust** (modèle d'*ownership* avec
+déplacements et emprunts, sans *lifetimes*), vérifiée à la compilation.
 
 La pipeline est **connectée de bout en bout**, avec **deux backends d'exécution**
 qui consomment le même AST :
@@ -70,6 +70,15 @@ zix -go prog.zix                 # voir le Go généré   ·   zix -c prog.zix :
 ```
 
 ## Modèle mémoire (ownership)
+
+> **Ce que garantit Zix, précisément.** L'analyse d'ownership refuse à la
+> compilation les usages d'une chaîne ou d'un tableau après son déplacement, les
+> moves dans une boucle et les emprunts mutables en conflit. Elle est
+> **partielle** : les structs et les maps ne sont pas suivies, et les builtins
+> ne prennent jamais leurs arguments. À l'exécution, la mémoire est gérée par un
+> **ramasse-miettes** dans les quatre moteurs (celui de Go, ou celui du runtime
+> C) ; la libération « en fin de portée » est seulement tracée par `-drops`.
+> Zix n'offre donc pas la gestion mémoire sans ramasse-miettes de Rust.
 
 - Types **Copy** (`int`, `bool`) : copiés, réutilisables librement.
 - Types **Move** (`string`, `array`) : un **unique propriétaire**. Les lier à une

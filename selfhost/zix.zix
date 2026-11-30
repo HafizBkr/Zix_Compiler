@@ -159,6 +159,18 @@ var p = 0;
 var cur_dir = "";
 var STRUCT_NAMES = map();
 var SEEN = map();
+var ALIASES = map();               // alias de modules du fichier en cours
+var MOD_PREFIX = "";               // module importé avec alias : préfixe de ses noms
+var MOD_NAMES = map();             // ... et noms de premier niveau à préfixer
+
+// Nom de champ : jamais préfixé (comme field() dans le parseur natif).
+func field_name(name) {
+    if MOD_PREFIX != "" && len(name) > len(MOD_PREFIX) && slice(name, 0, len(MOD_PREFIX)) == MOD_PREFIX {
+        var base = slice(name, len(MOD_PREFIX), len(name));
+        if has(MOD_NAMES, base) { return base; }
+    }
+    return name;
+}
 
 var OPS = map();
 var op_code = 40;
@@ -176,7 +188,7 @@ for b in ["print", "len", "push", "str", "int", "float", "slice", "map",
     "ord", "chr", "sqrt", "floor", "ceil", "round", "pow", "random",
     "random_int", "now", "getenv", "exit", "format", "json_parse",
     "json_str", "exists", "list_dir", "match", "find_all", "http_get",
-    "type_of", "raise"] {
+    "type_of", "raise", "exec", "date", "sleep"] {
     b_code = b_code + 1;
     BUILTINS[b] = b_code;
 }
@@ -440,7 +452,7 @@ func parse_names(with_types) {
     eat("{");
     var names = [];
     while !at("}") {
-        names = push(names, expect_id());
+        names = push(names, field_name(expect_id()));
         if with_types && tk_kind[p] == "id" { p = p + 1; }
         if !at(",") { break; }
         p = p + 1;
@@ -586,9 +598,18 @@ func parse_stmt() int {
             if tk_kind[p] != "str" { expected("STRING"); }
             var path = join_path(ref cur_dir, tk_val[p]);
             p = p + 1;
+            var alias = "";
+            if tk_kind[p] == "id" && tk_val[p] == "as" {
+                p = p + 1;
+                alias = expect_id();
+                ALIASES[alias] = true;
+            }
             skip_semi();
-            if has(SEEN, path) { return node(36, 0, 0, 0, line); }
-            var imported = parse_file(path);
+            var key = path;
+            if alias != "" { key = path + " as " + alias; }
+            if has(SEEN, key) { return node(36, 0, 0, 0, line); }
+            SEEN[key] = true;
+            var imported = parse_file(path, alias);
             var ib = node(37, 0, 0, 0, line);   // bloc importé (« déplié »)
             nx[ib] = imported;
             return ib;
@@ -692,8 +713,12 @@ func parse_postfix() int {
     while at("[") || at(".") || at("(") {
         var line = tk_line[p];
         if at("(") {
-            if nk[e] < 15 || nk[e] > 19 { perr("only a function name can be called"); }
-            e = mk_call(ns[e], nl[e]);             // ex. (f)(x)
+            if nk[e] == 10 {
+                e = mk_method(ns[e], na[e], nl[e]);    // x.f(a) : appel f(x, a)
+            } else {
+                if nk[e] < 15 || nk[e] > 19 { perr("only a function name can be called"); }
+                e = mk_call(ns[e], nl[e]);             // ex. (f)(x)
+            }
         } else if at("[") {
             p = p + 1;
             var idx = parse_expr();
@@ -702,7 +727,7 @@ func parse_postfix() int {
         } else {
             p = p + 1;
             var fa = node(10, e, 0, 0, line);
-            var fname = expect_id();
+            var fname = field_name(expect_id());
             ns[fa] = fname;
             e = fa;
         }
@@ -722,6 +747,20 @@ func parse_list(close) {
     }
     eat(close);
     return items;
+}
+
+// Appel de méthode `cible.nom(arguments)` = `nom(cible, arguments)`.
+func mk_method(v, target, line) int {
+    p = p + 1;
+    var callee = mk_ident(v, line);
+    var rest = parse_list(")");
+    var args = [target];
+    for a in rest { args = push(args, a); }
+    var call_n = node(8, callee, len(args), 0, line);
+    ns[call_n] = v;
+    nx[call_n] = args;
+    if has(BUILTINS, v) { nn[call_n] = BUILTINS[v]; }
+    return call_n;
 }
 
 // Appel `nom(arguments)` (p sur la parenthèse ouvrante).
@@ -769,6 +808,12 @@ func parse_primary() int {
     }
     if k == "id" {
         p = p + 1;
+        if has(ALIASES, v) && at(".") {            // m.nom : nom du module aliasé
+            p = p + 1;
+            var mline = tk_line[p];
+            var member = expect_id();
+            return mk_ident(v + "__" + member, mline);
+        }
         if at("(") { return mk_call(v, line); }
         if at("{") && has(STRUCT_NAMES, v) {
             p = p + 1;
@@ -777,7 +822,7 @@ func parse_primary() int {
                 p = p + 1;
             } else {
                 while true {
-                    inits = push(inits, expect_id());
+                    inits = push(inits, field_name(expect_id()));
                     eat(":");
                     inits = push(inits, parse_expr());
                     if !at(",") { break; }
@@ -807,11 +852,28 @@ func join_path(dir, rel) {
     if dir == "" || slice(rel, 0, 1) == "/" { return rel; }
     return dir + "/" + rel;
 }
-func parse_file(path) {
-    SEEN[path] = true;
+func parse_file(path, alias) {
+    if alias == "" { SEEN[path] = true; }
     var src = read_file(path);
     var start = len(tk_kind);
     lex(src);
+    var names = map();
+    if alias != "" {                       // noms de premier niveau du module
+        var depth = 0;
+        var q = start;
+        while q < len(tk_kind) {
+            if tk_kind[q] == "op" && tk_val[q] == "{" { depth = depth + 1; }
+            else if tk_kind[q] == "op" && tk_val[q] == "}" { depth = depth - 1; }
+            else if depth == 0 && tk_kind[q] == "id" && q > start && tk_kind[q - 1] == "kw" &&
+                (tk_val[q - 1] == "func" || tk_val[q - 1] == "var") { names[tk_val[q]] = true; }
+            q = q + 1;
+        }
+        q = start;                         // préfixe partout dans le module
+        while q < len(tk_kind) {
+            if tk_kind[q] == "id" && has(names, tk_val[q]) { tk_val[q] = alias + "__" + tk_val[q]; }
+            q = q + 1;
+        }
+    }
     var i = start;
     while i + 1 < len(tk_kind) {
         if tk_kind[i] == "kw" && tk_val[i] == "struct" && tk_kind[i + 1] == "id" {
@@ -819,6 +881,13 @@ func parse_file(path) {
         }
         i = i + 1;
     }
+    var saved_aliases = ALIASES;
+    var saved_prefix = MOD_PREFIX;
+    var saved_names = MOD_NAMES;
+    ALIASES = map();                       // les alias sont propres à chaque fichier
+    MOD_PREFIX = "";
+    if alias != "" { MOD_PREFIX = alias + "__"; }
+    MOD_NAMES = names;
     var saved_p = p;
     var saved_dir = cur_dir;
     p = start;
@@ -827,6 +896,9 @@ func parse_file(path) {
     if tk_kind[p] != "eof" { perr("unexpected expression near '" + tk_val[p] + "'"); }
     p = saved_p;
     cur_dir = saved_dir;
+    ALIASES = saved_aliases;
+    MOD_PREFIX = saved_prefix;
+    MOD_NAMES = saved_names;
     return stmts;
 }
 
@@ -1226,6 +1298,9 @@ func call_builtin(e, env) {
         case 51 { return http_get(av[0]); }
         case 52 { return guest_type(av[0]); }
         case 53 { raise(show(av[0])); }
+        case 54 { return exec(av[0]); }
+        case 55 { return date(av[0]); }
+        case 56 { return sleep(av[0]); }
     }
     return NULL;
 }
@@ -1424,7 +1499,7 @@ if len(argv) == 0 {
 }
 GUEST_ARGS = slice(argv, 1, len(argv));
 try {
-    var programme = parse_file(argv[0]);
+    var programme = parse_file(argv[0], "");
     // Comme l'hôte : on refuse un programme invalide AVANT de l'exécuter.
     if !tc_check(programme) { report("Semantic errors", TC_ERR); }
     if !oc_check(programme) { report("Ownership errors", OC_ERR); }

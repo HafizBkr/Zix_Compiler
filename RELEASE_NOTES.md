@@ -1,5 +1,24 @@
 # Notes de version — Zix
 
+## v1.10.0 — 2026-11-30
+
+Rendre Zix plus utilisable au quotidien.
+
+- **Méthodes** : `x.f(a)` est l'appel `f(x, a)` (syntaxe d'appel uniforme), avec
+  les fonctions de l'utilisateur comme avec les builtins
+  (`"zix".upper()`, `liste.sort().len()`).
+- **Modules avec espace de noms** : `import "geo.zix" as geo;` puis
+  `geo.aire(2.0)` ; les noms du module ne collisionnent plus avec ceux du
+  programme.
+- **Bibliothèque** : `exec(cmd)`, `date(ts)`, `sleep(ms)`.
+- Les cinq moteurs (interpréteur, VM, Go, C, `zix.zix`) donnent la même
+  sortie ; les nouveautés sont dans le banc d'essai `selfhost/full.zix`.
+- **README corrigée** : la mémoire est gérée par un ramasse-miettes ; l'analyse
+  d'ownership est une vérification partielle à la compilation, pas la gestion
+  mémoire sans ramasse-miettes de Rust.
+
+---
+
 ## v1.9.0 — 2026-11-30
 
 Tout est complet : les quatre backends couvrent tout le langage, et Zix se

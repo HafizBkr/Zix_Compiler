@@ -164,11 +164,17 @@ func (f *FunctionDeclaration) String() string {
 
 // ImportStatement : `import "fichier.zix";` — inséré au chargement.
 type ImportStatement struct {
-	Path string
+	Path  string
+	Alias string // `import "x.zix" as m;` : noms du module accessibles par m.nom
 }
 
-func (*ImportStatement) statementNode()   {}
-func (i *ImportStatement) String() string { return fmt.Sprintf("import %q;", i.Path) }
+func (*ImportStatement) statementNode() {}
+func (i *ImportStatement) String() string {
+	if i.Alias != "" {
+		return fmt.Sprintf("import %q as %s;", i.Path, i.Alias)
+	}
+	return fmt.Sprintf("import %q;", i.Path)
+}
 
 // StructDeclaration : `struct Nom { champ1, champ2 }`
 type StructDeclaration struct {

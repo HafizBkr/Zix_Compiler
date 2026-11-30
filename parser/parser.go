@@ -5,6 +5,7 @@ package parser
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"hafizbkrcompiler/ast"
 	"hafizbkrcompiler/lexer"
@@ -53,11 +54,35 @@ type Parser struct {
 
 	structNames map[string]bool // noms de structures déclarées (pour les littéraux)
 	errors      []string
+
+	aliases map[string]bool // alias de modules (`import "x" as m`) : m.nom -> m__nom
+	prefix  string          // module importé avec alias : préfixe de ses noms
+	renames map[string]bool // noms de premier niveau du module à préfixer
+}
+
+// RenameModule prépare l'analyse d'un module importé avec un alias : ses noms
+// de premier niveau (fonctions, variables) sont préfixés par alias + "__".
+func (p *Parser) RenameModule(alias string, names map[string]bool) {
+	p.prefix, p.renames = alias+"__", names
+	if p.cur.Type == token.IDENT && names[p.cur.Literal] {
+		p.cur.Literal = p.prefix + p.cur.Literal
+	}
+	if p.peek.Type == token.IDENT && names[p.peek.Literal] {
+		p.peek.Literal = p.prefix + p.peek.Literal
+	}
+}
+
+// field rend son nom d'origine à un nom de champ (jamais préfixé).
+func (p *Parser) field(name string) string {
+	if p.prefix != "" && strings.HasPrefix(name, p.prefix) && p.renames[name[len(p.prefix):]] {
+		return name[len(p.prefix):]
+	}
+	return name
 }
 
 // New initialise un parser et amorce les deux tokens de lookahead.
 func New(lex *lexer.Lexer) *Parser {
-	p := &Parser{lex: lex, structNames: map[string]bool{}}
+	p := &Parser{lex: lex, structNames: map[string]bool{}, aliases: map[string]bool{}}
 	p.next()
 	p.next()
 	return p
@@ -73,6 +98,9 @@ func (p *Parser) RegisterStruct(name string) { p.structNames[name] = true }
 func (p *Parser) next() {
 	p.cur = p.peek
 	p.peek = p.lex.Next()
+	if p.renames != nil && p.peek.Type == token.IDENT && p.renames[p.peek.Literal] {
+		p.peek.Literal = p.prefix + p.peek.Literal
+	}
 }
 
 // errorf note une erreur de syntaxe. Seule la PREMIÈRE est conservée : après
@@ -148,6 +176,14 @@ func (p *Parser) parseStatement() ast.Statement {
 			return nil
 		}
 		stmt := &ast.ImportStatement{Path: p.cur.Literal}
+		if p.peekIs(token.IDENT) && p.peek.Literal == "as" { // import "x" as m
+			p.next()
+			if !p.expectPeek(token.IDENT) {
+				return nil
+			}
+			stmt.Alias = p.cur.Literal
+			p.aliases[stmt.Alias] = true
+		}
 		if p.peekIs(token.SEMICOLON) {
 			p.next()
 		}
@@ -189,7 +225,7 @@ func (p *Parser) parseNameList(withTypes bool) []string {
 		if !p.expectPeek(token.IDENT) {
 			return names
 		}
-		names = append(names, p.cur.Literal)
+		names = append(names, p.field(p.cur.Literal))
 		if withTypes && p.peekIs(token.IDENT) {
 			p.next() // type annoté
 		}
@@ -487,6 +523,15 @@ func (p *Parser) parseExpression(precedence int) ast.Expression {
 func (p *Parser) parsePrefix() ast.Expression {
 	switch p.cur.Type {
 	case token.IDENT:
+		// `m.nom` où m est l'alias d'un module : le nom préfixé du module.
+		if p.aliases[p.cur.Literal] && p.peekIs(token.DOT) {
+			alias := p.cur.Literal
+			p.next()
+			if !p.expectPeek(token.IDENT) {
+				return nil
+			}
+			return &ast.Identifier{Name: alias + "__" + p.cur.Literal, Line: p.cur.Pos.Line}
+		}
 		// `Nom { ... }` est un littéral de structure si Nom est un type déclaré.
 		if p.peekIs(token.LBRACE) && p.structNames[p.cur.Literal] {
 			return p.parseStructLiteral()
@@ -584,6 +629,13 @@ func (p *Parser) parseArrayLiteral() ast.Expression {
 // parseCall traite `callee(args...)`. On n'autorise que l'appel d'un
 // identifiant simple (pas d'expression-fonction) pour garder la grammaire nette.
 func (p *Parser) parseCall(left ast.Expression) ast.Expression {
+	// Appel de méthode : `x.f(a, b)` est l'appel `f(x, a, b)` (syntaxe d'appel
+	// uniforme) ; marche avec les fonctions de l'utilisateur et les builtins.
+	if fa, ok := left.(*ast.FieldAccess); ok {
+		call := &ast.CallExpression{Callee: fa.Field, Line: fa.Line}
+		call.Arguments = append([]ast.Expression{fa.Target}, p.parseExpressionList(token.RPAREN)...)
+		return call
+	}
 	ident, ok := left.(*ast.Identifier)
 	if !ok {
 		p.errorf("line %d: only a function name can be called", p.cur.Pos.Line)
@@ -606,7 +658,7 @@ func (p *Parser) parseStructLiteral() ast.Expression {
 		if !p.expectPeek(token.IDENT) {
 			return nil
 		}
-		field := p.cur.Literal
+		field := p.field(p.cur.Literal)
 		if !p.expectPeek(token.COLON) {
 			return nil
 		}
@@ -631,7 +683,7 @@ func (p *Parser) parseFieldAccess(left ast.Expression) ast.Expression {
 	if !p.expectPeek(token.IDENT) {
 		return nil
 	}
-	fa.Field = p.cur.Literal
+	fa.Field = p.field(p.cur.Literal)
 	return fa
 }
 

@@ -14,6 +14,7 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
+	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
@@ -158,7 +159,11 @@ func New() *Interpreter {
 		"http_get": {Name: "http_get", Fn: builtinHTTPGet},
 		// --- réflexion & erreurs ---
 		"type_of": {Name: "type_of", Fn: builtinTypeOf},
-		"raise":   {Name: "raise", Fn: builtinRaise},
+		// --- système ---
+		"exec":  {Name: "exec", Fn: builtinExec},
+		"date":  {Name: "date", Fn: builtinDate},
+		"sleep": {Name: "sleep", Fn: builtinSleep},
+		"raise": {Name: "raise", Fn: builtinRaise},
 	}
 	return i
 }
@@ -973,6 +978,48 @@ func builtinRaise(args ...object.Object) object.Object {
 		return newError("raise expects 1 argument (message)")
 	}
 	return newError("%s", args[0].Inspect())
+}
+
+// --- Commandes, dates ---------------------------------------------------------
+
+// builtinExec lance une commande shell et renvoie sa sortie standard.
+func builtinExec(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("exec expects 1 argument (command)")
+	}
+	cmd, ok := args[0].(*object.String)
+	if !ok {
+		return newError("exec expects a string")
+	}
+	out, err := exec.Command("sh", "-c", cmd.Value).Output()
+	if err != nil {
+		return newError("exec: %v", err)
+	}
+	return &object.String{Value: string(out)}
+}
+
+// builtinDate formate un horodatage Unix : "AAAA-MM-JJ HH:MM:SS" (UTC).
+func builtinDate(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("date expects 1 argument (timestamp)")
+	}
+	ts, ok := args[0].(*object.Integer)
+	if !ok {
+		return newError("date expects an integer")
+	}
+	return &object.String{Value: time.Unix(ts.Value, 0).UTC().Format("2006-01-02 15:04:05")}
+}
+
+func builtinSleep(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("sleep expects 1 argument (milliseconds)")
+	}
+	ms, ok := args[0].(*object.Integer)
+	if !ok {
+		return newError("sleep expects an integer")
+	}
+	time.Sleep(time.Duration(ms.Value) * time.Millisecond)
+	return NULL
 }
 
 // --- Système de fichiers ----------------------------------------------------

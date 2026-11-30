@@ -89,7 +89,7 @@ func New() *Checker {
 			"random": true, "random_int": true, "now": true, "getenv": true, "exit": true,
 			"format": true, "json_parse": true, "json_str": true,
 			"exists": true, "list_dir": true, "match": true, "find_all": true, "http_get": true,
-			"type_of": true, "raise": true,
+			"type_of": true, "raise": true, "exec": true, "date": true, "sleep": true,
 		},
 	}
 }

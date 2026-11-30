@@ -1522,6 +1522,36 @@ ZB(json_str) {
     V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
 }
 
+/* ---- commandes, dates ---- */
+#include <sys/wait.h>
+ZB(exec) {
+    (void)self; ARGC(1, ("exec expects 1 argument (command)"));
+    if (a[0].t != ZSTR) zthrow("exec expects a string");
+    fflush(stdout);
+    FILE *f = popen(ZS(a[0])->s, "r");
+    if (!f) zthrow("exec: %s", zgo_errno(errno));
+    ZBuf b = {0}; char tmp[1 << 14]; size_t k;
+    while ((k = fread(tmp, 1, sizeof tmp, f)) > 0) zb_put(&b, tmp, k);
+    int st = pclose(f);
+    if (st != 0) { free(b.d); zthrow("exec: exit status %d", WIFEXITED(st) ? WEXITSTATUS(st) : st); }
+    V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
+}
+ZB(date) {
+    (void)self; ARGC(1, ("date expects 1 argument (timestamp)"));
+    if (a[0].t != ZINT) zthrow("date expects an integer");
+    time_t t = (time_t)a[0].u.i; struct tm tm; char buf[64];
+    gmtime_r(&t, &tm);
+    strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &tm);
+    return zr_cstr(buf);
+}
+ZB(sleep) {
+    (void)self; ARGC(1, ("sleep expects 1 argument (milliseconds)"));
+    if (a[0].t != ZINT) zthrow("sleep expects an integer");
+    fflush(stdout);
+    if (a[0].u.i > 0) usleep((useconds_t)(a[0].u.i * 1000));
+    return ZNIL;
+}
+
 /* Table des builtins (valeurs fonction : builtin utilisé comme valeur). */
 static V zbuiltin_value(const char *name, ZFn fn) { V v = zr_func(name, 0, NULL, fn, 0, NULL); ((ZFunc *)v.u.p)->builtin = 1; return v; }
 

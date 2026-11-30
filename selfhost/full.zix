@@ -2,6 +2,7 @@
 // EXACTEMENT la même sortie avec le vrai Zix et avec selfhost/zix.zix.
 
 import "lib.zix";
+import "geo.zix" as geo;
 
 // --- closures : chaque compteur garde son propre état -------------------
 func compteur() {
@@ -96,4 +97,12 @@ var trie = sort([5, 3, 9, 1]);
 print("sort:", trie, reverse(trie), join(split("a-b-c", "-"), "+"));
 var doubles = appliquer(func(x int) int { return x * 2; }, [1, 2, 3]);
 print("lambda:", doubles, compteur);
+// --- méthodes (appel uniforme) et module avec alias ----------------------
+func aire(c) { return c * c; }              // même nom que geo.aire : pas de collision
+func pousse(p, dx int) { p.x = p.x + dx; return p; }
+var v2 = Vec2{x: 1, y: 2};
+v2.pousse(10).pousse(5);
+geo.decale(v2, 100);
+print("méthodes:", aire(3), geo.aire(1.0), geo.PI, v2, "zix".upper(), [3, 1, 2].sort().len());
+print("système:", exec("echo ok").trim(), date(0));
 print("fin");

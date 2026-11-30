@@ -1,0 +1,7 @@
+// geo.zix — module importé avec un alias par full.zix (import "geo.zix" as geo).
+var PI = 3.14;
+func aire(r) { return PI * r * r; }
+func decale(p, dx int) {
+    p.x = p.x + dx;
+    return p;
+}

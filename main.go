@@ -368,6 +368,72 @@ func collectStructNames(path string, scanned, names map[string]bool) {
 	}
 }
 
+// loadModule charge un module importé ; avec un alias, ses noms de premier
+// niveau (fonctions, variables) sont préfixés (m__nom) : `m.nom` y accède, et
+// ils n'entrent jamais en collision avec ceux du programme.
+func loadModule(path, alias string, seen, structNames map[string]bool) ([]ast.Statement, []string) {
+	if alias == "" {
+		return loadFile(path, seen, structNames)
+	}
+	abs, _ := filepath.Abs(path)
+	key := abs + " as " + alias
+	if seen[key] {
+		return nil, nil
+	}
+	seen[key] = true
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("cannot read %s: %v", path, err)}
+	}
+	p := parser.New(lexer.New(string(src)))
+	for n := range structNames {
+		p.RegisterStruct(n)
+	}
+	p.RenameModule(alias, topLevelNames(string(src)))
+	prog := p.ParseProgram()
+	if errs := p.Errors(); len(errs) > 0 {
+		return nil, errs
+	}
+	var out []ast.Statement
+	for _, s := range prog.Statements {
+		if imp, ok := s.(*ast.ImportStatement); ok {
+			sub, errs := loadModule(filepath.Join(filepath.Dir(path), imp.Path), imp.Alias, seen, structNames)
+			if len(errs) > 0 {
+				return nil, errs
+			}
+			out = append(out, sub...)
+		} else {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// topLevelNames : fonctions et variables déclarées au premier niveau d'une source.
+func topLevelNames(src string) map[string]bool {
+	names := map[string]bool{}
+	l := lexer.New(src)
+	depth := 0
+	var prev token.Token
+	for {
+		t := l.Next()
+		if t.Type == token.EOF {
+			return names
+		}
+		switch t.Type {
+		case token.LBRACE:
+			depth++
+		case token.RBRACE:
+			depth--
+		case token.IDENT:
+			if depth == 0 && (prev.Type == token.FUNC || prev.Type == token.VAR) {
+				names[t.Literal] = true
+			}
+		}
+		prev = t
+	}
+}
+
 // loadFile parse un fichier et insère récursivement les fichiers importés
 // (dédupliqués par chemin absolu), produisant la liste d'instructions combinée.
 func loadFile(path string, seen, structNames map[string]bool) ([]ast.Statement, []string) {
@@ -394,7 +460,7 @@ func loadFile(path string, seen, structNames map[string]bool) ([]ast.Statement, 
 	var out []ast.Statement
 	for _, s := range prog.Statements {
 		if imp, ok := s.(*ast.ImportStatement); ok {
-			sub, errs := loadFile(filepath.Join(dir, imp.Path), seen, structNames)
+			sub, errs := loadModule(filepath.Join(dir, imp.Path), imp.Alias, seen, structNames)
 			if len(errs) > 0 {
 				return nil, errs
 			}

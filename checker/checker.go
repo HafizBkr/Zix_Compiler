@@ -40,7 +40,7 @@ func New() *Checker {
 			"random": 0, "random_int": 1, "now": 0, "getenv": 1, "exit": -1,
 			"format": -1, "json_parse": 1, "json_str": 1,
 			"exists": 1, "list_dir": 1, "match": 2, "find_all": 2, "http_get": 1,
-			"type_of": 1, "raise": 1,
+			"type_of": 1, "raise": 1, "exec": 1, "date": 1, "sleep": 1,
 		},
 		structs: map[string][]string{},
 		enums:   map[string]map[string]bool{},

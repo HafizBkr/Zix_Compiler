@@ -123,6 +123,16 @@ pas de fallthrough** : la première branche qui correspond termine le switch.
 
 ## 6. Fonctions et lambdas
 
+**Appel de méthode** : `x.f(a, b)` est l'appel `f(x, a, b)` (syntaxe d'appel
+uniforme). Toute fonction peut donc s'utiliser comme une méthode, builtins
+compris :
+
+```zix
+func crediter(c, montant int) { c.solde = c.solde + montant; return c; }
+compte.crediter(10).crediter(5);
+print("zix".upper(), [3, 1, 2].sort().len(), "a,b".split(","));
+```
+
 ```zix
 func carre(n int) int {
     return n * n;
@@ -269,6 +279,17 @@ var v = Vec{x: 1, y: 2};      // structs importées reconnues
 
 Les imports sont résolus et dédupliqués au chargement.
 
+**Avec un alias**, les noms du module (fonctions, variables) restent dans leur
+propre espace de noms et n'entrent pas en collision avec ceux du programme :
+
+```zix
+import "geo.zix" as geo;
+func aire(c) { return c * c; }   // pas de conflit avec geo.aire
+print(geo.aire(2.0), geo.PI);
+```
+
+Les structs et énums d'un module restent globales.
+
 ---
 
 ## 12. Bibliothèque standard
@@ -294,6 +315,9 @@ Fonctions natives disponibles dans l'interpréteur :
 **Expressions régulières** — `match`, `find_all`
 
 **Réseau** — `http_get`
+
+**Commandes et dates** — `exec(cmd)` (sortie standard d'une commande shell ;
+erreur si elle échoue), `date(ts)` (`"AAAA-MM-JJ HH:MM:SS"`, UTC), `sleep(ms)`
 
 **Réflexion & erreurs** — `type_of` (`"int"`, `"float"`, `"string"`, `"bool"`,
 `"array"`, `"map"`, `"struct"`, `"func"`, `"null"`), `raise` (lève une erreur
