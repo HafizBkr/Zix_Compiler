@@ -42,7 +42,7 @@ func New() *Checker {
 			"random": 0, "random_int": 1, "now": 0, "getenv": 1, "exit": -1,
 			"format": -1, "json_parse": 1, "json_str": 1,
 			"exists": 1, "list_dir": 1, "match": 2, "find_all": 2, "http_get": 1,
-			"type_of": 1, "type_name": 1, "raise": 1, "exec": 1, "date": 1, "sleep": 1,
+			"type_of": 1, "type_name": 1, "starts_with": 2, "ends_with": 2, "is_dir": 1, "matches": 2, "json_pretty": 1, "raise": 1, "exec": 1, "date": 1, "sleep": 1,
 			"path_join": 2, "path_base": 1, "path_dir": 1, "path_ext": 1,
 			"mkdir": 1, "remove": 1, "date_format": 2, "parse_flags": 1,
 		},
@@ -428,4 +428,6 @@ var builtinResult = map[string]types.Type{
 	"sort": types.Array, "push": types.Array, "read_lines": types.Array, "find_all": types.Array,
 	"list_dir": types.Array, "cli_args": types.Array, "type_of": types.String,
 	"type_name": types.String,
+	"json_pretty": types.String, "starts_with": types.Bool, "ends_with": types.Bool,
+	"is_dir": types.Bool, "matches": types.Bool,
 }

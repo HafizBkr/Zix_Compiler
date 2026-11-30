@@ -330,7 +330,7 @@ Fonctions natives disponibles dans l'interpréteur :
 **Base** — `print`, `len`, `str`, `int`, `float`, `range`, `input`, `cli_args`, `exit`
 
 **Chaînes** — `upper`, `lower`, `trim`, `split`, `join`, `contains`, `replace`,
-`repeat`, `ord`, `chr`, `format`
+`repeat`, `ord`, `chr`, `format`, `starts_with(s, préfixe)`, `ends_with(s, suffixe)`
 
 **Tableaux / maps** — `push`, `slice`, `reverse`, `sort`, `map`, `put`, `get`,
 `has`, `keys`
@@ -338,12 +338,17 @@ Fonctions natives disponibles dans l'interpréteur :
 **Maths** — `abs`, `min`, `max`, `sqrt`, `pow`, `floor`, `ceil`, `round`,
 `random`, `random_int`
 
-**JSON** — `json_parse`, `json_str`
+**JSON** — `json_parse`, `json_str`, `json_pretty` (comme `json_str`, indenté de
+2 espaces). Les maps et les structs deviennent des objets JSON dont les clés
+sont triées par ordre alphabétique (pas l'ordre d'insertion ni de déclaration).
 
 **Système / fichiers** — `read_file`, `read_lines`, `write_file`, `exists`,
-`list_dir`, `getenv`, `now`
+`is_dir` (faux si le chemin n'existe pas), `list_dir`, `getenv`, `now`
 
-**Expressions régulières** — `match`, `find_all`
+**Expressions régulières** — `matches(s, motif)`, `match(motif, s)`,
+`find_all(motif, s)`. Attention : `match` et `find_all` prennent le **motif en
+premier** ; préférez `matches`, qui prend la chaîne d'abord comme les autres
+builtins de chaînes (`s.matches("^\\d+$")`).
 
 **Réseau** — `http_get`
 

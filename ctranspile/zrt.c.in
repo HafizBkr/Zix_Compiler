@@ -1505,18 +1505,25 @@ static int zj_outcmp(const void *x, const void *y) {
     const ZJOut *a = x, *b = y; int64_t n = a->kn < b->kn ? a->kn : b->kn;
     int c = memcmp(a->k, b->k, (size_t)n); return c ? c : (a->kn < b->kn ? -1 : a->kn > b->kn);
 }
-static void zj_encode(ZBuf *b, V v) {
+static void zj_nl(ZBuf *b, int ind) { zb_putc(b, '\n'); for (int k = 0; k < ind; k++) zb_puts(b, "  "); }
+/* ind < 0 : compact (json_str) ; sinon profondeur d'indentation (json_pretty). */
+static void zj_encode_in(ZBuf *b, V v, int ind) {
     switch (v.t) {
     case ZNULL: zb_puts(b, "null"); return;
     case ZBOOL: zb_puts(b, v.u.i ? "true" : "false"); return;
     case ZINT: zb_printf(b, "%lld", (long long)v.u.i); return;
     case ZFLOAT:
-        if (isnan(v.u.f) || isinf(v.u.f)) { ZBuf t = {0}; zfmt_float(&t, v.u.f, 'G'); zthrow("json_str: json: unsupported value: %s", t.d); }
+        if (isnan(v.u.f) || isinf(v.u.f)) { ZBuf t = {0}; zfmt_float(&t, v.u.f, 'G'); zthrow("%s: json: unsupported value: %s", ind < 0 ? "json_str" : "json_pretty", t.d); }
         zj_float(b, v.u.f); return;
     case ZSTR: zj_str(b, ZS(v)->s, ZS(v)->len); return;
     case ZARR: {
         zb_putc(b, '[');
-        for (int64_t i = 0; i < ZA(v)->len; i++) { if (i) zb_putc(b, ','); zj_encode(b, ZA(v)->items[i]); }
+        for (int64_t i = 0; i < ZA(v)->len; i++) {
+            if (i) zb_putc(b, ',');
+            if (ind >= 0) zj_nl(b, ind + 1);
+            zj_encode_in(b, ZA(v)->items[i], ind < 0 ? ind : ind + 1);
+        }
+        if (ind >= 0 && ZA(v)->len) zj_nl(b, ind);
         zb_putc(b, ']'); return;
     }
     case ZMAP: case ZSTRUCT: {
@@ -1530,13 +1537,17 @@ static void zj_encode(ZBuf *b, V v) {
         zb_putc(b, '{');
         for (int64_t i = 0; i < cnt; i++) {
             if (i) zb_putc(b, ',');
-            zj_str(b, items[i].k, items[i].kn); zb_putc(b, ':'); zj_encode(b, items[i].v);
+            if (ind >= 0) zj_nl(b, ind + 1);
+            zj_str(b, items[i].k, items[i].kn); zb_putc(b, ':'); if (ind >= 0) zb_putc(b, ' ');
+            zj_encode_in(b, items[i].v, ind < 0 ? ind : ind + 1);
         }
+        if (ind >= 0 && cnt) zj_nl(b, ind);
         zb_putc(b, '}'); free(items); return;
     }
     default: zthrow("json_str: cannot serialize %s", ztype(v));
     }
 }
+static void zj_encode(ZBuf *b, V v) { zj_encode_in(b, v, -1); }
 ZB(json_str) {
     (void)self; ARGC(1, ("json_str expects 1 argument"));
     ZBuf b = {0}; zj_encode(&b, a[0]);
@@ -1740,6 +1751,36 @@ ZB(type_name) {
     V v = zr_deref(a[0]);
     if (v.t == ZSTRUCT) return zr_cstr(((ZStruct *)v.u.p)->name);
     return zbi_type_of(self, a, n);
+}
+
+ZB(starts_with) {
+    (void)self; ARGC(2, ("starts_with expects 2 arguments (string, prefix)"));
+    if (a[0].t != ZSTR || a[1].t != ZSTR) zthrow("starts_with expects two strings");
+    ZStr *s = ZS(a[0]), *p = ZS(a[1]);
+    return zr_bool(p->len <= s->len && memcmp(s->s, p->s, (size_t)p->len) == 0);
+}
+ZB(ends_with) {
+    (void)self; ARGC(2, ("ends_with expects 2 arguments (string, suffix)"));
+    if (a[0].t != ZSTR || a[1].t != ZSTR) zthrow("ends_with expects two strings");
+    ZStr *s = ZS(a[0]), *p = ZS(a[1]);
+    return zr_bool(p->len <= s->len && memcmp(s->s + s->len - p->len, p->s, (size_t)p->len) == 0);
+}
+ZB(is_dir) {
+    (void)self; ARGC(1, ("is_dir expects 1 argument"));
+    if (a[0].t != ZSTR) zthrow("is_dir expects a string");
+    struct stat st; return zr_bool(stat(ZS(a[0])->s, &st) == 0 && S_ISDIR(st.st_mode));
+}
+ZB(matches) {
+    (void)self; ARGC(2, ("matches expects 2 arguments (string, pattern)"));
+    if (a[0].t != ZSTR || a[1].t != ZSTR) zthrow("matches expects two strings");
+    regex_t re; zregex("matches", a[1], &re);
+    int ok = regexec(&re, ZS(a[0])->s, 0, NULL, 0) == 0;
+    regfree(&re); return zr_bool(ok);
+}
+ZB(json_pretty) {
+    (void)self; ARGC(1, ("json_pretty expects 1 argument"));
+    ZBuf b = {0}; zj_encode_in(&b, a[0], 0);
+    V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
 }
 
 /* Table des builtins (valeurs fonction : builtin utilisé comme valeur). */

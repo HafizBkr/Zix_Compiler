@@ -189,7 +189,8 @@ for b in ["print", "len", "push", "str", "int", "float", "slice", "map",
     "random_int", "now", "getenv", "exit", "format", "json_parse",
     "json_str", "exists", "list_dir", "match", "find_all", "http_get",
     "type_of", "raise", "exec", "date", "sleep", "path_join", "path_base",
-    "path_dir", "path_ext", "mkdir", "remove", "date_format", "parse_flags", "type_name"] {
+    "path_dir", "path_ext", "mkdir", "remove", "date_format", "parse_flags", "type_name",
+    "starts_with", "ends_with", "is_dir", "matches", "json_pretty"] {
     b_code = b_code + 1;
     BUILTINS[b] = b_code;
 }
@@ -1435,6 +1436,11 @@ func call_builtin(e, env) {
             if type_of(tv) == "map" && has(tv, "__struct") { return tv["__struct"]; }
             return guest_type(tv);
         }
+        case 66 { return starts_with(av[0], av[1]); }
+        case 67 { return ends_with(av[0], av[1]); }
+        case 68 { return is_dir(av[0]); }
+        case 69 { return matches(av[0], av[1]); }
+        case 70 { return json_pretty(to_plain(av[0])); }
     }
     return NULL;
 }
