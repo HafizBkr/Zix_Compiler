@@ -849,6 +849,8 @@ func (g *cdyn) expr(e ast.Expression) string {
 		return g.constant("zr_float(" + cFloat(n.Value) + ")")
 	case *ast.StringLiteral:
 		return g.constant(fmt.Sprintf("zr_str_n(%s, %d)", cQuote(n.Value), len(n.Value)))
+	case *ast.NullLiteral:
+		return "ZNIL"
 	case *ast.BooleanLiteral:
 		if n.Value {
 			return "ZTRUE"

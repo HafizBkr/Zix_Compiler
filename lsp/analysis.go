@@ -53,7 +53,7 @@ var Builtins = []string{
 	"cli_args", "abs", "min", "max", "range", "reverse", "sort", "repeat",
 	"ord", "chr", "sqrt", "floor", "ceil", "round", "pow", "random",
 	"random_int", "now", "getenv", "exit", "format", "json_parse", "json_str",
-	"exists", "list_dir", "match", "find_all", "http_get", "type_of", "type_name", "spawn", "channel", "send", "recv", "close", "yield", "starts_with", "ends_with", "is_dir", "matches", "json_pretty", "exec",
+	"exists", "list_dir", "match", "find_all", "http_get", "type_of", "type_name", "spawn", "select", "channel", "send", "recv", "close", "yield", "starts_with", "ends_with", "is_dir", "matches", "json_pretty", "exec",
 	"date", "sleep", "raise", "path_join", "path_base", "path_dir", "path_ext",
 	"mkdir", "remove", "date_format", "parse_flags",
 }

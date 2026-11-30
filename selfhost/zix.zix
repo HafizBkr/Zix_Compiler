@@ -191,7 +191,7 @@ for b in ["print", "len", "push", "str", "int", "float", "slice", "map",
     "type_of", "raise", "exec", "date", "sleep", "path_join", "path_base",
     "path_dir", "path_ext", "mkdir", "remove", "date_format", "parse_flags", "type_name",
     "starts_with", "ends_with", "is_dir", "matches", "json_pretty",
-    "spawn", "channel", "send", "recv", "close", "yield"] {
+    "spawn", "channel", "send", "recv", "close", "yield", "select"] {
     b_code = b_code + 1;
     BUILTINS[b] = b_code;
 }
@@ -405,6 +405,15 @@ func parse_stmts() {
 //
 // La signature complète est conservée pour l'analyse statique :
 // nv[f] = [types, refs, muts, type_retour] (comme ast.Param côté hôte).
+// Type `chan` suivi de `[T]` (p juste après le nom du type).
+func chan_type(t) {
+    if t != "chan" || !at("[") { return t; }
+    p = p + 1;
+    var elem = chan_type(expect_id());
+    eat("]");
+    return "chan[" + elem + "]";
+}
+
 // Récepteur d'une méthode en cours d'analyse ([nom, type]) : premier paramètre.
 var RECV = [];
 // Méthodes du fichier : nom -> [[type, ligne, position des paramètres]].
@@ -452,10 +461,11 @@ func parse_func_rest(kind, line) int {
                 p = p + 1;
                 pref = true;
                 if at("mut") { p = p + 1; pmut = true; }
-                ptype = expect_id();       // un emprunt exige un type
+                ptype = chan_type(expect_id());   // un emprunt exige un type
             } else if tk_kind[p] == "id" {
                 ptype = tk_val[p];
                 p = p + 1;
+                ptype = chan_type(ptype);
                 is_ref = 0;
             }
             refs = push(refs, is_ref);
@@ -862,6 +872,20 @@ func parse_primary() int {
     }
     if k == "float" { p = p + 1; return mk_const(float(v), line); }
     if k == "str" { p = p + 1; return mk_const(v, line); }
+    if k == "id" && v == "null" { p = p + 1; return mk_const(NULL, line); }
+    if k == "id" && v == "channel" && tk_val[p + 1] == "[" && tk_kind[p + 1] == "op" {   // channel[T](n)
+        p = p + 2;
+        var elem = chan_type(expect_id());
+        eat("]");
+        if !at("(") { expected("("); }
+        var ch_call = mk_call("channel", line);
+        var ch_args = nx[ch_call];
+        if len(ch_args) == 0 { ch_args = push(ch_args, mk_const(0, line)); }
+        ch_args = push(ch_args, mk_const(elem, line));
+        nx[ch_call] = ch_args;
+        nb[ch_call] = len(ch_args);
+        return ch_call;
+    }
     if k == "kw" {
         if v == "true" { p = p + 1; return mk_const(true, line); }
         if v == "false" { p = p + 1; return mk_const(false, line); }
@@ -1678,13 +1702,15 @@ func call_builtin(e, env) {
         }
         case 72 {
             if len(av) == 0 { return channel(); }
-            if len(av) > 1 { raise("channel expects 0 or 1 argument (capacity)"); }
-            return channel(av[0]);
+            if len(av) == 1 { return channel(av[0]); }
+            if len(av) > 2 { raise("channel expects 0 to 2 arguments (capacity, type)"); }
+            return channel(av[0], av[1]);
         }
         case 73 { return send(av[0], av[1]); }
         case 74 { return recv(av[0]); }
         case 75 { return close(av[0]); }
         case 76 { return yield(); }
+        case 77 { return select(av[0]); }
     }
     return NULL;
 }

@@ -186,6 +186,7 @@ func New() *Interpreter {
 		"recv":        {Name: "recv", Fn: builtinRecv},
 		"close":       {Name: "close", Fn: builtinClose},
 		"yield":       {Name: "yield", Fn: builtinYield},
+		"select":      {Name: "select", Fn: builtinSelect},
 		"starts_with": {Name: "starts_with", Fn: builtinStartsWith},
 		"ends_with":   {Name: "ends_with", Fn: builtinEndsWith},
 		"is_dir":      {Name: "is_dir", Fn: builtinIsDir},
@@ -1157,9 +1158,46 @@ func (i *Interpreter) builtinSpawn(args ...object.Object) object.Object {
 	return NULL
 }
 
+// select(canaux) : [indice, valeur] du premier canal qui donne une valeur.
+func builtinSelect(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("select expects 1 argument(s), got %d", len(args))
+	}
+	arr, ok := args[0].(*object.Array)
+	if !ok {
+		return newError("select expects an array of channels")
+	}
+	chans := make([]*sched.Chan, len(arr.Elements))
+	for k, e := range arr.Elements {
+		c, ok := e.(*sched.Chan)
+		if !ok {
+			return newError("select expects an array of channels")
+		}
+		chans[k] = c
+	}
+	idx, v, err := sched.Select(chans)
+	if err != nil {
+		return schedErr(err)
+	}
+	if v == nil {
+		v = NULL
+	}
+	return &object.Array{Elements: []object.Object{makeInt(int64(idx)), v}}
+}
+
+// channel([capacité [, type]]) ; channel[T](n) s'écrit channel(n, "T").
 func builtinChannel(args ...object.Object) object.Object {
-	if len(args) > 1 {
-		return newError("channel expects 0 or 1 argument (capacity)")
+	if len(args) > 2 {
+		return newError("channel expects 0 to 2 arguments (capacity, type)")
+	}
+	elem := ""
+	if len(args) == 2 {
+		t, ok := args[1].(*object.String)
+		if !ok {
+			return newError("channel type must be a string")
+		}
+		elem = t.Value
+		args = args[:1]
 	}
 	capacity := 0
 	if len(args) == 1 {
@@ -1169,7 +1207,9 @@ func builtinChannel(args ...object.Object) object.Object {
 		}
 		capacity = int(n.Value)
 	}
-	return sched.NewChan(capacity)
+	c := sched.NewChan(capacity)
+	c.Elem = elem
+	return c
 }
 
 func chanArg(name string, args []object.Object, n int) (*sched.Chan, object.Object) {
@@ -1187,6 +1227,15 @@ func builtinSend(args ...object.Object) object.Object {
 	c, err := chanArg("send", args, 2)
 	if err != nil {
 		return err
+	}
+	if c.Elem != "" {
+		want := c.Elem
+		if strings.HasPrefix(want, "chan[") {
+			want = "chan"
+		}
+		if t := builtinTypeName(args[1]).(*object.String).Value; t != want {
+			return newError("send: channel of %s, got %s", c.Elem, t)
+		}
 	}
 	if e := sched.Send(c, args[1]); e != nil {
 		return schedErr(e)
@@ -1926,6 +1975,8 @@ func (i *Interpreter) eval(node ast.Node, env *object.Environment) object.Object
 		return v
 	case *ast.BooleanLiteral:
 		return boolToObj(n.Value)
+	case *ast.NullLiteral:
+		return NULL
 	case *ast.Identifier:
 		return i.evalIdentifier(n, env)
 	case *ast.FunctionLiteral:

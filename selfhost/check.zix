@@ -69,7 +69,7 @@ var b_arity = ["print", -1, "len", 1, "push", 2, "slice", 3, "map", 0, "put", 3,
     "ceil", 1, "round", 1, "pow", 2, "random", 0, "random_int", 1, "now", 0,
     "getenv", 1, "exit", -1, "format", -1, "json_parse", 1, "json_str", 1,
     "exists", 1, "list_dir", 1, "match", 2, "find_all", 2, "http_get", 1,
-    "type_of", 1, "type_name", 1, "spawn", -1, "channel", -1, "send", 2, "recv", 1, "close", 1, "yield", 0, "starts_with", 2, "ends_with", 2, "is_dir", 1, "matches", 2, "json_pretty", 1, "raise", 1, "exec", 1, "date", 1, "sleep", 1,
+    "type_of", 1, "type_name", 1, "select", 1, "spawn", -1, "channel", -1, "send", 2, "recv", 1, "close", 1, "yield", 0, "starts_with", 2, "ends_with", 2, "is_dir", 1, "matches", 2, "json_pretty", 1, "raise", 1, "exec", 1, "date", 1, "sleep", 1,
     "path_join", 2, "path_base", 1, "path_dir", 1, "path_ext", 1,
     "mkdir", 1, "remove", 1, "date_format", 2, "parse_flags", 1];
 var bi = 0;
@@ -315,7 +315,10 @@ func tc_expr(e) {
     }
     if op_of(k) > 0 { return tc_infix(e, OP_SYM[op_of(k)]); }
     switch k {
-        case 1 { return type_of(nv[e]); }
+        case 1 {
+            if type_of(nv[e]) == "null" { return "unknown"; }
+            return type_of(nv[e]);
+        }
         case 11 {
             for el in nx[e] { tc_expr(el); }
             return "array";
@@ -388,6 +391,30 @@ func tc_infix(e, op) {
     return "unknown";
 }
 
+// Canaux typés : channel[T] = channel(n, "T") ; send / recv vérifiés.
+func chan_elem(t) {
+    if !starts_with(t, "chan[") { return ""; }
+    return slice(t, 5, len(t) - 1);
+}
+func tc_chan_call(e, name, arg_types) {
+    if name == "channel" && len(nx[e]) == 2 {
+        var a2 = nx[e][1];
+        if nk[a2] == 1 && type_of(nv[a2]) == "string" { return "chan[" + nv[a2] + "]"; }
+    }
+    if name == "send" && len(arg_types) == 2 {
+        var el = chan_elem(arg_types[0]);
+        if el != "" && scalar_type(el) && scalar_type(arg_types[1]) && el != arg_types[1] {
+            tc_err("send: channel of " + el + ", got " + arg_types[1]);
+        }
+    }
+    if name == "recv" && len(arg_types) == 1 {
+        var el2 = chan_elem(arg_types[0]);
+        if el2 != "" && scalar_type(el2) { return el2; }
+    }
+    if name == "select" { return "array"; }
+    return "";
+}
+
 func tc_call(e) {
     var name = ns[e];
     var argc = len(nx[e]);
@@ -398,6 +425,8 @@ func tc_call(e) {
         if arity >= 0 && argc != arity {
             tc_err(format("{} expects {} argument(s), got {}", name, arity, argc));
         }
+        var ct = tc_chan_call(e, name, arg_types);
+        if ct != "" { return ct; }
         if has(BRESULT, name) { return BRESULT[name]; }
         return "unknown";
     }
@@ -424,6 +453,9 @@ func tc_call(e) {
                 tc_err(format("{}: {} cannot be both {} and {}", name, slice(pt, 5, len(pt)), bound[pt], arg_types[k]));
             }
             bound[pt] = arg_types[k];
+        }
+        if k < argc && starts_with(pt, "chan[") && starts_with(arg_types[k], "chan[") && pt != arg_types[k] {
+            tc_err(format("{} expects {} as argument {}, got {}", name, pt, k + 1, arg_types[k]));
         }
         if k < argc && type_clash(sym[3][k], arg_types[k]) {
             tc_err(format("{} expects {} as argument {}, got {}", name, sym[3][k], k + 1, arg_types[k]));

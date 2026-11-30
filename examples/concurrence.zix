@@ -12,7 +12,7 @@ var c = channel();
 spawn(producteur, c, 4);
 var recu = [];
 var v = recv(c);
-while type_of(v) != "null" {
+while v != null {
     recu = push(recu, v);
     v = recv(c);
 }
@@ -47,3 +47,29 @@ try {
     print("erreur:", e);
 }
 print(type_of(fin), fin);
+
+// select : attend sur plusieurs canaux (le premier prêt, dans l'ordre).
+var rapide = channel();
+var lent = channel();
+spawn(func() { send(lent, "lent"); });
+spawn(func() { send(rapide, "rapide"); });
+for k in range(2) {
+    var r = select([rapide, lent]);
+    print("select:", r[0], r[1]);
+}
+close(rapide);
+print("fermé:", select([lent, rapide]));
+
+// Canaux typés : chan[T].
+func somme(c chan[int], n int) int {
+    var total = 0;
+    for k in range(n) { total = total + recv(c); }
+    return total;
+}
+var nombres = channel[int](3);
+send(nombres, 1);
+send(nombres, 2);
+send(nombres, 3);
+print("somme:", somme(nombres, 3));
+func envoie(c, x) { send(c, x); }    // non typé : vérifié à l'exécution
+try { envoie(nombres, "quatre"); } catch e { print("erreur:", e); }

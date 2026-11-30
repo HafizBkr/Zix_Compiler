@@ -1049,3 +1049,4 @@ go run . -drops <fichier.zix>     # trace les libérations (drop)
 
 - Interfaces (satisfaction implicite, `implements`) et génériques `[T Contrainte]` : contraintes vérifiées à l'appel, `T` vérifié par le checker.
 - Concurrence : `spawn`, `channel`, `send`, `recv`, `close`, `yield` ; ordonnancement coopératif et déterministe, identique sur les 5 moteurs (coroutines ucontext dans le backend C, GC compris) ; une valeur envoyée à une tâche est déplacée.
+- Littéral `null` ; `select` sur plusieurs canaux ; canaux typés `channel[T]` / paramètres `chan[T]` (vérifiés par le checker et à l'exécution) ; backend C : piles de tâches de 8 Mo à la demande et débordement rattrapable.

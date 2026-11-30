@@ -679,6 +679,8 @@ func (d *dyn) expr(e ast.Expression) string {
 		return d.constant(fmt.Sprintf("zrt.Float(%s)", strconv.FormatFloat(n.Value, 'g', -1, 64)))
 	case *ast.StringLiteral:
 		return d.constant(fmt.Sprintf("zrt.Str(%s)", strconv.Quote(n.Value)))
+	case *ast.NullLiteral:
+		return "zrt.NULL"
 	case *ast.BooleanLiteral:
 		if n.Value {
 			return "zrt.TRUE"

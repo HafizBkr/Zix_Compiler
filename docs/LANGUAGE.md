@@ -311,11 +311,22 @@ func producteur(c, n int) {
 var c = channel();
 spawn(producteur, c, 4);
 var v = recv(c);
-while type_of(v) != "null" {      // recv donne null quand le canal est fermé et vide
+while v != null {                  // recv donne null quand le canal est fermé et vide
     print(v);
     v = recv(c);
 }
+
+var r = select([c1, c2]);          // [indice du canal, valeur] : le premier prêt
+var nombres = channel[int](3);     // canal typé : send(nombres, "x") est refusé
+func somme(c chan[int]) int { return recv(c) + recv(c); }
 ```
+
+- `null` est un littéral (`v == null`).
+- `select(canaux)` attend sur plusieurs canaux : le premier prêt dans l'ordre
+  (valeur disponible ou canal fermé, valeur `null`), sinon le premier servi.
+- `channel[T](n)` : le checker vérifie `send` (type de la valeur), `recv` (type
+  du résultat) et les paramètres `chan[T]` ; à l'exécution, `send` vérifie aussi
+  le type (`send: channel of int, got string`).
 
 - **Ordonnancement coopératif et déterministe** : une seule tâche s'exécute à
   la fois et ne cède la main qu'en se bloquant sur un canal ou par `yield()`.
@@ -326,7 +337,9 @@ while type_of(v) != "null" {      // recv donne null quand le canal est fermé e
 - Erreurs : `deadlock: all tasks are blocked` quand plus aucune tâche n'est
   prête ; une erreur non rattrapée dans une tâche est relancée dans le programme
   principal là où il attend (`task error: ...`), rattrapable par `try`.
-- Backend C : chaque tâche a une pile de 256 Ko.
+- Backend C : chaque tâche a une pile de 8 Mo réservée (occupée seulement à
+  l'usage) ; un débordement donne `stack overflow (too much recursion)`,
+  rattrapable, au lieu d'un plantage.
 
 ## 11. Modules
 

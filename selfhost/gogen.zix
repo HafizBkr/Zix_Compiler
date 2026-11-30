@@ -532,6 +532,7 @@ func gg_expr(e) {
             if t == "int" { return gg_constant("zrt.Int(" + str(c) + ")"); }
             if t == "float" { return gg_constant("zrt.Float(" + str(c) + ")"); }
             if t == "string" { return gg_constant("zrt.Str(" + go_quote(c) + ")"); }
+            if t == "null" { return "zrt.NULL"; }
             if c { return "zrt.TRUE"; }
             return "zrt.FALSE";
         }

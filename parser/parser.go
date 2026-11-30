@@ -713,6 +713,20 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 	return fn
 }
 
+// chanType complète un type `chan` suivi de `[T]` (cur == nom du type).
+func (p *Parser) chanType(t string) string {
+	if t != "chan" || !p.peekIs(token.LBRACKET) {
+		return t
+	}
+	p.next()
+	if !p.expectPeek(token.IDENT) {
+		return t
+	}
+	elem := p.chanType(p.cur.Literal)
+	p.expectPeek(token.RBRACKET)
+	return "chan[" + elem + "]"
+}
+
 // parseParameters lit une liste `nom Type, nom Type` (cur == '(' à l'entrée).
 func (p *Parser) parseParameters() []*ast.Param {
 	var params []*ast.Param
@@ -734,10 +748,10 @@ func (p *Parser) parseParameters() []*ast.Param {
 			if !p.expectPeek(token.IDENT) { // un emprunt exige un type
 				return nil
 			}
-			pr.Type = p.cur.Literal
+			pr.Type = p.chanType(p.cur.Literal)
 		} else if p.peekIs(token.IDENT) { // type annoté (sinon paramètre non typé)
 			p.next()
-			pr.Type = p.cur.Literal
+			pr.Type = p.chanType(p.cur.Literal)
 		}
 		return pr
 	}
@@ -881,6 +895,27 @@ func (p *Parser) parseExpression(precedence int) ast.Expression {
 func (p *Parser) parsePrefix() ast.Expression {
 	switch p.cur.Type {
 	case token.IDENT:
+		if p.cur.Literal == "null" {
+			return &ast.NullLiteral{}
+		}
+		if p.cur.Literal == "channel" && p.peekIs(token.LBRACKET) { // channel[T](n)
+			line := p.cur.Pos.Line
+			p.next()
+			if !p.expectPeek(token.IDENT) {
+				return nil
+			}
+			elem := p.chanType(p.cur.Literal)
+			if !p.expectPeek(token.RBRACKET) || !p.expectPeek(token.LPAREN) {
+				return nil
+			}
+			call := &ast.CallExpression{Callee: "channel", Line: line}
+			call.Arguments = p.parseExpressionList(token.RPAREN)
+			if len(call.Arguments) == 0 {
+				call.Arguments = append(call.Arguments, &ast.IntegerLiteral{Value: 0})
+			}
+			call.Arguments = append(call.Arguments, &ast.StringLiteral{Value: elem})
+			return call
+		}
 		// `m.nom` où m est l'alias d'un module : le nom préfixé du module.
 		if p.aliases[p.cur.Literal] && p.peekIs(token.DOT) {
 			alias := p.cur.Literal

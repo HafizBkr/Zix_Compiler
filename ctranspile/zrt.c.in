@@ -29,6 +29,8 @@
 #include <sys/socket.h>
 #include <dlfcn.h>
 #include <ucontext.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 
 /* ---------------------------------------------------------------- valeurs */
 typedef enum { ZNULL, ZBOOL, ZINT, ZFLOAT, ZSTR, ZARR, ZMAP, ZSTRUCT, ZFUNC, ZPTR, ZCELL, ZCHAN } ZTag;
@@ -259,7 +261,11 @@ static int zstk_line_main[ZSTK_MAX];
 static const char **zstk_name = zstk_name_main;  /* tableaux de la tâche courante */
 static int *zstk_line = zstk_line_main;
 static int zstk_n = 0;
+static char *zstack_limit;               /* en dessous : pile presque pleine */
+static void zthrow(const char *fmt, ...) __attribute__((noreturn));
 static inline void zstk_push(const char *name) {
+    volatile char probe = 0;
+    if ((char *)&probe < zstack_limit) zthrow("stack overflow (too much recursion)");
     if (zstk_n < ZSTK_MAX) { zstk_name[zstk_n] = name; zstk_line[zstk_n] = zline; }
     zstk_n++;
 }
@@ -1801,13 +1807,15 @@ ZB(json_pretty) {
 typedef struct ZTask {
     ucontext_t ctx;
     char *stack, *base, *sp_saved;     /* pile (NULL pour main), bas, sommet sauvé */
+    char *limit;                       /* limite de débordement */
     V fn, args;                        /* fonction lancée et ses arguments */
     int wake;                          /* 0, 1 = blocage, 2 = échec d'une tâche */
     int line, stk_n; ZHandler *zh;     /* état propre à la tâche */
     const char **stk_name; int *stk_line;
     struct ZTask *next_all;
 } ZTask;
-#define ZTASK_STACK ((size_t)256 << 10)
+#define ZTASK_STACK ((size_t)8 << 20)     /* réservée, occupée seulement à l'usage */
+#define ZSTACK_MARGIN ((size_t)256 << 10)  /* réserve pour lever l'erreur */
 static ZTask zmain_task;
 static ZTask *zcur = &zmain_task, *zall = &zmain_task, *zdead;
 static ZTask **zrunq; static size_t zrq_head, zrq_n, zrq_cap;
@@ -1841,12 +1849,12 @@ static void ztasks_scan(void) {
 }
 static void zfree_dead(void) {
     if (!zdead) return;
-    free(zdead->stack); free(zdead->stk_name); free(zdead->stk_line); free(zdead);
+    munmap(zdead->stack, ZTASK_STACK); free(zdead->stk_name); free(zdead->stk_line); free(zdead);
     zdead = NULL;
 }
 static void zload(ZTask *t) {           /* l'état de t devient l'état courant */
     zline = t->line; zstk_n = t->stk_n; zh_top = t->zh;
-    zstk_name = t->stk_name; zstk_line = t->stk_line; zstack_base = t->base; zcur = t;
+    zstk_name = t->stk_name; zstk_line = t->stk_line; zstack_base = t->base; zstack_limit = t->limit; zcur = t;
 }
 static void zsave(ZTask *t) {
     t->line = zline; t->stk_n = zstk_n; t->zh = zh_top;
@@ -1901,7 +1909,9 @@ ZB(spawn) {
     ZTask *t = calloc(1, sizeof *t);
     t->fn = a[0]; t->args = zr_arr(n - 1);
     for (int64_t i = 1; i < n; i++) ZA(t->args)->items[i - 1] = a[i];
-    t->stack = malloc(ZTASK_STACK); t->base = t->stack + ZTASK_STACK;
+    t->stack = mmap(NULL, ZTASK_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (t->stack == MAP_FAILED) zthrow("spawn: out of memory");
+    t->base = t->stack + ZTASK_STACK; t->limit = t->stack + ZSTACK_MARGIN;
     t->stk_name = malloc(ZSTK_MAX * sizeof *t->stk_name); t->stk_line = malloc(ZSTK_MAX * sizeof *t->stk_line);
     getcontext(&t->ctx);
     t->ctx.uc_stack.ss_sp = t->stack; t->ctx.uc_stack.ss_size = ZTASK_STACK; t->ctx.uc_link = NULL;
@@ -1911,10 +1921,19 @@ ZB(spawn) {
     return ZNIL;
 }
 
-typedef struct ZWaiter { ZTask *t; V val; int closed; struct ZWaiter *next; } ZWaiter;
-typedef struct ZChan { int64_t cap, n; V *buf; int closed; ZWaiter *rq, *rq_tail, *sq, *sq_tail; } ZChan;
+typedef struct ZSel { int fired; int64_t idx; V val; } ZSel;
+typedef struct ZWaiter { ZTask *t; V val; int closed; ZSel *sel; int64_t idx; struct ZWaiter *next; } ZWaiter;
+typedef struct ZChan { int64_t cap, n; V *buf; int closed; V elem; ZWaiter *rq, *rq_tail, *sq, *sq_tail; } ZChan;
 static void zq_add(ZWaiter **h, ZWaiter **tl, ZWaiter *w) { w->next = NULL; if (*tl) (*tl)->next = w; else *h = w; *tl = w; }
 static ZWaiter *zq_take(ZWaiter **h, ZWaiter **tl) { ZWaiter *w = *h; if (w) { *h = w->next; if (!*h) *tl = NULL; } return w; }
+/* Premier receveur encore en attente (ceux d'un select déjà servi sont ignorés). */
+static ZWaiter *zchan_receiver(ZChan *c) {
+    for (ZWaiter *w; (w = zq_take(&c->rq, &c->rq_tail));) {
+        if (!w->sel) return w;
+        if (!w->sel->fired) { w->sel->fired = 1; w->sel->idx = w->idx; return w; }
+    }
+    return NULL;
+}
 static ZChan *zchan_arg(const char *name, V *a, int64_t n, int64_t want) {
     if (n != want) zthrow("%s expects %lld argument(s), got %lld", name, (long long)want, (long long)n);
     if (a[0].t != ZCHAN) zthrow("%s expects a channel", name);
@@ -1922,13 +1941,18 @@ static ZChan *zchan_arg(const char *name, V *a, int64_t n, int64_t want) {
 }
 ZB(channel) {
     (void)self;
-    if (n > 1) zthrow("channel expects 0 or 1 argument (capacity)");
+    if (n > 2) zthrow("channel expects 0 to 2 arguments (capacity, type)");
+    V elem = ZNIL;
+    if (n == 2) {
+        if (a[1].t != ZSTR) zthrow("channel type must be a string");
+        elem = a[1]; n = 1;
+    }
     int64_t cap = 0;
     if (n == 1) {
         if (a[0].t != ZINT || a[0].u.i < 0) zthrow("channel capacity must be a non-negative integer");
         cap = a[0].u.i;
     }
-    ZChan *c = zalloc(sizeof(ZChan), KSCAN); c->cap = cap;
+    ZChan *c = zalloc(sizeof(ZChan), KSCAN); c->cap = cap; c->elem = elem;
     if (cap) c->buf = zalloc((size_t)cap * sizeof(V), KSCAN);
     V v; v.t = ZCHAN; v.u.p = c; return v;
 }
@@ -1936,8 +1960,13 @@ static void zchan_shift(ZChan *c) { memmove(c->buf, c->buf + 1, (size_t)(c->n - 
 ZB(send) {
     (void)self; ZChan *c = zchan_arg("send", a, n, 2);
     if (c->closed) zthrow("send on closed channel");
-    ZWaiter *w = zq_take(&c->rq, &c->rq_tail);
-    if (w) { w->val = a[1]; zrq_push(w->t); return ZNIL; }
+    if (c->elem.t == ZSTR) {
+        const char *want = strncmp(ZS(c->elem)->s, "chan[", 5) == 0 ? "chan" : ZS(c->elem)->s;
+        V got = zbi_type_name(self, &a[1], 1);
+        if (strcmp(ZS(got)->s, want) != 0) zthrow("send: channel of %s, got %s", ZS(c->elem)->s, ZS(got)->s);
+    }
+    ZWaiter *w = zchan_receiver(c);
+    if (w) { w->val = a[1]; if (w->sel) w->sel->val = a[1]; zrq_push(w->t); return ZNIL; }
     if (c->n < c->cap) { c->buf[c->n++] = a[1]; return ZNIL; }
     w = zalloc(sizeof(ZWaiter), KSCAN); w->t = zcur; w->val = a[1];
     zq_add(&c->sq, &c->sq_tail, w);
@@ -1965,9 +1994,35 @@ ZB(close) {
     (void)self; ZChan *c = zchan_arg("close", a, n, 1);
     if (c->closed) zthrow("close of closed channel");
     c->closed = 1;
-    for (ZWaiter *w; (w = zq_take(&c->rq, &c->rq_tail));) zrq_push(w->t);
+    for (ZWaiter *w; (w = zchan_receiver(c));) zrq_push(w->t);
     for (ZWaiter *w; (w = zq_take(&c->sq, &c->sq_tail));) { w->closed = 1; zrq_push(w->t); }
     return ZNIL;
+}
+ZB(select) {
+    (void)self;
+    if (n != 1) zthrow("select expects 1 argument(s), got %lld", (long long)n);
+    if (a[0].t != ZARR) zthrow("select expects an array of channels");
+    ZArr *ar = ZA(a[0]);
+    for (int64_t k = 0; k < ar->len; k++) if (ar->items[k].t != ZCHAN) zthrow("select expects an array of channels");
+    if (ar->len == 0) zthrow("select expects at least one channel");
+    V res = zr_arr(2);
+    for (int64_t k = 0; k < ar->len; k++) {
+        ZChan *c = ar->items[k].u.p;
+        if (c->n > 0 || c->sq) {
+            V v = zbi_recv(self, &ar->items[k], 1);
+            ZA(res)->items[0] = zr_int(k); ZA(res)->items[1] = v; return res;
+        }
+        if (c->closed) { ZA(res)->items[0] = zr_int(k); ZA(res)->items[1] = ZNIL; return res; }
+    }
+    ZSel *sel = zalloc(sizeof(ZSel), KSCAN); sel->val = ZNIL;
+    for (int64_t k = 0; k < ar->len; k++) {
+        ZWaiter *w = zalloc(sizeof(ZWaiter), KSCAN); w->t = zcur; w->val = ZNIL; w->sel = sel; w->idx = k;
+        ZChan *c = ar->items[k].u.p;
+        zq_add(&c->rq, &c->rq_tail, w);
+    }
+    zsched_check(zswitch_from(zcur));
+    ZA(res)->items[0] = zr_int(sel->idx); ZA(res)->items[1] = sel->val;
+    return res;
 }
 ZB(yield) {
     (void)self; (void)a;
@@ -1984,6 +2039,13 @@ static V zbuiltin_value(const char *name, ZFn fn) { V v = zr_func(name, 0, NULL,
 static void zrt_init(int argc, char **argv, char *stack_base) {
     zstack_base = stack_base;
     zmain_task.base = stack_base;
+    {   /* limite de la pile principale (taille système, 8 Mo par défaut) */
+        struct rlimit rl; size_t size = (size_t)8 << 20;
+        if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < ((rlim_t)1 << 30))
+            size = (size_t)rl.rlim_cur;
+        zstack_limit = stack_base - size + ZSTACK_MARGIN + ((size_t)64 << 10);
+        zmain_task.limit = zstack_limit;
+    }
     zmain_task.stk_name = zstk_name_main; zmain_task.stk_line = zstk_line_main;
     zgc_root(&zfail_msg, sizeof zfail_msg);
     setvbuf(stdout, zoutbuf, _IOFBF, sizeof zoutbuf);

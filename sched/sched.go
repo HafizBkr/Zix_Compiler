@@ -147,6 +147,7 @@ func Yield() error {
 // Chan : un canal (capacité 0 = rendez-vous).
 type Chan struct {
 	Cap    int
+	Elem   string // type des valeurs (chan[T]) ; "" : tout type
 	buf    []object.Object
 	closed bool
 	recvq  []*waiter
@@ -157,6 +158,32 @@ type waiter struct {
 	t      *task
 	val    object.Object
 	closed bool
+	sel    *selection // receveur d'un select (sinon nil)
+	idx    int        // indice du canal dans le select
+}
+
+// selection : un select en attente sur plusieurs canaux (le premier gagne).
+type selection struct {
+	fired bool
+	idx   int
+	val   object.Object
+}
+
+// takeReceiver retire le premier receveur encore en attente (les receveurs
+// d'un select déjà servi sont ignorés).
+func (c *Chan) takeReceiver() *waiter {
+	for len(c.recvq) > 0 {
+		w := c.recvq[0]
+		c.recvq = c.recvq[1:]
+		if w.sel == nil {
+			return w
+		}
+		if !w.sel.fired {
+			w.sel.fired, w.sel.idx = true, w.idx
+			return w
+		}
+	}
+	return nil
 }
 
 func (*Chan) Type() object.Type  { return "CHANNEL" }
@@ -168,10 +195,11 @@ func Send(c *Chan, v object.Object) error {
 	if c.closed {
 		return errors.New("send on closed channel")
 	}
-	if len(c.recvq) > 0 {
-		w := c.recvq[0]
-		c.recvq = c.recvq[1:]
+	if w := c.takeReceiver(); w != nil {
 		w.val = v
+		if w.sel != nil {
+			w.sel.val = v
+		}
 		runq = append(runq, w.t)
 		return nil
 	}
@@ -226,14 +254,39 @@ func Close(c *Chan) error {
 		return errors.New("close of closed channel")
 	}
 	c.closed = true
-	for _, w := range c.recvq {
+	for w := c.takeReceiver(); w != nil; w = c.takeReceiver() {
 		runq = append(runq, w.t)
 	}
-	c.recvq = nil
 	for _, w := range c.sendq {
 		w.closed = true
 		runq = append(runq, w.t)
 	}
 	c.sendq = nil
 	return nil
+}
+
+// Select attend une valeur sur l'un des canaux : le premier prêt dans l'ordre
+// (valeur disponible ou canal fermé), sinon le premier qui reçoit un envoi.
+// Renvoie l'indice du canal et la valeur (nil : canal fermé).
+func Select(chans []*Chan) (int, object.Object, error) {
+	if len(chans) == 0 {
+		return 0, nil, errors.New("select expects at least one channel")
+	}
+	for k, c := range chans {
+		if len(c.buf) > 0 || len(c.sendq) > 0 {
+			v, err := Recv(c)
+			return k, v, err
+		}
+		if c.closed {
+			return k, nil, nil
+		}
+	}
+	sel := &selection{}
+	for k, c := range chans {
+		c.recvq = append(c.recvq, &waiter{t: cur, sel: sel, idx: k})
+	}
+	if err := switchFrom(cur); err != nil {
+		return 0, nil, err
+	}
+	return sel.idx, sel.val, nil
 }

@@ -314,11 +314,22 @@ func producer(c, n int) {
 var c = channel();
 spawn(producer, c, 4);
 var v = recv(c);
-while type_of(v) != "null" {      // recv returns null once the channel is closed and empty
+while v != null {                  // recv returns null once the channel is closed and empty
     print(v);
     v = recv(c);
 }
+
+var r = select([c1, c2]);          // [channel index, value]: the first ready
+var numbers = channel[int](3);     // typed channel: send(numbers, "x") is rejected
+func sum(c chan[int]) int { return recv(c) + recv(c); }
 ```
+
+- `null` is a literal (`v == null`).
+- `select(channels)` waits on several channels: the first ready in order (value
+  available, or channel closed: value `null`), otherwise the first served.
+- `channel[T](n)`: the checker checks `send` (value type), `recv` (result type)
+  and `chan[T]` parameters; at run time, `send` checks the type too
+  (`send: channel of int, got string`).
 
 - **Cooperative, deterministic scheduling**: one task runs at a time and only
   gives way when it blocks on a channel or calls `yield()`. The output is the
@@ -328,7 +339,9 @@ while type_of(v) != "null" {      // recv returns null once the channel is close
 - Errors: `deadlock: all tasks are blocked` when no task is ready; an uncaught
   error in a task is re-raised in the main program where it waits
   (`task error: ...`), catchable with `try`.
-- C backend: each task has a 256 KB stack.
+- C backend: each task has an 8 MB reserved stack (only used as needed); an
+  overflow raises `stack overflow (too much recursion)`, catchable, instead of
+  crashing.
 
 ## 11. Modules
 

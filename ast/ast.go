@@ -143,6 +143,12 @@ func (p *Param) TypeString() string {
 
 // FunctionDeclaration : `func nom(a int, b int) int { ... }`
 // ReturnType est "" si la fonction ne renvoie rien.
+// NullLiteral : la valeur null.
+type NullLiteral struct{}
+
+func (*NullLiteral) expressionNode() {}
+func (*NullLiteral) String() string  { return "null" }
+
 type FunctionDeclaration struct {
 	Name       string
 	TypeParams []string // paramètres de type [T, U] (effacés à l'exécution)

@@ -44,7 +44,7 @@ func New() *Checker {
 			"random": 0, "random_int": 1, "now": 0, "getenv": 1, "exit": -1,
 			"format": -1, "json_parse": 1, "json_str": 1,
 			"exists": 1, "list_dir": 1, "match": 2, "find_all": 2, "http_get": 1,
-			"type_of": 1, "type_name": 1, "spawn": -1, "channel": -1, "send": 2, "recv": 1, "close": 1, "yield": 0, "starts_with": 2, "ends_with": 2, "is_dir": 1, "matches": 2, "json_pretty": 1, "raise": 1, "exec": 1, "date": 1, "sleep": 1,
+			"type_of": 1, "type_name": 1, "select": 1, "spawn": -1, "channel": -1, "send": 2, "recv": 1, "close": 1, "yield": 0, "starts_with": 2, "ends_with": 2, "is_dir": 1, "matches": 2, "json_pretty": 1, "raise": 1, "exec": 1, "date": 1, "sleep": 1,
 			"path_join": 2, "path_base": 1, "path_dir": 1, "path_ext": 1,
 			"mkdir": 1, "remove": 1, "date_format": 2, "parse_flags": 1,
 		},
@@ -283,6 +283,8 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 		return types.String
 	case *ast.BooleanLiteral:
 		return types.Bool
+	case *ast.NullLiteral:
+		return types.Unknown
 	case *ast.ArrayLiteral:
 		for _, el := range e.Elements {
 			c.checkExpression(el)
@@ -428,6 +430,9 @@ func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
 		if arity >= 0 && len(e.Arguments) != arity {
 			c.errorf("%s expects %d argument(s), got %d", e.Callee, arity, len(e.Arguments))
 		}
+		if t, ok := c.chanCall(e, argTypes); ok {
+			return t
+		}
 		if t, ok := builtinResult[e.Callee]; ok {
 			return t
 		}
@@ -459,6 +464,10 @@ func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
 			}
 			bound[pt] = argTypes[k]
 		}
+		if k < len(argTypes) && strings.HasPrefix(string(pt), "chan[") &&
+			strings.HasPrefix(string(argTypes[k]), "chan[") && pt != argTypes[k] {
+			c.errorf("%s expects %s as argument %d, got %s", e.Callee, pt, k+1, argTypes[k])
+		}
 		if k < len(argTypes) && scalarType(pt) && scalarType(argTypes[k]) && argTypes[k] != pt &&
 			!(pt == types.Float && argTypes[k] == types.Int) {
 			c.errorf("%s expects %s as argument %d, got %s", e.Callee, pt, k+1, argTypes[k])
@@ -474,6 +483,40 @@ func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
 		return sym.Ret
 	}
 	return types.Unknown
+}
+
+// chanCall : types des canaux typés (channel[T] = channel(n, "T")).
+func (c *Checker) chanCall(e *ast.CallExpression, argTypes []types.Type) (types.Type, bool) {
+	elemOf := func(t types.Type) (types.Type, bool) {
+		s, ok := strings.CutPrefix(string(t), "chan[")
+		if !ok {
+			return "", false
+		}
+		return types.Type(strings.TrimSuffix(s, "]")), true
+	}
+	switch e.Callee {
+	case "channel":
+		if len(e.Arguments) == 2 {
+			if s, ok := e.Arguments[1].(*ast.StringLiteral); ok {
+				return types.Type("chan[" + s.Value + "]"), true
+			}
+		}
+	case "send":
+		if len(argTypes) == 2 {
+			if el, ok := elemOf(argTypes[0]); ok && scalarType(el) && scalarType(argTypes[1]) && el != argTypes[1] {
+				c.errorf("send: channel of %s, got %s", el, argTypes[1])
+			}
+		}
+	case "recv":
+		if len(argTypes) == 1 {
+			if el, ok := elemOf(argTypes[0]); ok && scalarType(el) {
+				return el, true
+			}
+		}
+	case "select":
+		return types.Array, true
+	}
+	return "", false
 }
 
 // declType : type déclaré ; un paramètre de type T devient "type:T".
