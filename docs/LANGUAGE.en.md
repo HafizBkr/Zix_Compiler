@@ -149,6 +149,18 @@ for v in [account, Point{x: 1, y: 2}] { print(v.show()); }
 func (s string) shout() string { return s.upper() + "!"; }
 ```
 
+**Interfaces and generics**: an interface lists methods; a type satisfies it if
+it has them all (same name, same number of parameters), without declaring it.
+`implements(x, "Name")` checks it at run time. A function may take type
+parameters `[T, U Constraint]`, erased at run time (the checker does not check
+generic types):
+
+```zix
+interface Showable { show() string; }
+func display[T Showable](v T) string { return "<" + v.show() + ">"; }
+print(implements(pt, "Showable"));
+```
+
 Methods with the same name must have the same number of parameters, must not
 share a name with an ordinary function, and must be declared in the same file.
 On a type without that method: error `no method show for int`.

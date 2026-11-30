@@ -145,6 +145,18 @@ for v in [compte, Point{x: 1, y: 2}] { print(v.afficher()); }
 func (s string) crier() string { return s.upper() + " !"; }
 ```
 
+**Interfaces et génériques** : une interface liste des méthodes ; un type la
+satisfait s'il les a toutes (même nom, même nombre de paramètres), sans le
+déclarer. `implements(x, "Nom")` le vérifie à l'exécution. Une fonction peut
+prendre des paramètres de type `[T, U Contrainte]`, effacés à l'exécution
+(le checker ne vérifie pas les types génériques) :
+
+```zix
+interface Affichable { afficher() string; }
+func montrer[T Affichable](v T) string { return "<" + v.afficher() + ">"; }
+print(implements(pt, "Affichable"));
+```
+
 Les méthodes d'un même nom doivent avoir le même nombre de paramètres, ne pas
 avoir le nom d'une fonction ordinaire, et être déclarées dans un même fichier.
 Sur un type sans cette méthode : erreur `no method afficher for int`.

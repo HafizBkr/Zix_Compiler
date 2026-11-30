@@ -389,10 +389,15 @@ func parse_block() int { return parse_scoped(false, [], []); }
 func parse_stmts() {
     var out = [];
     while tk_kind[p] != "eof" && !at("}") {
-        out = push(out, parse_stmt());
+        if tk_kind[p] == "id" && tk_val[p] == "interface" && tk_kind[p + 1] == "id" {
+            parse_interface();
+        } else {
+            out = push(out, parse_stmt());
+        }
     }
     return out;
 }
+
 
 // `(a int, b ref mut int) type { corps }` ; un paramètre non typé ou `ref`
 // peut recevoir un emprunt : ses lectures sont auto-déréférencées.
@@ -405,6 +410,8 @@ var RECV = [];
 var METHODS = map();
 var METHOD_NAMES = [];
 var METHOD_OF = map();             // Type__nom -> nom
+// Interfaces du fichier : [[nom, ligne, noms des méthodes, arités]].
+var IFACES = [];
 
 func parse_func_rest(kind, line) int {
     eat("(");
@@ -518,6 +525,10 @@ func parse_stmt() int {
                 eat(")");
             }
             var fname = expect_id();
+            if at("[") {                   // paramètres de type : effacés
+                while !at("]") && tk_kind[p] != "eof" { p = p + 1; }
+                p = p + 1;
+            }
             if recv_type != "" {
                 if !has(METHODS, fname) {
                     METHODS[fname] = [];
@@ -929,8 +940,10 @@ func parse_file(path, alias) {
     cur_dir = dirname(path);
     var saved_methods = METHODS;
     var saved_mnames = METHOD_NAMES;
+    var saved_ifaces = IFACES;
     METHODS = map();
     METHOD_NAMES = [];
+    IFACES = [];
     var stmts = parse_stmts();
     if tk_kind[p] != "eof" { perr("unexpected expression near '" + tk_val[p] + "'"); }
     if len(METHOD_NAMES) > 0 {
@@ -948,8 +961,14 @@ func parse_file(path, alias) {
         }
         stmts = with;
     }
+    if len(IFACES) > 0 {
+        var pre = implements_func();
+        for st in stmts { pre = push(pre, st); }
+        stmts = pre;
+    }
     METHODS = saved_methods;
     METHOD_NAMES = saved_mnames;
+    IFACES = saved_ifaces;
     p = saved_p;
     cur_dir = saved_dir;
     ALIASES = saved_aliases;
@@ -1021,6 +1040,71 @@ func method_params(q) {
         q = q + 1;
     }
     return modes;
+}
+
+
+// `interface Nom { m(a int, b) T; ... }` : seuls les noms et arités comptent.
+func parse_interface() {
+    var line = tk_line[p];
+    p = p + 1;
+    var name = expect_id();
+    eat("{");
+    var names = [];
+    var arity = [];
+    while !at("}") {
+        names = push(names, expect_id());
+        eat("(");
+        var n = 0;
+        if !at(")") { n = 1; }
+        while !at(")") && tk_kind[p] != "eof" {
+            if at(",") { n = n + 1; }
+            p = p + 1;
+        }
+        eat(")");
+        if tk_kind[p] == "id" { p = p + 1; }      // type de retour
+        skip_semi();
+        arity = push(arity, n);
+    }
+    p = p + 1;
+    IFACES = push(IFACES, [name, line, names, arity]);
+}
+
+// implements(v_, i_) : même texte que le parseur hôte (en tête du programme).
+func implements_func() {
+    var src = repeat("\n", IFACES[0][1] - 1) + "func implements(v_, i_) bool { var t_ = type_name(v_);";
+    for it in IFACES {
+        var names = it[2];
+        var ok = [];
+        if len(names) > 0 && has(METHODS, names[0]) {
+            for mi in METHODS[names[0]] {
+                var all = true;
+                var k = 0;
+                while k < len(names) {
+                    var found = false;
+                    if has(METHODS, names[k]) {
+                        for mj in METHODS[names[k]] {
+                            if mj[0] == mi[0] && len(method_params(mj[2])) == it[3][k] { found = true; }
+                        }
+                    }
+                    if !found { all = false; }
+                    k = k + 1;
+                }
+                if all { ok = push(ok, "t_ == \"" + mi[0] + "\""); }
+            }
+        }
+        var cond = "false";
+        if len(names) == 0 { cond = "true"; }
+        else if len(ok) > 0 { cond = join(ok, " || "); }
+        src = src + " if i_ == \"" + it[0] + "\" { return " + cond + "; }";
+    }
+    src = src + " return false; }";
+    var start = len(tk_kind);
+    lex(src);
+    var saved = p;
+    p = start;
+    var out = parse_stmts();
+    p = saved;
+    return out;
 }
 
 // Analyses statiques (types + ownership), écrites en Zix elles aussi.

@@ -1,0 +1,30 @@
+// Interfaces et génériques.
+interface Affichable {
+    afficher() string;
+}
+interface Mobile {
+    deplacer(dx int, dy int);
+    afficher() string;
+}
+
+struct Point { x int, y int }
+struct Compte { nom string, solde int }
+
+func (p Point) afficher() string { return format("({}, {})", p.x, p.y); }
+func (p Point) deplacer(dx int, dy int) { p.x = p.x + dx; p.y = p.y + dy; }
+func (c Compte) afficher() string { return c.nom + ": " + str(c.solde); }
+
+// Fonction générique : T est vérifié puis effacé.
+func premier[T](t array) T { return t[0]; }
+func montrer[T Affichable](v T) string {
+    if !implements(v, "Affichable") { raise(type_name(v) + " is not Affichable"); }
+    return "<" + v.afficher() + ">";
+}
+
+var pt = Point{x: 1, y: 2};
+var c = Compte{nom: "ada", solde: 5};
+print(montrer(pt), montrer(c));
+print(implements(pt, "Mobile"), implements(c, "Mobile"), implements(3, "Affichable"));
+pt.deplacer(10, 10);
+print(premier([pt, c]).afficher(), premier(["a", "b"]));
+try { montrer(42); } catch e { print("erreur:", e); }

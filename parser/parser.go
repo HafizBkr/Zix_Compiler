@@ -62,6 +62,16 @@ type Parser struct {
 	methodNames []string                // noms de méthodes, par ordre d'apparition
 	methods     map[string][]methodInfo // nom -> une entrée par type récepteur
 	methodOf    map[string]string       // Type__nom -> nom
+
+	ifaces []ifaceInfo // interfaces déclarées (dans l'ordre)
+}
+
+// ifaceInfo : `interface Nom { m(a, b) T; ... }` (noms et arités des méthodes).
+type ifaceInfo struct {
+	name  string
+	line  int
+	names []string
+	arity []int
 }
 
 // methodInfo : une méthode `func (r Type) nom(...)`, compilée en fonction
@@ -154,6 +164,9 @@ func (p *Parser) ParseProgram() *ast.Program {
 		}
 		p.next()
 	}
+	if len(p.ifaces) > 0 && len(p.errors) == 0 {
+		prog.Statements = append(p.implementsFunc(), prog.Statements...)
+	}
 	if len(p.methodNames) > 0 && len(p.errors) == 0 {
 		disp := p.dispatchers(prog)
 		// Chaque répartiteur suit la première méthode de son nom (les fonctions
@@ -171,6 +184,91 @@ func (p *Parser) ParseProgram() *ast.Program {
 		prog.Statements = stmts
 	}
 	return prog
+}
+
+// implementsFunc produit implements(v_, i_) : vrai si le type de v_ a toutes
+// les méthodes (même nom, même nombre de paramètres) de l'interface nommée i_.
+// Texte Zix identique à celui de zix.zix, placé en tête du programme.
+func (p *Parser) implementsFunc() []ast.Statement {
+	has := func(typ, m string, n int) bool {
+		for _, mi := range p.methods[m] {
+			if mi.typ == typ && len(mi.params) == n {
+				return true
+			}
+		}
+		return false
+	}
+	var b strings.Builder
+	b.WriteString(strings.Repeat("\n", p.ifaces[0].line-1))
+	b.WriteString("func implements(v_, i_) bool { var t_ = type_name(v_);")
+	for _, it := range p.ifaces {
+		var ok []string
+		if len(it.names) > 0 {
+			for _, mi := range p.methods[it.names[0]] {
+				all := true
+				for k, m := range it.names {
+					if !has(mi.typ, m, it.arity[k]) {
+						all = false
+					}
+				}
+				if all {
+					ok = append(ok, "t_ == \""+mi.typ+"\"")
+				}
+			}
+		}
+		cond := "false"
+		if len(it.names) == 0 {
+			cond = "true"
+		} else if len(ok) > 0 {
+			cond = strings.Join(ok, " || ")
+		}
+		fmt.Fprintf(&b, " if i_ == \"%s\" { return %s; }", it.name, cond)
+	}
+	b.WriteString(" return false; }")
+	return New(lexer.New(b.String())).ParseProgram().Statements
+}
+
+// parseInterface lit `interface Nom { m(a int, b) T; ... }` (cur == "interface").
+func (p *Parser) parseInterface() {
+	it := ifaceInfo{line: p.cur.Pos.Line}
+	if !p.expectPeek(token.IDENT) {
+		return
+	}
+	it.name = p.cur.Literal
+	if !p.expectPeek(token.LBRACE) {
+		return
+	}
+	for !p.peekIs(token.RBRACE) {
+		if !p.expectPeek(token.IDENT) {
+			return
+		}
+		name, n := p.cur.Literal, 0
+		if !p.expectPeek(token.LPAREN) {
+			return
+		}
+		if !p.peekIs(token.RPAREN) {
+			n = 1
+		}
+		for !p.peekIs(token.RPAREN) && !p.peekIs(token.EOF) {
+			p.next()
+			if p.curIs(token.COMMA) {
+				n++
+			}
+		}
+		if !p.expectPeek(token.RPAREN) {
+			return
+		}
+		if p.peekIs(token.IDENT) {
+			p.next() // type de retour
+		}
+		if p.peekIs(token.SEMICOLON) {
+			p.next()
+		}
+		it.names = append(it.names, name)
+		it.arity = append(it.arity, n)
+	}
+	p.next()
+	p.ifaces = append(p.ifaces, it)
 }
 
 // dispatchers produit, pour chaque nom de méthode, la fonction qui appelle la
@@ -243,6 +341,12 @@ func (p *Parser) parseStatement() ast.Statement {
 		return p.parseStructDeclaration()
 	case token.ENUM:
 		return p.parseEnumDeclaration()
+	case token.IDENT:
+		if p.cur.Literal == "interface" && p.peekIs(token.IDENT) {
+			p.parseInterface()
+			return nil
+		}
+		return p.parseExpressionStatement()
 	case token.IMPORT:
 		if !p.expectPeek(token.STRING) {
 			return nil
@@ -433,6 +537,12 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 		return nil
 	}
 	fn := &ast.FunctionDeclaration{Name: p.cur.Literal}
+	if p.peekIs(token.LBRACKET) { // paramètres de type [T, U Contrainte] : effacés
+		for !p.peekIs(token.RBRACKET) && !p.peekIs(token.EOF) {
+			p.next()
+		}
+		p.next()
+	}
 	if !p.expectPeek(token.LPAREN) {
 		return nil
 	}
