@@ -1,0 +1,31 @@
+// Sans GC : une erreur rattrapée libère les valeurs des fonctions traversées.
+struct Noeud { nom string, enfants array }
+
+func profond(n int, acc array) array {
+    var local = Noeud{nom: "n" + str(n), enfants: [str(n), "x"]};
+    var m = map();
+    m["k"] = local.nom + "!";
+    if n == 0 {
+        var t = [1, 2];
+        print(t[10]);                  // erreur : index hors limites
+    }
+    return profond(n - 1, push(acc, n));
+}
+
+var rattrapees = 0;
+var k = 0;
+while k < 3000 {
+    try {
+        var r = profond(5, ["debut"]);
+        print(r);
+    } catch e {
+        rattrapees = rattrapees + 1;
+    }
+    try {
+        var n = int("pas un nombre " + str(k));
+    } catch e2 {
+        rattrapees = rattrapees + 1;
+    }
+    k = k + 1;
+}
+print("erreurs rattrapées:", rattrapees);

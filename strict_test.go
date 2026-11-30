@@ -123,7 +123,7 @@ var noGCPrograms = map[string]bool{
 	"examples/borrows.zix": false, "examples/demo.zix": false, "examples/drops.zix": false,
 	"examples/loops.zix": false, "examples/mini_lexer.zix": false, "examples/selfhost_calc.zix": false,
 	"examples/stdlib3.zix": false, "examples/vm.zix": false, "bench/fib.zix": false,
-	"examples/scripting.zix": true, "examples/stdlib2.zix": true,
+	"examples/scripting.zix": false, "examples/stdlib2.zix": false, "examples/nogc_erreurs.zix": false,
 }
 
 // TestNoGC : sans GC, même sortie que l'interpréteur strict, et ASan propre.

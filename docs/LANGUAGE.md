@@ -308,9 +308,10 @@ sa portée, à la réaffectation, ou quand un temporaire n'est pas utilisé ; un
 variable déplacée est vidée (pas de double libération). Un compteur
 n'intervient que pour les valeurs immuables ou partagées par nature (chaînes,
 closures, variables capturées). Vérifié par AddressSanitizer (aucun accès
-invalide, aucune fuite) sur 17 programmes ; sur un test de charge, 1,6 Mo de
-mémoire au lieu de 13 Mo, deux fois plus rapide. Limites : une erreur
-rattrapée par `try` laisse fuir les valeurs en cours ; une closure qui se
+invalide, aucune fuite) sur 18 programmes, y compris quand des erreurs sont
+rattrapées (les valeurs des fonctions traversées sont alors libérées) ; sur un
+test de charge, 1,6 Mo de mémoire au lieu de 13 Mo, deux fois plus rapide.
+Limites : une closure qui se
 capture elle-même (cycle) n'est pas libérée ; `spawn`, canaux et
 `parallel_map` ne sont pas encore disponibles sans GC.
 

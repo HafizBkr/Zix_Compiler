@@ -309,9 +309,10 @@ garbage collector: each value is freed by its owner, at the end of its scope,
 on reassignment, or when a temporary is not used; a moved variable is cleared
 (no double free). A counter is only involved for immutable or inherently
 shared values (strings, closures, captured variables). Checked with
-AddressSanitizer (no invalid access, no leak) on 17 programs; on a stress test,
-1.6 MB of memory instead of 13 MB, twice as fast. Limits: an error caught by
-`try` leaks the values in flight; a closure capturing itself (cycle) is not
+AddressSanitizer (no invalid access, no leak) on 18 programs, including when
+errors are caught (the values of the functions unwound are then freed); on a
+stress test, 1.6 MB of memory instead of 13 MB, twice as fast. Limits: a
+closure capturing itself (cycle) is not
 freed; `spawn`, channels and `parallel_map` are not available without GC yet.
 
 ## 10. Error handling

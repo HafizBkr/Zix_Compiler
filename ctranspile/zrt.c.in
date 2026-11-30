@@ -272,7 +272,11 @@ static void zb_printf(ZBuf *b, const char *fmt, ...) {
 }
 
 /* ------------------------------------------------------------ erreurs */
-typedef struct ZHandler { jmp_buf jb; struct ZHandler *prev; } ZHandler;
+/* Variables possédées de chaque fonction en cours (sans GC) : quand une erreur
+ * remonte vers un catch, celles des fonctions traversées sont libérées. */
+typedef struct ZFrame { V **slots; int n; struct ZFrame *prev; } ZFrame;
+static ZFrame *zframe_top;
+typedef struct ZHandler { jmp_buf jb; struct ZHandler *prev; ZFrame *frame; int fn; } ZHandler;
 static ZHandler *zh_top = NULL;
 static V zerr_msg;                         /* message de la dernière erreur (racine) */
 static V zr_str_n(const char *s, size_t n);
@@ -304,6 +308,7 @@ static void zstk_print(void) {
 
 /* Lève une erreur Zix (préfixée par la ligne courante, comme l'interpréteur). */
 static void zthrow(const char *fmt, ...) __attribute__((noreturn));
+static void *zthrow_owned;                /* tampon de l'appelant, libéré une fois le message formé */
 static void zthrow(const char *fmt, ...) {
     ZBuf b = {0};
     if (zline > 0) zb_printf(&b, "line %d: ", zline);
@@ -314,6 +319,7 @@ static void zthrow(const char *fmt, ...) {
         va_start(ap, fmt); vsnprintf(big, (size_t)n + 1, fmt, ap); va_end(ap);
         zb_put(&b, big, (size_t)n); free(big);
     } else zb_put(&b, tmp, (size_t)n);
+    free(zthrow_owned); zthrow_owned = NULL;
     if (!zh_top) {
         fflush(stdout);
         fprintf(stderr, "%s\n", b.d);
@@ -329,6 +335,15 @@ static void zthrow(const char *fmt, ...) {
     free(b.d);
     ZHandler *h = zh_top;
     zh_top = h->prev;
+#ifdef ZNOGC
+    for (ZFrame *f = zframe_top; f && f != h->frame; f = f->prev)
+        for (int i = f->n - 1; i >= 0; i--) { V v = *f->slots[i]; *f->slots[i] = ZNIL; zdrop(v); }
+    if (h->frame) {
+        for (int i = h->frame->n - 1; i >= h->fn; i--) { V v = *h->frame->slots[i]; *h->frame->slots[i] = ZNIL; zdrop(v); }
+        h->frame->n = h->fn;
+    }
+    zframe_top = h->frame;
+#endif
     longjmp(h->jb, 1);
 }
 
@@ -803,7 +818,7 @@ static V zr_index(V l, V i) {
     if (l.t == ZMAP) {
         if (i.t != ZSTR) zthrow("map key must be a string, got %s", ztype(i));
         int64_t j = zmap_find(ZM(l), ZS(i)->s, ZS(i)->len);
-        if (j < 0) { ZBuf b = {0}; zb_goquote(&b, ZS(i)->s, ZS(i)->len); zthrow("key not found: %s", b.d); }
+        if (j < 0) { ZBuf b = {0}; zb_goquote(&b, ZS(i)->s, ZS(i)->len); zthrow_owned = b.d; zthrow("key not found: %s", b.d); }
         return zr_own(ZM(l)->vals[j]);
     }
     if (i.t != ZINT) zthrow("index must be an integer, got %s", ztype(i));
@@ -1007,7 +1022,7 @@ ZB(int) {
             v = v * 10 + d;
         }
         if (ok && (neg ? v > (uint64_t)INT64_MAX + 1 : v > (uint64_t)INT64_MAX)) ok = 0;
-        if (!ok) { ZBuf b = {0}; zb_goquote(&b, s->s, s->len); zthrow("int: cannot convert %s to an integer", b.d); }
+        if (!ok) { ZBuf b = {0}; zb_goquote(&b, s->s, s->len); zthrow_owned = b.d; zthrow("int: cannot convert %s to an integer", b.d); }
         return zr_int(neg ? (int64_t)(0 - v) : (int64_t)v);
     }
     default: zthrow("int: cannot convert %s", ztype(a[0]));
@@ -1024,7 +1039,7 @@ ZB(float) {
         char *end; errno = 0; double v = strtod(tmp, &end);
         int ok = y > x && *end == 0 && errno != ERANGE;
         free(tmp);
-        if (!ok) { ZBuf b = {0}; zb_goquote(&b, s->s, s->len); zthrow("float: cannot convert %s to a float", b.d); }
+        if (!ok) { ZBuf b = {0}; zb_goquote(&b, s->s, s->len); zthrow_owned = b.d; zthrow("float: cannot convert %s to a float", b.d); }
         return zr_float(v);
     }
     default: zthrow("float: cannot convert %s", ztype(a[0]));
@@ -1787,9 +1802,10 @@ ZB(path_ext) {
 }
 /* zmkdir_all : portage de os.MkdirAll (mêmes erreurs « mkdir <chemin>: ... »). */
 static void zmkdir_all(const char *path, size_t len) {
-    char *p = strndup(path, len); struct stat st;
+    char p[len + 1]; struct stat st;                /* sur la pile : rien à libérer si erreur */
+    memcpy(p, path, len); p[len] = 0;
     if (stat(p, &st) == 0) {
-        if (S_ISDIR(st.st_mode)) { free(p); return; }
+        if (S_ISDIR(st.st_mode)) return;
         zthrow("mkdir: mkdir %s: %s", p, zgo_errno(ENOTDIR));
     }
     int64_t i = (int64_t)len - 1;
@@ -1799,10 +1815,9 @@ static void zmkdir_all(const char *path, size_t len) {
     if (i > 0) zmkdir_all(p, (size_t)i);
     if (mkdir(p, 0755) != 0) {
         int e = errno;
-        if (lstat(p, &st) == 0 && S_ISDIR(st.st_mode)) { free(p); return; }
+        if (lstat(p, &st) == 0 && S_ISDIR(st.st_mode)) return;
         zthrow("mkdir: mkdir %s: %s", p, zgo_errno(e));
     }
-    free(p);
 }
 ZB(mkdir) {
     (void)self; ARGC(1, ("mkdir expects 1 argument (path)"));
@@ -1865,7 +1880,10 @@ ZB(date_format) {
 ZB(parse_flags) {
     (void)self; ARGC(1, ("parse_flags expects 1 argument (array)"));
     if (a[0].t != ZARR) zthrow("parse_flags expects an array of strings");
-    V m = zr_map(), rest = zr_arr(0); ZArr *arr = ZA(a[0]);
+    ZArr *arr = ZA(a[0]);
+    for (int64_t i = 0; i < arr->len; i++)             /* vérifié avant de construire */
+        if (arr->items[i].t != ZSTR) zthrow("parse_flags expects an array of strings");
+    V m = zr_map(), rest = zr_arr(0);
     zmap_put_fresh(ZM(m), zr_cstr("_"), ZNIL);          /* "_" en premier */
     for (int64_t i = 0; i < arr->len; i++) {
         V e = arr->items[i];
@@ -1955,6 +1973,7 @@ typedef struct ZTask {
     V fn, args;                        /* fonction lancée et ses arguments */
     int wake;                          /* 0, 1 = blocage, 2 = échec d'une tâche */
     int line, stk_n; ZHandler *zh;     /* état propre à la tâche */
+    ZFrame *frames;
     const char **stk_name; int *stk_line;
     struct ZTask *next_all;
 } ZTask;
@@ -1997,11 +2016,11 @@ static void zfree_dead(void) {
     zdead = NULL;
 }
 static void zload(ZTask *t) {           /* l'état de t devient l'état courant */
-    zline = t->line; zstk_n = t->stk_n; zh_top = t->zh;
+    zline = t->line; zstk_n = t->stk_n; zh_top = t->zh; zframe_top = t->frames;
     zstk_name = t->stk_name; zstk_line = t->stk_line; zstack_base = t->base; zstack_limit = t->limit; zcur = t;
 }
 static void zsave(ZTask *t) {
-    t->line = zline; t->stk_n = zstk_n; t->zh = zh_top;
+    t->line = zline; t->stk_n = zstk_n; t->zh = zh_top; t->frames = zframe_top;
 }
 /* La tâche courante s'arrête ; la suivante de la file s'exécute. Renvoie le
  * motif du réveil (0, ou 1 : blocage). */
@@ -2036,7 +2055,7 @@ static void ztask_finish(ZTask *t, int failed) {
 static void ztask_entry(void) {
     ZTask *t = zcur;
     zfree_dead();
-    ZHandler h; h.prev = NULL; zh_top = &h;
+    ZHandler h; h.prev = NULL; h.frame = NULL; h.fn = 0; zh_top = &h; zframe_top = NULL;
     int failed = 0;
     if (setjmp(h.jb) == 0) {
         ZArr *ar = ZA(t->args);
@@ -2255,7 +2274,7 @@ static V zdeser(const char **p) {
 }
 /* Exécute f(item) ; renvoie 1 et *out, ou 0 et *err (message sans ligne). */
 static int zpar_one(V f, V item, V *out, V *err) {
-    ZHandler h; h.prev = zh_top; zh_top = &h;
+    ZHandler h; h.prev = zh_top; h.frame = zframe_top; h.fn = zframe_top ? zframe_top->n : 0; zh_top = &h;
     int stk = zstk_n;
     if (setjmp(h.jb) == 0) {
         *out = zr_call("parallel_map", f, 1, &item);

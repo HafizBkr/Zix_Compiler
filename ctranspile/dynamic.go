@@ -71,11 +71,14 @@ type cdyn struct {
 	errs     []string
 
 	// Sans GC (-strict -nogc) : chaque valeur est libérée par son propriétaire.
-	nogc    bool
-	pending []string   // temporaires possédés de l'instruction en cours
-	drops   [][]string // par portée : variables à libérer en sortie
-	fnBase  int        // première portée de la fonction en cours
-	noDrop  bool       // declare : variable empruntée (boucle for)
+	nogc     bool
+	pending  []string   // temporaires possédés de l'instruction en cours
+	drops    [][]string // par portée : variables à libérer en sortie
+	fnBase   int        // première portée de la fonction en cours
+	noDrop   bool       // declare : variable empruntée (boucle for)
+	slots    int        // variables possédées enregistrées (cadre de la fonction)
+	slotMax  int
+	slotMark []int // par portée : nombre de variables enregistrées à son entrée
 }
 
 // GenerateNoGC : C sans ramasse-miettes, pour un programme vérifié et réécrit
@@ -132,11 +135,16 @@ func generateDynamicMode(prog *ast.Program, nogc bool) (string, []string) {
 	g.out, g.indent = &main, 1
 	g.fn = &cfn{isMain: true, freeSyms: map[*cvar]*cvar{},
 		captured: compiler.CapturedNames(nil, prog.Statements), volatile: hasTry(prog.Statements)}
+	g.slots, g.slotMax, g.slotMark = 0, 0, []int{0}
+	main.WriteString(frameMarker)
 	for _, s := range prog.Statements {
 		if _, ok := s.(*ast.FunctionDeclaration); !ok {
 			g.stmt(s)
 		}
 	}
+	mainBody := g.frameDecl(main.String(), g.fn.volatile)
+	main.Reset()
+	main.WriteString(mainBody)
 
 	// Noms des paramètres des fonctions de premier niveau (avant d'écrire les
 	// déclarations statiques, qui les contiennent).
@@ -349,8 +357,35 @@ func (g *cdyn) temp(cexpr string) string {
 	name := g.btemp(cexpr)
 	if g.nogc {
 		g.pending = append(g.pending, name)
+		g.register(name) // libéré aussi si une erreur interrompt l'instruction
 	}
 	return name
+}
+
+// register inscrit une variable C possédée dans le cadre de la fonction.
+func (g *cdyn) register(cname string) {
+	g.line("zsl[%d] = (V *)&%s; zfr.n = %d;", g.slots, cname, g.slots+1)
+	g.slots++
+	if g.slots > g.slotMax {
+		g.slotMax = g.slots
+	}
+}
+
+// tmark : état des temporaires (pour les libérer jusqu'à ce point).
+type tmark struct{ p, s int }
+
+func (g *cdyn) tmark() tmark { return tmark{len(g.pending), g.slots} }
+
+// handOver : le temporaire t passe à un nouveau propriétaire ; il est vidé
+// (pour ne pas être libéré deux fois) et sa valeur transite par une copie.
+func (g *cdyn) handOver(t string) string {
+	if !g.nogc || !g.take(t) {
+		return t
+	}
+	g.tmp++
+	u := fmt.Sprintf("u%d", g.tmp)
+	g.line("V %s = %s; %s = ZNIL;", u, t, t)
+	return u
 }
 
 // btemp : temporaire emprunté (lecture d'une variable) : jamais libéré.
@@ -372,15 +407,21 @@ func (g *cdyn) take(t string) bool {
 	return false
 }
 
-// flush libère les temporaires possédés créés depuis mark.
-func (g *cdyn) flush(mark int) {
-	if !g.nogc || len(g.pending) <= mark {
+// flush libère les temporaires possédés créés depuis m et les retire du cadre.
+func (g *cdyn) flush(m tmark) {
+	if !g.nogc {
 		return
 	}
-	for k := len(g.pending) - 1; k >= mark; k-- {
+	for k := len(g.pending) - 1; k >= m.p; k-- {
 		g.line("zdrop(%s);", g.pending[k])
 	}
-	g.pending = g.pending[:mark]
+	if len(g.pending) > m.p {
+		g.pending = g.pending[:m.p]
+	}
+	if g.slots > m.s {
+		g.line("zfr.n = %d;", m.s)
+		g.slots = m.s
+	}
 }
 
 // own calcule e pour un nouveau propriétaire (variable, argument par valeur,
@@ -388,8 +429,11 @@ func (g *cdyn) flush(mark int) {
 // temporaire possédé, une variable déplacée (vidée), ou une valeur retenue.
 func (g *cdyn) own(e ast.Expression) string {
 	val := g.expr(e)
-	if !g.nogc || g.take(val) {
+	if !g.nogc {
 		return val
+	}
+	if u := g.handOver(val); u != val {
+		return u
 	}
 	if id, ok := e.(*ast.Identifier); ok && id.Moved {
 		if v := g.lookup(id.Name); v != nil && !v.ref {
@@ -481,10 +525,40 @@ func (g *cdyn) paramArray(ps []*ast.Param) string {
 func (g *cdyn) push() {
 	g.scopes = append(g.scopes, map[string]*cvar{})
 	g.drops = append(g.drops, nil)
+	g.slotMark = append(g.slotMark, g.slots)
 }
 func (g *cdyn) pop() {
 	g.scopes = g.scopes[:len(g.scopes)-1]
 	g.drops = g.drops[:len(g.drops)-1]
+	mark := g.slotMark[len(g.slotMark)-1]
+	g.slotMark = g.slotMark[:len(g.slotMark)-1]
+	if g.nogc && g.slots != mark { // les variables de la portée ne sont plus vivantes
+		g.line("zfr.n = %d;", mark)
+		g.slots = mark
+	}
+}
+
+// frameMarker : remplacé par la déclaration du cadre de la fonction
+// (variables possédées) une fois sa taille connue.
+const frameMarker = "\t/*@ZFRAME@*/\n"
+
+func (g *cdyn) frameDecl(body string, volatile bool) string {
+	if !g.nogc {
+		return strings.Replace(body, frameMarker, "", 1)
+	}
+	q := ""
+	if volatile {
+		q = "volatile "
+	}
+	decl := fmt.Sprintf("\tV *zsl[%d]; %sZFrame zfr = {zsl, 0, zframe_top}; zframe_top = (ZFrame *)&zfr;\n", max1(g.slotMax), q)
+	return strings.Replace(body, frameMarker, decl, 1)
+}
+
+// leaveFrame : la fonction se termine, son cadre n'est plus le cadre courant.
+func (g *cdyn) leaveFrame() {
+	if g.nogc {
+		g.line("zframe_top = zfr.prev;")
+	}
 }
 
 func (g *cdyn) lookup(name string) *cvar {
@@ -582,6 +656,7 @@ func (g *cdyn) declare(name, val string, ref bool) {
 	scope[name] = v
 	if g.nogc && !g.noDrop {
 		g.drops[len(g.drops)-1] = append(g.drops[len(g.drops)-1], cname)
+		g.register(cname)
 	}
 }
 
@@ -612,14 +687,20 @@ func (g *cdyn) topFunction(fn *ast.FunctionDeclaration) {
 	g.out, g.indent = &b, 1
 	g.scopes = []map[string]*cvar{g.globals, {}}
 	g.drops, g.fnBase, g.pending = [][]string{nil, nil}, 1, nil
+	g.slots, g.slotMax, g.slotMark = 0, 0, []int{0, 0}
 	g.fn = &cfn{freeSyms: map[*cvar]*cvar{}, captured: compiler.CapturedNames(paramNamesOf(fn.Parameters), fn.Body.Statements),
 		volatile: hasTry(fn.Body.Statements)}
+	b.WriteString(frameMarker)
 	g.bindParams(fn.Parameters, func(k int) string { return "p_" + fn.Parameters[k].Name })
 	for _, s := range fn.Body.Statements {
 		g.stmt(s)
 	}
 	g.dropFrom(g.fnBase)
+	g.leaveFrame()
 	g.line("return ZNIL;")
+	body := g.frameDecl(b.String(), g.fn.volatile)
+	b.Reset()
+	b.WriteString(body)
 	g.restoreState(saved)
 
 	// zt_ : enregistre l'appel dans la pile (affichée si une erreur n'est pas
@@ -660,14 +741,18 @@ type cstate struct {
 	drops   [][]string
 	fnBase  int
 	pending []string
+	slots   int
+	slotMax int
+	marks   []int
 }
 
 func (g *cdyn) saveState() cstate {
-	return cstate{g.out, g.indent, g.scopes, g.fn, g.drops, g.fnBase, g.pending}
+	return cstate{g.out, g.indent, g.scopes, g.fn, g.drops, g.fnBase, g.pending, g.slots, g.slotMax, g.slotMark}
 }
 func (g *cdyn) restoreState(s cstate) {
 	g.out, g.indent, g.scopes, g.fn = s.out, s.indent, s.scopes, s.fn
 	g.drops, g.fnBase, g.pending = s.drops, s.fnBase, s.pending
+	g.slots, g.slotMax, g.slotMark = s.slots, s.slotMax, s.marks
 }
 
 // closure génère une fonction C (lambda ou fonction locale) et renvoie
@@ -681,15 +766,21 @@ func (g *cdyn) closure(name string, ps []*ast.Param, body *ast.BlockStatement) s
 	g.scopes = append(append([]map[string]*cvar{}, g.scopes...), map[string]*cvar{})
 	g.drops = make([][]string, len(g.scopes)) // les variables des fonctions englobantes ne sont pas à elle
 	g.fnBase, g.pending = len(g.scopes)-1, nil
+	g.slots, g.slotMax, g.slotMark = 0, 0, make([]int, len(g.scopes))
 	g.fn = &cfn{outer: saved.fn, freeSyms: map[*cvar]*cvar{},
 		captured: compiler.CapturedNames(paramNamesOf(ps), body.Statements), volatile: hasTry(body.Statements)}
 	fn := g.fn
+	b.WriteString(frameMarker)
 	g.bindParams(ps, func(k int) string { return fmt.Sprintf("a[%d]", k) })
 	for _, s := range body.Statements {
 		g.stmt(s)
 	}
 	g.dropFrom(g.fnBase)
+	g.leaveFrame()
 	g.line("return ZNIL;")
+	cbody := g.frameDecl(b.String(), fn.volatile)
+	b.Reset()
+	b.WriteString(cbody)
 	g.restoreState(saved)
 
 	fmt.Fprintf(&g.protos, "static V zl_%d(ZFunc *self, V *a, int64_t n);\n", id)
@@ -737,25 +828,28 @@ func (g *cdyn) popTries(depth int) {
 }
 
 func (g *cdyn) stmt(s ast.Statement) {
-	mark := len(g.pending)
-	g.stmt1(s, mark)
-	g.flush(mark)
+	mark := g.tmark()
+	g.flush(g.stmt1(s, mark))
 }
 
-func (g *cdyn) stmt1(s ast.Statement, mark int) {
+// stmt1 génère l'instruction et renvoie le point jusqu'où libérer ses
+// temporaires (après une déclaration : la nouvelle variable reste inscrite).
+func (g *cdyn) stmt1(s ast.Statement, mark tmark) tmark {
 	switch n := s.(type) {
 	case *ast.VariableDeclaration:
 		g.setLine(n.Line)
 		val := g.own(n.Value)
 		_, isBorrow := n.Value.(*ast.BorrowExpression)
+		g.flush(mark)
 		g.declare(n.Name, val, isBorrow)
+		return g.tmark()
 	case *ast.AssignStatement:
 		g.setLine(n.Line)
 		val := g.own(n.Value)
 		v := g.lookup(n.Name)
 		if v == nil {
 			g.errorf("undefined variable: %s", n.Name)
-			return
+			return mark
 		}
 		g.store(v, val, n.Name)
 	case *ast.ExpressionStatement:
@@ -767,6 +861,9 @@ func (g *cdyn) stmt1(s ast.Statement, mark int) {
 		}
 		g.flush(mark)
 		g.dropFrom(g.fnBase)
+		if !g.fn.isMain {
+			g.leaveFrame()
+		}
 		g.popTries(0)
 		if g.fn.isMain {
 			g.line("fflush(stdout); return 0;")
@@ -799,7 +896,7 @@ func (g *cdyn) stmt1(s ast.Statement, mark int) {
 		g.line("for (;;) {")
 		g.indent++
 		g.fn.loops = append(g.fn.loops, cloop{tryDepth: len(g.fn.tries), dropDepth: len(g.drops)})
-		cmark := len(g.pending)
+		cmark := g.tmark()
 		c := g.expr(n.Condition)
 		if g.nogc {
 			g.tmp++
@@ -855,10 +952,14 @@ func (g *cdyn) stmt1(s ast.Statement, mark int) {
 	case *ast.BreakStatement, *ast.ContinueStatement:
 		if len(g.fn.loops) == 0 {
 			g.errorf("'break' or 'continue' outside a loop")
-			return
+			return mark
 		}
 		g.popTries(g.fn.loops[len(g.fn.loops)-1].tryDepth)
-		g.dropFrom(g.fn.loops[len(g.fn.loops)-1].dropDepth)
+		lp := g.fn.loops[len(g.fn.loops)-1]
+		g.dropFrom(lp.dropDepth)
+		if g.nogc && lp.dropDepth < len(g.slotMark) && g.slots != g.slotMark[lp.dropDepth] {
+			g.line("zfr.n = %d;", g.slotMark[lp.dropDepth])
+		}
 		if _, ok := s.(*ast.BreakStatement); ok {
 			g.line("break;")
 		} else {
@@ -868,15 +969,16 @@ func (g *cdyn) stmt1(s ast.Statement, mark int) {
 		boxed := g.fn.captured[n.Name]
 		if boxed {
 			g.declare(n.Name, "ZNIL", false) // cellule d'abord : récursion
+			after := g.tmark()
 			v := g.scopes[len(g.scopes)-1][n.Name]
-			val := g.temp(g.closure(n.Name, n.Parameters, n.Body))
-			g.take(val)
+			val := g.handOver(g.temp(g.closure(n.Name, n.Parameters, n.Body)))
 			g.line("%s = %s;", v.access, val)
-		} else {
-			val := g.temp(g.closure(n.Name, n.Parameters, n.Body))
-			g.take(val)
-			g.declare(n.Name, val, false)
+			return after
 		}
+		val := g.handOver(g.temp(g.closure(n.Name, n.Parameters, n.Body)))
+		g.flush(mark)
+		g.declare(n.Name, val, false)
+		return g.tmark()
 	case *ast.StructDeclaration, *ast.EnumDeclaration, *ast.ImportStatement:
 	case *ast.FieldAssignStatement:
 		g.setLine(n.Line)
@@ -896,6 +998,7 @@ func (g *cdyn) stmt1(s ast.Statement, mark int) {
 	default:
 		g.errorf("unsupported statement: %T", s)
 	}
+	return mark
 }
 
 // switchStmt : le sujet est évalué une fois ; les valeurs des case sont
@@ -911,7 +1014,7 @@ func (g *cdyn) switchStmt(n *ast.SwitchStatement) {
 		for _, v := range c.Values {
 			g.line("if (!%s) {", m)
 			g.indent++
-			vmark := len(g.pending)
+			vmark := g.tmark()
 			val := g.expr(v)
 			g.line("if (zr_truthy(zr_eq(%s, %s))) %s = %d;", subj, val, m, k+1)
 			g.flush(vmark)
@@ -960,6 +1063,11 @@ func (g *cdyn) tryStmt(n *ast.TryStatement) {
 	g.line("{")
 	g.indent++
 	g.line("ZHandler zh_%d; zh_%d.prev = zh_top; zh_top = &zh_%d; int zsd_%d = zstk_n;", id, id, id, id)
+	if g.nogc {
+		g.line("zh_%d.frame = zframe_top; zh_%d.fn = zframe_top ? zframe_top->n : 0;", id, id)
+	} else {
+		g.line("zh_%d.frame = NULL;", id)
+	}
 	g.line("if (setjmp(zh_%d.jb) == 0) {", id)
 	g.indent++
 	g.fn.tries = append(g.fn.tries, id)
@@ -1092,7 +1200,7 @@ func (g *cdyn) expr(e ast.Expression) string {
 				g.line("if (!zr_truthy(%s)) {", l)
 			}
 			g.indent++
-			rmark := len(g.pending)
+			rmark := g.tmark()
 			r := g.expr(n.Right)
 			g.line("%s = zr_bool(zr_truthy(%s));", res, r)
 			g.flush(rmark)
