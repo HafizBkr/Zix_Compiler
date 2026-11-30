@@ -637,6 +637,112 @@ type roCandidate struct {
 	decl       *ast.VariableDeclaration
 	p, r       string
 	posP, posR int
+	pure       bool // aucun appel opaque tant que p existe
+}
+
+// Valeurs de readOnlyDecls : sans copie si le conteneur est local (roLocal),
+// ou quel qu'il soit (roAny : globale, code de premier niveau).
+const (
+	roLocal = 1
+	roAny   = 2
+)
+
+// scheduling : builtins qui peuvent céder la main à une autre tâche ou
+// exécuter du code utilisateur.
+var scheduling = map[string]bool{
+	"yield": true, "recv": true, "send": true, "select": true, "spawn": true,
+	"parallel_map": true, "sleep": true,
+}
+
+// opaque : la suite d'instructions peut exécuter du code qui n'y figure pas
+// (fonction utilisateur, méthode, closure, autre tâche) et donc modifier une
+// globale.
+func (c *Checker) opaque(list []ast.Statement) bool {
+	found := false
+	var e func(ast.Expression)
+	var st func([]ast.Statement)
+	e = func(x ast.Expression) {
+		if found || x == nil {
+			return
+		}
+		switch n := x.(type) {
+		case *ast.CallExpression:
+			if _, user := c.funcs[n.Callee]; user || !c.builtins[n.Callee] || n.Method || scheduling[n.Callee] {
+				found = true
+				return
+			}
+			for _, a := range n.Arguments {
+				e(a)
+			}
+		case *ast.InfixExpression:
+			e(n.Left)
+			e(n.Right)
+		case *ast.PrefixExpression:
+			e(n.Right)
+		case *ast.IndexExpression:
+			e(n.Left)
+			e(n.Index)
+		case *ast.FieldAccess:
+			e(n.Target)
+		case *ast.ArrayLiteral:
+			for _, y := range n.Elements {
+				e(y)
+			}
+		case *ast.StructLiteral:
+			for _, f := range n.Fields {
+				e(f.Value)
+			}
+		}
+	}
+	st = func(l []ast.Statement) {
+		for _, s := range l {
+			if found {
+				return
+			}
+			switch n := s.(type) {
+			case *ast.VariableDeclaration:
+				e(n.Value)
+			case *ast.AssignStatement:
+				e(n.Value)
+			case *ast.FieldAssignStatement:
+				e(n.Target)
+				e(n.Value)
+			case *ast.IndexAssignStatement:
+				e(n.Target)
+				e(n.Index)
+				e(n.Value)
+			case *ast.ExpressionStatement:
+				e(n.Expression)
+			case *ast.ReturnStatement:
+				e(n.Value)
+			case *ast.IfStatement:
+				e(n.Condition)
+				st(n.Consequence.Statements)
+				if n.Alternative != nil {
+					st(n.Alternative.Statements)
+				}
+			case *ast.WhileStatement:
+				e(n.Condition)
+				st(n.Body.Statements)
+			case *ast.ForStatement:
+				e(n.Iterable)
+				st(n.Body.Statements)
+			case *ast.TryStatement:
+				st(n.Body.Statements)
+				st(n.Handler.Statements)
+			case *ast.SwitchStatement:
+				e(n.Subject)
+				for _, cs := range n.Cases {
+					for _, v := range cs.Values {
+						e(v)
+					}
+					st(cs.Body.Statements)
+				}
+			}
+		}
+	}
+	st(list)
+	return found
 }
 
 const (
@@ -646,7 +752,7 @@ const (
 	accDecl
 )
 
-func (c *Checker) readOnlyDecls(body []ast.Statement) map[*ast.VariableDeclaration]bool {
+func (c *Checker) readOnlyDecls(body []ast.Statement) map[*ast.VariableDeclaration]int {
 	occs := map[string][]int{}
 	captured := map[string]bool{}
 	alias := map[string]string{} // variable de boucle -> conteneur parcouru
@@ -800,7 +906,7 @@ func (c *Checker) readOnlyDecls(body []ast.Statement) map[*ast.VariableDeclarati
 	}
 	var stmts func(list []ast.Statement)
 	stmts = func(list []ast.Statement) {
-		for _, s := range list {
+		for i, s := range list {
 			switch n := s.(type) {
 			case *ast.VariableDeclaration:
 				expr(n.Value, accConsume)
@@ -815,7 +921,8 @@ func (c *Checker) readOnlyDecls(body []ast.Statement) map[*ast.VariableDeclarati
 				}
 				add(n.Name, accDecl)
 				if root != nil && root.Name != n.Name {
-					cands = append(cands, roCandidate{n, n.Name, root.Name, len(occs[n.Name]), len(occs[root.Name])})
+					cands = append(cands, roCandidate{n, n.Name, root.Name, len(occs[n.Name]), len(occs[root.Name]),
+						!c.opaque(list[i+1:])})
 				}
 			case *ast.AssignStatement:
 				expr(n.Value, accConsume)
@@ -874,7 +981,7 @@ func (c *Checker) readOnlyDecls(body []ast.Statement) map[*ast.VariableDeclarati
 		}
 	}
 	stmts(body)
-	ok := map[*ast.VariableDeclaration]bool{}
+	ok := map[*ast.VariableDeclaration]int{}
 	for _, cd := range cands {
 		if captured[cd.p] || captured[cd.r] {
 			continue
@@ -891,7 +998,10 @@ func (c *Checker) readOnlyDecls(body []ast.Statement) map[*ast.VariableDeclarati
 			}
 		}
 		if good {
-			ok[cd.decl] = true
+			ok[cd.decl] = roLocal
+			if cd.pure {
+				ok[cd.decl] = roAny
+			}
 		}
 	}
 	return ok

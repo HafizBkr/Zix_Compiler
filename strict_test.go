@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -141,6 +142,8 @@ var noGCPrograms = map[string]bool{
 	"examples/cycles.zix": false, "examples/cycles_strict.zix": false,
 }
 
+var liveRe = regexp.MustCompile(`zix: (\d+) objet\(s\) vivant\(s\), (\d+) tâche`)
+
 // TestNoGC : sans GC, même sortie que l'interpréteur strict, et ASan propre.
 func TestNoGC(t *testing.T) {
 	if testing.Short() {
@@ -173,8 +176,9 @@ func TestNoGC(t *testing.T) {
 				t.Skipf("gcc -fsanitize indisponible : %v\n%s", err, out)
 			}
 			run := exec.Command(exe)
+			run.Env = append(os.Environ(), "ZIX_LEAKS=1")
 			if leaksOK {
-				run.Env = append(os.Environ(), "ASAN_OPTIONS=detect_leaks=0")
+				run.Env = append(run.Env, "ASAN_OPTIONS=detect_leaks=0")
 			}
 			var stderr strings.Builder
 			run.Stderr = &stderr
@@ -185,6 +189,16 @@ func TestNoGC(t *testing.T) {
 			}
 			if string(out) != want {
 				t.Fatalf("sortie différente\n--- strict ---\n%s\n--- sans GC ---\n%s", want, out)
+			}
+			// Compteur du runtime : ASan ne voit pas un objet encore référencé
+			// (cycle, racine oubliée). Seule une tâche interrompue à la sortie
+			// peut garder des valeurs sur sa pile.
+			m2 := liveRe.FindStringSubmatch(stderr.String())
+			if m2 == nil {
+				t.Fatalf("compteur d'objets absent :\n%s", stderr.String())
+			}
+			if m2[1] != "0" && m2[2] == "0" && !leaksOK {
+				t.Fatalf("%s objet(s) encore vivant(s) à la sortie", m2[1])
 			}
 		})
 	}
