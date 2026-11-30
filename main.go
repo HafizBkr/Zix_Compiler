@@ -56,6 +56,7 @@ func main() {
 	checkOnly := flag.Bool("check", false, "stop after semantic analysis")
 	showDrops := flag.Bool("drops", false, "trace drops at end of scope")
 	strict := flag.Bool("strict", false, "strict ownership: unique owner for every non-copy value (no sharing)")
+	noGC := flag.Bool("nogc", false, "with -strict and -c: C without garbage collector (memory freed by owners)")
 	useVM := flag.Bool("vm", false, "run via the compiled backend (bytecode + VM)")
 	showBytecode := flag.Bool("bytecode", false, "compile and print the bytecode, then exit")
 	emitGo := flag.Bool("go", false, "transpile to Go source and print it, then exit")
@@ -175,10 +176,17 @@ func main() {
 	if *dynamic {
 		generate = transpile.GenerateDynamic
 	}
+	if *noGC && (!*strict || !*emitC) {
+		fmt.Fprintln(os.Stderr, "-nogc requires -strict and -c (C backend)")
+		os.Exit(1)
+	}
 	if *build && *emitC {
 		cgen := ctranspile.Generate
 		if *dynamic {
 			cgen = ctranspile.GenerateDynamic
+		}
+		if *noGC {
+			cgen = ctranspile.GenerateNoGC
 		}
 		src, errs := cgen(program)
 		if len(errs) > 0 {
@@ -224,6 +232,9 @@ func main() {
 		cgen := ctranspile.Generate
 		if *dynamic {
 			cgen = ctranspile.GenerateDynamic
+		}
+		if *noGC {
+			cgen = ctranspile.GenerateNoGC
 		}
 		src, errs := cgen(program)
 		if len(errs) > 0 {

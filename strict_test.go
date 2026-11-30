@@ -112,3 +112,64 @@ func TestStrictErrors(t *testing.T) {
 		}
 	}
 }
+
+// noGCPrograms : programmes compilés sans GC et vérifiés par AddressSanitizer
+// (accès invalides, double libération, fuites). Valeur : fuites tolérées (le
+// programme rattrape des erreurs : le saut vers catch ne libère pas encore les
+// valeurs en cours).
+var noGCPrograms = map[string]bool{
+	"examples/strict.zix": false, "examples/nogc_stress.zix": false, "examples/features.zix": false,
+	"examples/script.zix": false, "examples/structs.zix": false, "examples/showcase.zix": false,
+	"examples/borrows.zix": false, "examples/demo.zix": false, "examples/drops.zix": false,
+	"examples/loops.zix": false, "examples/mini_lexer.zix": false, "examples/selfhost_calc.zix": false,
+	"examples/stdlib3.zix": false, "examples/vm.zix": false, "bench/fib.zix": false,
+	"examples/scripting.zix": true, "examples/stdlib2.zix": true,
+}
+
+// TestNoGC : sans GC, même sortie que l'interpréteur strict, et ASan propre.
+func TestNoGC(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compilation C : ignoré en mode -short")
+	}
+	if _, err := exec.LookPath("gcc"); err != nil {
+		t.Skip("gcc not found")
+	}
+	dir := t.TempDir()
+	for path, leaksOK := range noGCPrograms {
+		path, leaksOK := path, leaksOK
+		t.Run(path, func(t *testing.T) {
+			prog, diag := loadStrict(t, path)
+			if diag != "" {
+				t.Fatalf("refusé en mode strict :\n%s", diag)
+			}
+			m := interp.New()
+			m.Run(prog)
+			want := m.Output()
+			src, errs := ctranspile.GenerateNoGC(prog)
+			if len(errs) > 0 {
+				t.Fatal(errs)
+			}
+			name := strings.ReplaceAll(strings.TrimSuffix(path, ".zix"), "/", "_")
+			cfile, exe := filepath.Join(dir, name+".c"), filepath.Join(dir, name)
+			os.WriteFile(cfile, []byte(src), 0o644)
+			cc := exec.Command("gcc", "-std=gnu11", "-O1", "-g", "-w", "-fsanitize=address,undefined",
+				"-fno-omit-frame-pointer", "-o", exe, cfile, "-lm", "-ldl")
+			if out, err := cc.CombinedOutput(); err != nil {
+				t.Skipf("gcc -fsanitize indisponible : %v\n%s", err, out)
+			}
+			run := exec.Command(exe)
+			if leaksOK {
+				run.Env = append(os.Environ(), "ASAN_OPTIONS=detect_leaks=0")
+			}
+			var stderr strings.Builder
+			run.Stderr = &stderr
+			out, err := run.Output()
+			if err != nil || stderr.Len() > 0 {
+				t.Fatalf("erreur mémoire (%v) :\n%s", err, stderr.String())
+			}
+			if string(out) != want {
+				t.Fatalf("sortie différente\n--- strict ---\n%s\n--- sans GC ---\n%s", want, out)
+			}
+		})
+	}
+}

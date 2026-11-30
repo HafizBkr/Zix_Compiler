@@ -6,10 +6,16 @@
 >   automatiquement, captures des closures, emprunts non stockables) ; parité
 >   interpréteur / VM / Go / C (`TestStrictParity`), erreurs de référence
 >   (`TestStrictErrors`).
-> - **Reste** : M2 insertion des libérations (drops) à partir de l'analyse
->   stricte ; M3 backend C `-strict -nogc` (malloc/free, ASan) ; porter le
->   mode strict dans `selfhost/check.zix` ; typer les éléments de tableaux
->   pour remplacer des copies implicites par des déplacements ; M4 `Rc`/`Weak`.
+> - **M2 + M3 faits (v1.14)** : `zix -strict -nogc -build -c` — libérations
+>   insérées par le générateur C (fin de portée, réaffectation, temporaires,
+>   avant return / break / continue ; variables déplacées vidées), runtime
+>   `malloc`/`free` sans mark-sweep ; compteur réservé aux valeurs immuables
+>   ou partagées par nature. `TestNoGC` : 17 programmes sous ASan (0 accès
+>   invalide, 0 double libération, 0 fuite hors erreurs rattrapées).
+> - **Reste** : libérer les valeurs en cours quand une erreur est rattrapée
+>   (pile de nettoyage) ; `spawn`/canaux/`parallel_map` sans GC ; cycles de
+>   closures ; mode strict dans `selfhost/check.zix` ; tableaux typés ;
+>   `Rc`/`Weak` ; puis faire du mode strict sans GC le défaut (M5).
 
 # Supprimer le GC du backend C
 

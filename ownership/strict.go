@@ -134,6 +134,7 @@ func (c *Checker) own(e ast.Expression) (ast.Expression, types.Type) {
 			return e, b.typ
 		}
 		b.st, b.movedLine = moved, n.Line
+		n.Moved = true
 		return e, b.typ
 	case *ast.IndexExpression, *ast.FieldAccess:
 		c.read(e)

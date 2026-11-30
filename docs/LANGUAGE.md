@@ -300,9 +300,19 @@ var premier = comptes[0];   // extraire d'un conteneur donne une copie
   qu'elle lit ne peut plus être modifiée à l'extérieur.
 - `put(m, k, v)` modifie `m` en place ; `push`, `send` et `spawn` prennent les
   valeurs qu'on leur passe.
-- Interpréteur, VM, binaires Go et C ; pas encore `selfhost/zix.zix`. La
-  mémoire reste gérée par le GC : la libération à la compilation est l'étape
-  suivante (voir `docs/design/memoire-sans-gc.md`).
+- Interpréteur, VM, binaires Go et C ; pas encore `selfhost/zix.zix`.
+
+**Sans GC : `zix -strict -nogc -build -c prog.zix`.** Le binaire C n'a plus de
+ramasse-miettes : chaque valeur est libérée par son propriétaire, à la fin de
+sa portée, à la réaffectation, ou quand un temporaire n'est pas utilisé ; une
+variable déplacée est vidée (pas de double libération). Un compteur
+n'intervient que pour les valeurs immuables ou partagées par nature (chaînes,
+closures, variables capturées). Vérifié par AddressSanitizer (aucun accès
+invalide, aucune fuite) sur 17 programmes ; sur un test de charge, 1,6 Mo de
+mémoire au lieu de 13 Mo, deux fois plus rapide. Limites : une erreur
+rattrapée par `try` laisse fuir les valeurs en cours ; une closure qui se
+capture elle-même (cycle) n'est pas libérée ; `spawn`, canaux et
+`parallel_map` ne sont pas encore disponibles sans GC.
 
 ## 10. Gestion d'erreurs
 

@@ -357,6 +357,7 @@ type Identifier struct {
 	Name  string
 	Line  int
 	Cache LookupCache
+	Moved bool // mode strict : cette lecture déplace la variable (le backend sans GC la vide)
 }
 
 func (*Identifier) expressionNode()  {}

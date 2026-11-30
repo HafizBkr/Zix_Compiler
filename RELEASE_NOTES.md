@@ -1055,3 +1055,7 @@ go run . -drops <fichier.zix>     # trace les libérations (drop)
 ## v1.13.0
 
 - Mode strict `-strict` : propriété unique pour toute valeur non copiable (struct, map, tableau, chaîne, closure), aucun partage observable ; copies implicites quand le type est inconnu ; `clone(x)` (copie profonde, 5 moteurs) ; récepteurs de méthode `ref` / `ref mut` (natif et zix.zix), empruntés automatiquement en mode strict. Étape M1 de la mémoire sans GC.
+
+## v1.14.0
+
+- Mémoire sans GC (étapes M2 + M3) : `zix -strict -nogc -build -c` produit un binaire C sans ramasse-miettes ; les libérations sont insérées à la compilation (fin de portée, réaffectation, temporaires, return/break/continue, variables déplacées vidées). Vérifié par AddressSanitizer sur 17 programmes (`TestNoGC`) ; test de charge : 1,6 Mo au lieu de 13 Mo, 2× plus rapide.

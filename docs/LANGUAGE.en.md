@@ -302,9 +302,17 @@ var first = accounts[0];    // taking from a container gives a copy
   longer be modified outside.
 - `put(m, k, v)` modifies `m` in place; `push`, `send` and `spawn` take the
   values passed to them.
-- Interpreter, VM, Go and C binaries; not yet `selfhost/zix.zix`. Memory is
-  still managed by the GC: freeing at compile time is the next step (see
-  `docs/design/memoire-sans-gc.md`).
+- Interpreter, VM, Go and C binaries; not yet `selfhost/zix.zix`.
+
+**Without GC: `zix -strict -nogc -build -c prog.zix`.** The C binary has no
+garbage collector: each value is freed by its owner, at the end of its scope,
+on reassignment, or when a temporary is not used; a moved variable is cleared
+(no double free). A counter is only involved for immutable or inherently
+shared values (strings, closures, captured variables). Checked with
+AddressSanitizer (no invalid access, no leak) on 17 programs; on a stress test,
+1.6 MB of memory instead of 13 MB, twice as fast. Limits: an error caught by
+`try` leaks the values in flight; a closure capturing itself (cycle) is not
+freed; `spawn`, channels and `parallel_map` are not available without GC yet.
 
 ## 10. Error handling
 

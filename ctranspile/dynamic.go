@@ -38,7 +38,7 @@ type cvar struct {
 	cname  string // nom de la variable C (locale) qui contient la valeur ou la cellule
 }
 
-type cloop struct{ tryDepth int }
+type cloop struct{ tryDepth, dropDepth int }
 
 type cfn struct {
 	outer    *cfn
@@ -69,11 +69,29 @@ type cdyn struct {
 	fn       *cfn
 	tmp      int
 	errs     []string
+
+	// Sans GC (-strict -nogc) : chaque valeur est libérée par son propriétaire.
+	nogc    bool
+	pending []string   // temporaires possédés de l'instruction en cours
+	drops   [][]string // par portée : variables à libérer en sortie
+	fnBase  int        // première portée de la fonction en cours
+	noDrop  bool       // declare : variable empruntée (boucle for)
+}
+
+// GenerateNoGC : C sans ramasse-miettes, pour un programme vérifié et réécrit
+// par le mode strict (ownership.NewStrict) : propriété unique, libérations
+// insérées à la compilation.
+func GenerateNoGC(prog *ast.Program) (string, []string) {
+	return generateDynamicMode(prog, true)
 }
 
 // generateDynamic produit un programme C complet et autonome.
 func generateDynamic(prog *ast.Program) (string, []string) {
-	g := &cdyn{
+	return generateDynamicMode(prog, false)
+}
+
+func generateDynamicMode(prog *ast.Program, nogc bool) (string, []string) {
+	g := &cdyn{nogc: nogc,
 		constIdx: map[string]int{},
 		globals:  map[string]*cvar{},
 		structs:  map[string]*ast.StructDeclaration{},
@@ -102,6 +120,7 @@ func generateDynamic(prog *ast.Program) (string, []string) {
 		}
 	}
 	g.scopes = []map[string]*cvar{g.globals}
+	g.drops = [][]string{nil}
 
 	for _, s := range prog.Statements {
 		if fn, ok := s.(*ast.FunctionDeclaration); ok {
@@ -129,6 +148,9 @@ func generateDynamic(prog *ast.Program) (string, []string) {
 	}
 
 	var out strings.Builder
+	if g.nogc {
+		out.WriteString("#define ZNOGC 1\n")
+	}
 	out.WriteString(runtimeC)
 	out.WriteString("\n/* ======== programme généré par zix -c (mode dynamique) ======== */\n")
 	fmt.Fprintf(&out, "static V zk[%d];\nstatic V zg[%d];\n", max1(len(g.consts)), max1(g.nglobals))
@@ -141,14 +163,25 @@ func generateDynamic(prog *ast.Program) (string, []string) {
 	out.WriteString("\tzgc_root(zk, sizeof zk);\n\tzgc_root(zg, sizeof zg);\n")
 	for k, c := range g.consts {
 		fmt.Fprintf(&out, "\tzk[%d] = %s;\n", k, c)
+		if g.nogc {
+			fmt.Fprintf(&out, "\tzimmortal(zk[%d]);\n", k) // constantes : jamais libérées
+		}
 	}
 	for _, s := range prog.Statements {
 		if fn, ok := s.(*ast.FunctionDeclaration); ok {
 			fmt.Fprintf(&out, "\t%s = zr_func(%s, %d, %s, zw_%s, 0, NULL);\n", g.globals[fn.Name].access,
 				cQuote(fn.Name), len(fn.Parameters), topParams[fn.Name], fn.Name)
+			if g.nogc {
+				fmt.Fprintf(&out, "\tzimmortal(%s);\n", g.globals[fn.Name].access)
+			}
 		}
 	}
 	out.WriteString(main.String())
+	if g.nogc { // fin du programme : les globales sont libérées
+		for k := g.nglobals - 1; k >= 0; k-- {
+			fmt.Fprintf(&out, "\tzdrop(zg[%d]);\n", k)
+		}
+	}
 	out.WriteString("\tfflush(stdout);\n\treturn 0;\n}\n")
 	return out.String(), g.errs
 }
@@ -310,11 +343,74 @@ func (g *cdyn) vtype() string {
 }
 
 // temp range une valeur dans un nouveau temporaire (ordre d'évaluation figé).
+// Sans GC, c'est un résultat possédé (+1) : libéré en fin d'instruction s'il
+// n'est pas transmis à un propriétaire.
 func (g *cdyn) temp(cexpr string) string {
+	name := g.btemp(cexpr)
+	if g.nogc {
+		g.pending = append(g.pending, name)
+	}
+	return name
+}
+
+// btemp : temporaire emprunté (lecture d'une variable) : jamais libéré.
+func (g *cdyn) btemp(cexpr string) string {
 	g.tmp++
 	name := fmt.Sprintf("t%d", g.tmp)
 	g.line("%s %s = %s;", g.vtype(), name, cexpr)
 	return name
+}
+
+// take : le temporaire possédé t change de propriétaire (plus libéré ici).
+func (g *cdyn) take(t string) bool {
+	for k := len(g.pending) - 1; k >= 0; k-- {
+		if g.pending[k] == t {
+			g.pending = append(g.pending[:k], g.pending[k+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// flush libère les temporaires possédés créés depuis mark.
+func (g *cdyn) flush(mark int) {
+	if !g.nogc || len(g.pending) <= mark {
+		return
+	}
+	for k := len(g.pending) - 1; k >= mark; k-- {
+		g.line("zdrop(%s);", g.pending[k])
+	}
+	g.pending = g.pending[:mark]
+}
+
+// own calcule e pour un nouveau propriétaire (variable, argument par valeur,
+// élément stocké, retour) et renvoie une valeur qui lui appartient : un
+// temporaire possédé, une variable déplacée (vidée), ou une valeur retenue.
+func (g *cdyn) own(e ast.Expression) string {
+	val := g.expr(e)
+	if !g.nogc || g.take(val) {
+		return val
+	}
+	if id, ok := e.(*ast.Identifier); ok && id.Moved {
+		if v := g.lookup(id.Name); v != nil && !v.ref {
+			g.line("%s = ZNIL;", v.access) // déplacée : la source ne possède plus rien
+			return val
+		}
+	}
+	g.line("zretain(%s);", val)
+	return val
+}
+
+// dropFrom libère les variables des portées level.. (de la plus interne).
+func (g *cdyn) dropFrom(level int) {
+	if !g.nogc {
+		return
+	}
+	for k := len(g.drops) - 1; k >= level && k >= 0; k-- {
+		for i := len(g.drops[k]) - 1; i >= 0; i-- {
+			g.line("zdrop(%s);", g.drops[k][i])
+		}
+	}
 }
 
 // constant : valeur constante initialisée au démarrage (zk[i], racine du GC).
@@ -382,8 +478,14 @@ func (g *cdyn) paramArray(ps []*ast.Param) string {
 
 // --- portées et variables ----------------------------------------------------
 
-func (g *cdyn) push() { g.scopes = append(g.scopes, map[string]*cvar{}) }
-func (g *cdyn) pop()  { g.scopes = g.scopes[:len(g.scopes)-1] }
+func (g *cdyn) push() {
+	g.scopes = append(g.scopes, map[string]*cvar{})
+	g.drops = append(g.drops, nil)
+}
+func (g *cdyn) pop() {
+	g.scopes = g.scopes[:len(g.scopes)-1]
+	g.drops = g.drops[:len(g.drops)-1]
+}
 
 func (g *cdyn) lookup(name string) *cvar {
 	for k := len(g.scopes) - 1; k >= 0; k-- {
@@ -437,6 +539,10 @@ func (g *cdyn) store(v *cvar, val, name string) {
 		g.line("zr_store((V *)&%s, %s, %s);", v.access, val, cQuote(name))
 		return
 	}
+	if g.nogc {
+		g.line("{ V zo = %s; %s = %s; zdrop(zo); }", v.access, v.access, val)
+		return
+	}
 	g.line("%s = %s;", v.access, val)
 }
 
@@ -445,14 +551,22 @@ func (g *cdyn) declare(name, val string, ref bool) {
 	scope := g.scopes[len(g.scopes)-1]
 	if v, ok := scope[name]; ok {
 		v.ref = v.ref || ref
-		g.line("%s = %s;", v.access, val)
+		if g.nogc {
+			g.line("{ V zo = %s; %s = %s; zdrop(zo); }", v.access, v.access, val)
+		} else {
+			g.line("%s = %s;", v.access, val)
+		}
 		return
 	}
 	if len(g.scopes) == 1 { // premier niveau : globale
 		v := g.globals[name]
 		v.ref = v.ref || ref
 		scope[name] = v
-		g.line("%s = %s;", v.access, val)
+		if g.nogc {
+			g.line("{ V zo = %s; %s = %s; zdrop(zo); }", v.access, v.access, val)
+		} else {
+			g.line("%s = %s;", v.access, val)
+		}
 		return
 	}
 	g.tmp++
@@ -466,6 +580,9 @@ func (g *cdyn) declare(name, val string, ref bool) {
 		g.line("%s %s = %s;", g.vtype(), cname, val)
 	}
 	scope[name] = v
+	if g.nogc && !g.noDrop {
+		g.drops[len(g.drops)-1] = append(g.drops[len(g.drops)-1], cname)
+	}
 }
 
 // --- fonctions ----------------------------------------------------------------
@@ -494,12 +611,14 @@ func (g *cdyn) topFunction(fn *ast.FunctionDeclaration) {
 	saved := g.saveState()
 	g.out, g.indent = &b, 1
 	g.scopes = []map[string]*cvar{g.globals, {}}
+	g.drops, g.fnBase, g.pending = [][]string{nil, nil}, 1, nil
 	g.fn = &cfn{freeSyms: map[*cvar]*cvar{}, captured: compiler.CapturedNames(paramNamesOf(fn.Parameters), fn.Body.Statements),
 		volatile: hasTry(fn.Body.Statements)}
 	g.bindParams(fn.Parameters, func(k int) string { return "p_" + fn.Parameters[k].Name })
 	for _, s := range fn.Body.Statements {
 		g.stmt(s)
 	}
+	g.dropFrom(g.fnBase)
 	g.line("return ZNIL;")
 	g.restoreState(saved)
 
@@ -534,15 +653,21 @@ func paramNamesOf(ps []*ast.Param) []string {
 }
 
 type cstate struct {
-	out    *strings.Builder
-	indent int
-	scopes []map[string]*cvar
-	fn     *cfn
+	out     *strings.Builder
+	indent  int
+	scopes  []map[string]*cvar
+	fn      *cfn
+	drops   [][]string
+	fnBase  int
+	pending []string
 }
 
-func (g *cdyn) saveState() cstate { return cstate{g.out, g.indent, g.scopes, g.fn} }
+func (g *cdyn) saveState() cstate {
+	return cstate{g.out, g.indent, g.scopes, g.fn, g.drops, g.fnBase, g.pending}
+}
 func (g *cdyn) restoreState(s cstate) {
 	g.out, g.indent, g.scopes, g.fn = s.out, s.indent, s.scopes, s.fn
+	g.drops, g.fnBase, g.pending = s.drops, s.fnBase, s.pending
 }
 
 // closure génère une fonction C (lambda ou fonction locale) et renvoie
@@ -554,6 +679,8 @@ func (g *cdyn) closure(name string, ps []*ast.Param, body *ast.BlockStatement) s
 	saved := g.saveState()
 	g.out, g.indent = &b, 1
 	g.scopes = append(append([]map[string]*cvar{}, g.scopes...), map[string]*cvar{})
+	g.drops = make([][]string, len(g.scopes)) // les variables des fonctions englobantes ne sont pas à elle
+	g.fnBase, g.pending = len(g.scopes)-1, nil
 	g.fn = &cfn{outer: saved.fn, freeSyms: map[*cvar]*cvar{},
 		captured: compiler.CapturedNames(paramNamesOf(ps), body.Statements), volatile: hasTry(body.Statements)}
 	fn := g.fn
@@ -561,6 +688,7 @@ func (g *cdyn) closure(name string, ps []*ast.Param, body *ast.BlockStatement) s
 	for _, s := range body.Statements {
 		g.stmt(s)
 	}
+	g.dropFrom(g.fnBase)
 	g.line("return ZNIL;")
 	g.restoreState(saved)
 
@@ -597,6 +725,7 @@ func (g *cdyn) block(stmts []ast.Statement) {
 	for _, s := range stmts {
 		g.stmt(s)
 	}
+	g.dropFrom(len(g.drops) - 1)
 	g.pop()
 }
 
@@ -608,15 +737,21 @@ func (g *cdyn) popTries(depth int) {
 }
 
 func (g *cdyn) stmt(s ast.Statement) {
+	mark := len(g.pending)
+	g.stmt1(s, mark)
+	g.flush(mark)
+}
+
+func (g *cdyn) stmt1(s ast.Statement, mark int) {
 	switch n := s.(type) {
 	case *ast.VariableDeclaration:
 		g.setLine(n.Line)
-		val := g.expr(n.Value)
+		val := g.own(n.Value)
 		_, isBorrow := n.Value.(*ast.BorrowExpression)
 		g.declare(n.Name, val, isBorrow)
 	case *ast.AssignStatement:
 		g.setLine(n.Line)
-		val := g.expr(n.Value)
+		val := g.own(n.Value)
 		v := g.lookup(n.Name)
 		if v == nil {
 			g.errorf("undefined variable: %s", n.Name)
@@ -628,8 +763,10 @@ func (g *cdyn) stmt(s ast.Statement) {
 	case *ast.ReturnStatement:
 		val := "ZNIL"
 		if n.Value != nil {
-			val = g.expr(n.Value)
+			val = g.own(n.Value)
 		}
+		g.flush(mark)
+		g.dropFrom(g.fnBase)
 		g.popTries(0)
 		if g.fn.isMain {
 			g.line("fflush(stdout); return 0;")
@@ -638,7 +775,15 @@ func (g *cdyn) stmt(s ast.Statement) {
 		}
 	case *ast.IfStatement:
 		c := g.expr(n.Condition)
-		g.line("if (zr_truthy(%s)) {", c)
+		if g.nogc { // la condition est libérée avant d'entrer dans une branche
+			g.tmp++
+			g.line("int zc_%d = zr_truthy(%s);", g.tmp, c)
+			c = fmt.Sprintf("zc_%d", g.tmp)
+			g.flush(mark)
+			g.line("if (%s) {", c)
+		} else {
+			g.line("if (zr_truthy(%s)) {", c)
+		}
 		g.indent++
 		g.block(n.Consequence.Statements)
 		g.indent--
@@ -653,9 +798,17 @@ func (g *cdyn) stmt(s ast.Statement) {
 		g.setLine(n.Line)
 		g.line("for (;;) {")
 		g.indent++
-		g.fn.loops = append(g.fn.loops, cloop{tryDepth: len(g.fn.tries)})
+		g.fn.loops = append(g.fn.loops, cloop{tryDepth: len(g.fn.tries), dropDepth: len(g.drops)})
+		cmark := len(g.pending)
 		c := g.expr(n.Condition)
-		g.line("if (!zr_truthy(%s)) break;", c)
+		if g.nogc {
+			g.tmp++
+			g.line("int zc_%d = zr_truthy(%s);", g.tmp, c)
+			g.flush(cmark)
+			g.line("if (!zc_%d) break;", g.tmp)
+		} else {
+			g.line("if (!zr_truthy(%s)) break;", c)
+		}
 		g.block(n.Body.Statements)
 		g.fn.loops = g.fn.loops[:len(g.fn.loops)-1]
 		g.indent--
@@ -663,19 +816,36 @@ func (g *cdyn) stmt(s ast.Statement) {
 	case *ast.ForStatement:
 		g.setLine(n.Line)
 		it := g.expr(n.Iterable)
+		iv := ""
+		if g.nogc { // tableau parcouru possédé pendant la boucle (+1), libéré après
+			iv = g.temp("zr_iter_array(" + it + ")")
+		}
 		g.tmp++
 		id := g.tmp
 		g.line("{")
 		g.indent++
-		g.line("int64_t zn_%d; V *zit_%d = zr_iter(%s, &zn_%d);", id, id, it, id)
+		if g.nogc {
+			g.line("int64_t zn_%d = ZA(%s)->len; V *zit_%d = ZA(%s)->items;", id, iv, id, iv)
+		} else {
+			g.line("int64_t zn_%d; V *zit_%d = zr_iter(%s, &zn_%d);", id, id, it, id)
+		}
 		g.line("for (int64_t zi_%d = 0; zi_%d < zn_%d; zi_%d++) {", id, id, id, id)
 		g.indent++
-		g.fn.loops = append(g.fn.loops, cloop{tryDepth: len(g.fn.tries)})
 		g.push()
-		g.declare(n.Var, fmt.Sprintf("zit_%d[zi_%d]", id, id), false)
+		g.fn.loops = append(g.fn.loops, cloop{tryDepth: len(g.fn.tries), dropDepth: len(g.drops) - 1})
+		elem := fmt.Sprintf("zit_%d[zi_%d]", id, id)
+		if g.nogc && g.fn.captured[n.Var] {
+			// capturée par une closure : sa cellule garde une référence (+1)
+			g.declare(n.Var, "zr_own("+elem+")", false)
+		} else {
+			g.noDrop = g.nogc // la variable de boucle emprunte l'élément
+			g.declare(n.Var, elem, false)
+			g.noDrop = false
+		}
 		for _, st := range n.Body.Statements {
 			g.stmt(st)
 		}
+		g.dropFrom(len(g.drops) - 1)
 		g.pop()
 		g.fn.loops = g.fn.loops[:len(g.fn.loops)-1]
 		g.indent--
@@ -688,6 +858,7 @@ func (g *cdyn) stmt(s ast.Statement) {
 			return
 		}
 		g.popTries(g.fn.loops[len(g.fn.loops)-1].tryDepth)
+		g.dropFrom(g.fn.loops[len(g.fn.loops)-1].dropDepth)
 		if _, ok := s.(*ast.BreakStatement); ok {
 			g.line("break;")
 		} else {
@@ -699,21 +870,24 @@ func (g *cdyn) stmt(s ast.Statement) {
 			g.declare(n.Name, "ZNIL", false) // cellule d'abord : récursion
 			v := g.scopes[len(g.scopes)-1][n.Name]
 			val := g.temp(g.closure(n.Name, n.Parameters, n.Body))
+			g.take(val)
 			g.line("%s = %s;", v.access, val)
 		} else {
-			g.declare(n.Name, g.temp(g.closure(n.Name, n.Parameters, n.Body)), false)
+			val := g.temp(g.closure(n.Name, n.Parameters, n.Body))
+			g.take(val)
+			g.declare(n.Name, val, false)
 		}
 	case *ast.StructDeclaration, *ast.EnumDeclaration, *ast.ImportStatement:
 	case *ast.FieldAssignStatement:
 		g.setLine(n.Line)
 		t := g.expr(n.Target)
-		v := g.expr(n.Value)
+		v := g.own(n.Value)
 		g.line("zr_setfield(%s, %s, %s);", t, cQuote(n.Field), v)
 	case *ast.IndexAssignStatement:
 		g.setLine(n.Line)
 		t := g.expr(n.Target)
 		i := g.expr(n.Index)
-		v := g.expr(n.Value)
+		v := g.own(n.Value)
 		g.line("zr_setindex(%s, %s, %s);", t, i, v)
 	case *ast.SwitchStatement:
 		g.switchStmt(n)
@@ -737,8 +911,10 @@ func (g *cdyn) switchStmt(n *ast.SwitchStatement) {
 		for _, v := range c.Values {
 			g.line("if (!%s) {", m)
 			g.indent++
+			vmark := len(g.pending)
 			val := g.expr(v)
 			g.line("if (zr_truthy(zr_eq(%s, %s))) %s = %d;", subj, val, m, k+1)
+			g.flush(vmark)
 			g.indent--
 			g.line("}")
 		}
@@ -796,11 +972,12 @@ func (g *cdyn) tryStmt(n *ast.TryStatement) {
 	g.line("zstk_n = zsd_%d;", id)
 	g.push()
 	if n.ErrVar != "" {
-		g.declare(n.ErrVar, "zerr_msg", false)
+		g.declare(n.ErrVar, "zr_own(zerr_msg)", false)
 	}
 	for _, st := range n.Handler.Statements {
 		g.stmt(st)
 	}
+	g.dropFrom(len(g.drops) - 1)
 	g.pop()
 	g.indent--
 	g.line("}")
@@ -825,6 +1002,36 @@ func (g *cdyn) args(list []ast.Expression) (string, int) {
 		vals[k] = g.expr(e)
 	}
 	return "(V[]){" + strings.Join(vals, ", ") + "}", len(list)
+}
+
+// argsOwned : comme args, chaque valeur appartenant ensuite à l'appelé.
+func (g *cdyn) argsOwned(list []ast.Expression) (string, int) {
+	if len(list) == 0 {
+		return "NULL", 0
+	}
+	vals := make([]string, len(list))
+	for k, e := range list {
+		vals[k] = g.own(e)
+	}
+	return "(V[]){" + strings.Join(vals, ", ") + "}", len(list)
+}
+
+// builtinTakes : arguments qu'un builtin garde (déplacés), comme le mode
+// strict de l'ownership.
+func builtinTakes(callee string, k int) bool {
+	switch callee {
+	case "push":
+		return k <= 1
+	case "put":
+		return k == 2
+	}
+	return false
+}
+
+// noGCUnsupported : builtins pas encore pris en charge sans GC.
+var noGCUnsupported = map[string]bool{
+	"spawn": true, "channel": true, "send": true, "recv": true, "close": true, "yield": true,
+	"select": true, "parallel_map": true,
 }
 
 func cFloat(f float64) string {
@@ -858,7 +1065,7 @@ func (g *cdyn) expr(e ast.Expression) string {
 		return "ZFALSE"
 	case *ast.Identifier:
 		if v := g.lookup(n.Name); v != nil {
-			return g.temp(g.read(v))
+			return g.btemp(g.read(v)) // lecture : la variable reste propriétaire
 		}
 		if interp.IsBuiltin(n.Name) {
 			return g.constant(fmt.Sprintf("zbuiltin_value(%s, zbi_%s)", cQuote(n.Name), n.Name))
@@ -885,8 +1092,10 @@ func (g *cdyn) expr(e ast.Expression) string {
 				g.line("if (!zr_truthy(%s)) {", l)
 			}
 			g.indent++
+			rmark := len(g.pending)
 			r := g.expr(n.Right)
 			g.line("%s = zr_bool(zr_truthy(%s));", res, r)
+			g.flush(rmark)
 			g.indent--
 			g.line("}")
 			return res
@@ -895,7 +1104,7 @@ func (g *cdyn) expr(e ast.Expression) string {
 		r := g.expr(n.Right)
 		return g.temp(fmt.Sprintf("%s(%s, %s)", infixC[n.Operator], l, r))
 	case *ast.ArrayLiteral:
-		list, cnt := g.args(n.Elements)
+		list, cnt := g.argsOwned(n.Elements)
 		return g.temp(fmt.Sprintf("zr_array(%d, %s)", cnt, list))
 	case *ast.IndexExpression:
 		g.setLine(n.Line) // l'interpréteur fixe la ligne AVANT d'évaluer les opérandes
@@ -911,7 +1120,7 @@ func (g *cdyn) expr(e ast.Expression) string {
 		vals := make([]string, len(n.Fields))
 		names := make([]string, len(n.Fields))
 		for k, f := range n.Fields {
-			vals[k] = g.expr(f.Value)
+			vals[k] = g.own(f.Value)
 			names[k] = cQuote(f.Name)
 		}
 		lit := "NULL"
@@ -960,18 +1169,33 @@ func (g *cdyn) call(n *ast.CallExpression) string {
 		}
 		vals := make([]string, len(n.Arguments))
 		for k, a := range n.Arguments {
-			vals[k] = g.expr(a)
+			vals[k] = g.own(a) // l'appelé devient propriétaire de ses arguments
 		}
 		return g.temp(fmt.Sprintf("zt_%s(%s)", n.Callee, strings.Join(vals, ", ")))
 	}
 	if v != nil {
-		callee := g.temp(g.read(v))
-		list, cnt := g.args(n.Arguments)
+		callee := g.btemp(g.read(v))
+		list, cnt := g.argsOwned(n.Arguments)
 		return g.temp(fmt.Sprintf("zr_call(%s, %s, %d, %s)", cQuote(n.Callee), callee, cnt, list))
 	}
 	if interp.IsBuiltin(n.Callee) {
-		list, cnt := g.args(n.Arguments)
-		return g.temp(fmt.Sprintf("zbi_%s(NULL, %s, %d)", n.Callee, list, cnt))
+		if g.nogc && noGCUnsupported[n.Callee] {
+			g.errorf("%s is not supported without GC yet (-nogc)", n.Callee)
+		}
+		// Un builtin emprunte ses arguments, sauf ceux qu'il garde (push...).
+		vals := make([]string, len(n.Arguments))
+		for k, a := range n.Arguments {
+			if builtinTakes(n.Callee, k) {
+				vals[k] = g.own(a)
+			} else {
+				vals[k] = g.expr(a)
+			}
+		}
+		list := "NULL"
+		if len(vals) > 0 {
+			list = "(V[]){" + strings.Join(vals, ", ") + "}"
+		}
+		return g.temp(fmt.Sprintf("zbi_%s(NULL, %s, %d)", n.Callee, list, len(vals)))
 	}
 	g.errorf("undefined function: %s", n.Callee)
 	return "ZNIL"
