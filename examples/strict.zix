@@ -1,0 +1,46 @@
+// Ownership strict (option -strict) : chaque valeur non copiable a UN seul
+// propriétaire ; aucun partage n'est observable.
+struct Compte { nom string, solde int, historique array }
+
+func (c ref mut Compte) crediter(m int) {
+    c.solde = c.solde + m;
+    c.historique = push(c.historique, m);
+}
+func (c ref Compte) resume() string { return c.nom + " : " + str(c.solde); }
+
+// Par valeur : la fonction devient propriétaire (move).
+func cloturer(c Compte) string { return "clôturé " + c.nom; }
+
+var a = Compte{nom: "ada", solde: 10, historique: []};
+a.crediter(5);                      // récepteur emprunté (ref mut)
+a.crediter(7);
+print(a.resume(), a.historique);
+
+// Copie explicite : deux propriétaires indépendants.
+var b = clone(a);
+b.crediter(100);
+print(a.resume(), "/", b.resume());
+
+// Extraire d'un conteneur donne une copie (pas un alias).
+var comptes = [clone(a), clone(b)];
+var premier = comptes[0];
+premier.solde = 0;
+print(comptes[0].solde, premier.solde);
+comptes[0].solde = 1;               // modification en place : explicite
+print(comptes[0].solde);
+
+// La variable de boucle emprunte l'élément.
+var total = 0;
+for c in comptes { total = total + c.solde; }
+print("total:", total);
+
+// Une closure qui modifie une variable en devient propriétaire.
+func compteur() {
+    var n = 0;
+    return func() int { n = n + 1; return n; };
+}
+var suivant = compteur();
+suivant();
+print("compteur:", suivant());
+
+print(cloturer(b));                 // b est déplacé : plus utilisable ensuite

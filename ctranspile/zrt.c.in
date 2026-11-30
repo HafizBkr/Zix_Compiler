@@ -1768,6 +1768,30 @@ ZB(parse_flags) {
     return m;
 }
 
+/* clone : copie profonde (tableaux, maps, structs) ; chaînes immuables. */
+static V zclone(V v) {
+    v = zr_deref(v);
+    switch (v.t) {
+    case ZARR: {
+        ZArr *a = ZA(v); V r = zr_arr(a->len);
+        for (int64_t i = 0; i < a->len; i++) { V e = zclone(a->items[i]); ZA(r)->items[i] = e; }
+        return r;
+    }
+    case ZMAP: {
+        ZMap *m = ZM(v); V r = zr_map();
+        for (int64_t i = 0; i < m->n; i++) { V e = zclone(m->vals[i]); zmap_put(ZM(r), m->keys[i], e); }
+        return r;
+    }
+    case ZSTRUCT: {
+        ZStruct *s = v.u.p;
+        V r = zr_struct(s->name, s->n, s->fields, 0, NULL, NULL);
+        for (int64_t i = 0; i < s->n; i++) { V e = zclone(s->vals[i]); ((ZStruct *)r.u.p)->vals[i] = e; }
+        return r;
+    }
+    default: return v;
+    }
+}
+ZB(clone) { (void)self; ARGC(1, ("clone expects 1 argument(s), got %lld", (long long)n)); return zclone(a[0]); }
 ZB(type_name) {
     (void)self; ARGC(1, ("type_name expects 1 argument"));
     V v = zr_deref(a[0]);

@@ -217,6 +217,7 @@ func (i *Interpreter) initBuiltins() {
 		"json_pretty": {Name: "json_pretty", Fn: builtinJSONPretty},
 	}
 	i.builtins["parallel_map"] = &object.Builtin{Name: "parallel_map", Fn: i.builtinParallelMap}
+	i.builtins["clone"] = &object.Builtin{Name: "clone", Fn: builtinClone}
 }
 
 func (i *Interpreter) builtinCliArgs(args ...object.Object) object.Object {
@@ -1467,6 +1468,44 @@ func (i *Interpreter) builtinParallelMap(args ...object.Object) object.Object {
 		}
 	}
 	return &object.Array{Elements: results}
+}
+
+// clone(v) : copie profonde (tableaux, maps, structs) ; les chaînes sont
+// immuables, les fonctions et canaux sont partagés.
+func builtinClone(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("clone expects 1 argument(s), got %d", len(args))
+	}
+	return CloneValue(args[0])
+}
+
+// CloneValue copie profondément v.
+func CloneValue(v object.Object) object.Object {
+	switch x := v.(type) {
+	case *object.Reference:
+		return CloneValue(x.Deref())
+	case *object.Pointer:
+		return CloneValue(*x.Elem)
+	case *object.Array:
+		out := make([]object.Object, len(x.Elements))
+		for k, e := range x.Elements {
+			out[k] = CloneValue(e)
+		}
+		return &object.Array{Elements: out}
+	case *object.Map:
+		m := &object.Map{KeyOrder: append([]string(nil), x.KeyOrder...), Pairs: make(map[string]object.Object, len(x.Pairs))}
+		for k, e := range x.Pairs {
+			m.Pairs[k] = CloneValue(e)
+		}
+		return m
+	case *object.Struct:
+		s := &object.Struct{TypeName: x.TypeName, FieldNames: x.FieldNames, Fields: make(map[string]object.Object, len(x.Fields))}
+		for k, e := range x.Fields {
+			s.Fields[k] = CloneValue(e)
+		}
+		return s
+	}
+	return v
 }
 
 // builtinTypeName : nom du struct d'une valeur structure, sinon comme type_of

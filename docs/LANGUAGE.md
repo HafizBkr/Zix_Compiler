@@ -272,6 +272,38 @@ dans l'ordre inverse de création. `zix -drops fichier.zix` trace ces libératio
 
 ---
 
+### Mode strict (`zix -strict`) : propriété unique
+
+Par défaut, structs, maps et éléments de tableau sont **partagés** entre
+variables (`var b = a; b.v = 2` modifie aussi `a`). Avec `-strict`, toute
+valeur non copiable (chaîne, tableau, map, struct, closure) a **un seul
+propriétaire** et aucun partage n'est observable — étape vers une mémoire
+libérée à la compilation, sans GC :
+
+```zix
+struct Compte { nom string, solde int }
+func (c ref mut Compte) crediter(m int) { c.solde = c.solde + m; }
+var a = Compte{nom: "ada", solde: 10};
+a.crediter(5);              // récepteur `ref mut` : emprunté automatiquement
+var b = clone(a);           // copie explicite : deux propriétaires
+var c = a;                  // déplacement : `a` n'est plus utilisable
+var premier = comptes[0];   // extraire d'un conteneur donne une copie
+```
+
+- Affecter, passer par valeur, renvoyer ou stocker une valeur de type connu
+  et non copiable la **déplace** ; `clone(x)` fait une copie profonde.
+- Quand le type n'est pas connu à la compilation (élément de tableau, champ,
+  paramètre non typé, variable de boucle, paramètre `ref`, globale lue depuis
+  une fonction), la valeur est **copiée** au lieu d'être partagée.
+- Un emprunt (`ref x`) ne peut être ni stocké ni renvoyé.
+- Closure : une variable qu'elle modifie lui est transférée ; une variable
+  qu'elle lit ne peut plus être modifiée à l'extérieur.
+- `put(m, k, v)` modifie `m` en place ; `push`, `send` et `spawn` prennent les
+  valeurs qu'on leur passe.
+- Interpréteur, VM, binaires Go et C ; pas encore `selfhost/zix.zix`. La
+  mémoire reste gérée par le GC : la libération à la compilation est l'étape
+  suivante (voir `docs/design/memoire-sans-gc.md`).
+
 ## 10. Gestion d'erreurs
 
 ```zix

@@ -275,6 +275,37 @@ reverse order of creation. `zix -drops file.zix` traces these releases.
 
 ---
 
+### Strict mode (`zix -strict`): unique ownership
+
+By default, structs, maps and array elements are **shared** between variables
+(`var b = a; b.v = 2` also changes `a`). With `-strict`, every non-copy value
+(string, array, map, struct, closure) has **a single owner** and no sharing is
+observable — a step towards memory freed at compile time, without a GC:
+
+```zix
+struct Account { name string, balance int }
+func (a ref mut Account) credit(m int) { a.balance = a.balance + m; }
+var a = Account{name: "ada", balance: 10};
+a.credit(5);                // `ref mut` receiver: borrowed automatically
+var b = clone(a);           // explicit copy: two owners
+var c = a;                  // move: `a` can no longer be used
+var first = accounts[0];    // taking from a container gives a copy
+```
+
+- Assigning, passing by value, returning or storing a value of a known
+  non-copy type **moves** it; `clone(x)` makes a deep copy.
+- When the type is not known at compile time (array element, field, untyped
+  parameter, loop variable, `ref` parameter, global read from a function), the
+  value is **copied** instead of shared.
+- A borrow (`ref x`) can be neither stored nor returned.
+- Closure: a variable it modifies is moved into it; a variable it reads can no
+  longer be modified outside.
+- `put(m, k, v)` modifies `m` in place; `push`, `send` and `spawn` take the
+  values passed to them.
+- Interpreter, VM, Go and C binaries; not yet `selfhost/zix.zix`. Memory is
+  still managed by the GC: freeing at compile time is the next step (see
+  `docs/design/memoire-sans-gc.md`).
+
 ## 10. Error handling
 
 ```zix

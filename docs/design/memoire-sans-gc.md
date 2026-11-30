@@ -1,3 +1,16 @@
+> **Avancement.** Décision : ownership strict (propriété unique, comme Rust),
+> introduit comme mode `-strict` pour ne pas casser les programmes existants ni
+> `selfhost/zix.zix` (qui partagent massivement maps et tableaux).
+> - **M1 fait (v1.13)** : checker strict + réécriture (copies implicites quand le
+>   type n'est pas connu, `clone`, récepteurs `ref`/`ref mut` empruntés
+>   automatiquement, captures des closures, emprunts non stockables) ; parité
+>   interpréteur / VM / Go / C (`TestStrictParity`), erreurs de référence
+>   (`TestStrictErrors`).
+> - **Reste** : M2 insertion des libérations (drops) à partir de l'analyse
+>   stricte ; M3 backend C `-strict -nogc` (malloc/free, ASan) ; porter le
+>   mode strict dans `selfhost/check.zix` ; typer les éléments de tableaux
+>   pour remplacer des copies implicites par des déplacements ; M4 `Rc`/`Weak`.
+
 # Supprimer le GC du backend C
 
 ## État actuel

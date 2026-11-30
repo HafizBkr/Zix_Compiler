@@ -86,6 +86,7 @@ type methodInfo struct {
 	typ    string
 	line   int
 	params []*ast.Param // sans le récepteur
+	recv   string       // mode du récepteur : "", "ref " ou "ref mut "
 }
 
 // RenameModule prépare l'analyse d'un module importé avec un alias : ses noms
@@ -269,11 +270,14 @@ func (r *Registry) dispatchers(stmts []ast.Statement) ([]ast.Statement, []string
 			if len(m.params) != n {
 				return nil, []string{fmt.Sprintf("line %d: methods '%s' have different numbers of parameters", m.line, name)}
 			}
+			if m.recv != infos[0].recv {
+				return nil, []string{fmt.Sprintf("line %d: methods '%s' have different receiver modes", m.line, name)}
+			}
 			if m.line < line {
 				line = m.line
 			}
 		}
-		params, args := "self_", "self_"
+		params, args := "self_", infos[0].recv+"self_"
 		for k, pr := range infos[0].params {
 			params += fmt.Sprintf(", a_%d", k+1)
 			mode := ""
@@ -639,6 +643,14 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 			return nil
 		}
 		recv = &ast.Param{Name: p.cur.Literal}
+		if p.peekIs(token.REF) { // récepteur emprunté : (r ref [mut] Type)
+			p.next()
+			recv.Ref = true
+			if p.peekIs(token.MUT) {
+				p.next()
+				recv.Mut = true
+			}
+		}
 		if !p.expectPeek(token.IDENT) {
 			return nil
 		}
@@ -690,7 +702,13 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 		if _, ok := p.methods[name]; !ok {
 			p.methodNames = append(p.methodNames, name)
 		}
-		p.methods[name] = append(p.methods[name], methodInfo{typ: recv.Type, line: line, params: fn.Parameters})
+		mode := ""
+		if recv.Ref && recv.Mut {
+			mode = "ref mut "
+		} else if recv.Ref {
+			mode = "ref "
+		}
+		p.methods[name] = append(p.methods[name], methodInfo{typ: recv.Type, line: line, params: fn.Parameters, recv: mode})
 		fn.Name = recv.Type + "__" + name
 		fn.Parameters = append([]*ast.Param{recv}, fn.Parameters...)
 	}
@@ -970,7 +988,7 @@ func (p *Parser) parsePrefix() ast.Expression {
 
 // parseFunctionLiteral lit une fonction anonyme `func(params) ret { ... }`.
 func (p *Parser) parseFunctionLiteral() ast.Expression {
-	lit := &ast.FunctionLiteral{}
+	lit := &ast.FunctionLiteral{Line: p.cur.Pos.Line}
 	if !p.expectPeek(token.LPAREN) {
 		return nil
 	}
@@ -1025,7 +1043,7 @@ func (p *Parser) parseCall(left ast.Expression) ast.Expression {
 	// Appel de méthode : `x.f(a, b)` est l'appel `f(x, a, b)` (syntaxe d'appel
 	// uniforme) ; marche avec les fonctions de l'utilisateur et les builtins.
 	if fa, ok := left.(*ast.FieldAccess); ok {
-		call := &ast.CallExpression{Callee: fa.Field, Line: fa.Line}
+		call := &ast.CallExpression{Callee: fa.Field, Line: fa.Line, Method: true}
 		call.Arguments = append([]ast.Expression{fa.Target}, p.parseExpressionList(token.RPAREN)...)
 		return call
 	}

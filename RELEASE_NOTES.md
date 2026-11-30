@@ -1051,3 +1051,7 @@ go run . -drops <fichier.zix>     # trace les libérations (drop)
 - Concurrence : `spawn`, `channel`, `send`, `recv`, `close`, `yield` ; ordonnancement coopératif et déterministe, identique sur les 5 moteurs (coroutines ucontext dans le backend C, GC compris) ; une valeur envoyée à une tâche est déplacée.
 - Littéral `null` ; `select` sur plusieurs canaux ; canaux typés `channel[T]` / paramètres `chan[T]` (vérifiés par le checker et à l'exécution) ; backend C : piles de tâches de 8 Mo à la demande et débordement rattrapable.
 - Vrai parallélisme : `parallel_map(tableau, f)` sur tous les cœurs (fils d'exécution pour l'interpréteur, la VM et Go ; processus pour C), résultat déterministe ; aucune course de données détectée (`-race`).
+
+## v1.13.0
+
+- Mode strict `-strict` : propriété unique pour toute valeur non copiable (struct, map, tableau, chaîne, closure), aucun partage observable ; copies implicites quand le type est inconnu ; `clone(x)` (copie profonde, 5 moteurs) ; récepteurs de méthode `ref` / `ref mut` (natif et zix.zix), empruntés automatiquement en mode strict. Étape M1 de la mémoire sans GC.

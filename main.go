@@ -55,6 +55,7 @@ func main() {
 	showAST := flag.Bool("ast", false, "print the AST and exit")
 	checkOnly := flag.Bool("check", false, "stop after semantic analysis")
 	showDrops := flag.Bool("drops", false, "trace drops at end of scope")
+	strict := flag.Bool("strict", false, "strict ownership: unique owner for every non-copy value (no sharing)")
 	useVM := flag.Bool("vm", false, "run via the compiled backend (bytecode + VM)")
 	showBytecode := flag.Bool("bytecode", false, "compile and print the bytecode, then exit")
 	emitGo := flag.Bool("go", false, "transpile to Go source and print it, then exit")
@@ -156,6 +157,9 @@ func main() {
 
 	// -- Étape 4 : analyse d'ownership (propriété / déplacements) ----------
 	own := ownership.New()
+	if *strict {
+		own = ownership.NewStrict() // vérifie et réécrit (copies implicites)
+	}
 	if !own.Check(program) {
 		reportErrors("Ownership errors", own.Errors())
 		os.Exit(1)

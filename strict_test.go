@@ -1,0 +1,114 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"hafizbkrcompiler/ast"
+	"hafizbkrcompiler/checker"
+	"hafizbkrcompiler/compiler"
+	"hafizbkrcompiler/ctranspile"
+	"hafizbkrcompiler/interp"
+	"hafizbkrcompiler/ownership"
+	"hafizbkrcompiler/transpile"
+	"hafizbkrcompiler/vm"
+)
+
+// loadStrict charge un programme et applique le mode strict (vérification +
+// réécriture) ; renvoie aussi le rapport d'erreurs ("" si valide).
+func loadStrict(t *testing.T, path string) (*ast.Program, string) {
+	t.Helper()
+	prog := load(t, path)
+	if c := checker.New(); !c.Check(prog) {
+		t.Fatalf("%s: %v", path, c.Errors())
+	}
+	o := ownership.NewStrict()
+	if !o.Check(prog) {
+		return prog, "Ownership errors:\n  - " + strings.Join(o.Errors(), "\n  - ") + "\n"
+	}
+	return prog, ""
+}
+
+// strictPrograms : programmes valides en mode strict.
+var strictPrograms = []string{
+	"examples/strict.zix", "examples/features.zix", "examples/script.zix", "examples/structs.zix",
+	"examples/showcase.zix", "examples/concurrence.zix", "examples/parallele.zix",
+}
+
+// TestStrictParity : en mode strict, interpréteur, VM, Go et C donnent la même
+// sortie ; un programme sans partage donne la même sortie qu'en mode normal.
+func TestStrictParity(t *testing.T) {
+	dir := t.TempDir()
+	for _, path := range strictPrograms {
+		prog, diag := loadStrict(t, path)
+		if diag != "" {
+			t.Fatalf("%s refusé en mode strict :\n%s", path, diag)
+		}
+		m := interp.New()
+		if res := m.Run(prog); res != nil {
+			if e, ok := res.(interface{ Inspect() string }); ok && strings.HasPrefix(e.Inspect(), "ERROR") {
+				t.Fatalf("%s: %s", path, e.Inspect())
+			}
+		}
+		want := m.Output()
+		if normal, _ := run(t, path); path != "examples/strict.zix" && normal != want {
+			t.Errorf("%s : sortie différente du mode normal\n--- normal ---\n%s\n--- strict ---\n%s", path, normal, want)
+		}
+		comp := compiler.New()
+		if err := comp.Compile(prog); err != nil {
+			t.Fatal(err)
+		}
+		v := vm.New(comp.Bytecode())
+		if err := v.Run(); err != nil || v.Output() != want {
+			t.Errorf("%s : VM différente (%v)\n%s", path, err, v.Output())
+		}
+		if testing.Short() {
+			continue
+		}
+		name := strings.ReplaceAll(strings.TrimSuffix(path, ".zix"), "/", "_")
+		goSrc, errs := transpile.Generate(prog)
+		if len(errs) > 0 {
+			t.Fatal(errs)
+		}
+		goExe := filepath.Join(dir, name+"_go")
+		if err := buildExecutable(goSrc, goExe); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(goExe).Output(); err != nil || string(out) != want {
+			t.Errorf("%s : binaire Go différent (%v)\n%s", path, err, out)
+		}
+		if _, err := exec.LookPath("gcc"); err != nil {
+			continue
+		}
+		cSrc, errs := ctranspile.Generate(prog)
+		if len(errs) > 0 {
+			t.Fatal(errs)
+		}
+		cExe := filepath.Join(dir, name+"_c")
+		if err := buildCExecutable(cSrc, cExe); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(cExe).Output(); err != nil || string(out) != want {
+			t.Errorf("%s : binaire C différent (%v)\n%s", path, err, out)
+		}
+	}
+}
+
+// TestStrictErrors : les partages sont refusés (rapport de référence .out).
+func TestStrictErrors(t *testing.T) {
+	files, _ := filepath.Glob("examples/strict_errors/*.zix")
+	for _, f := range files {
+		_, got := loadStrict(t, f)
+		ref := strings.TrimSuffix(f, ".zix") + ".out"
+		want, err := os.ReadFile(ref)
+		if err != nil {
+			t.Fatalf("référence manquante %s (sortie attendue) :\n%s", ref, got)
+		}
+		if got != string(want) {
+			t.Errorf("%s :\n--- attendu ---\n%s\n--- obtenu ---\n%s", f, want, got)
+		}
+	}
+}

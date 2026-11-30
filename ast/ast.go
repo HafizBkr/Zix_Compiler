@@ -421,6 +421,7 @@ func (a *ArrayLiteral) String() string {
 // FunctionLiteral : une fonction anonyme utilisée comme valeur :
 // `func(x int) int { return x * 2; }`
 type FunctionLiteral struct {
+	Line       int
 	Parameters []*Param
 	ReturnType string
 	Body       *BlockStatement
@@ -528,6 +529,7 @@ type CallExpression struct {
 	Callee    string // nom de la fonction appelée
 	Arguments []Expression
 	Line      int
+	Method    bool // écrit x.f(...) (appel de méthode : récepteur en 1er argument)
 	Cache     LookupCache
 }
 

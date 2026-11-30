@@ -1,0 +1,23 @@
+// Mode strict : tous les partages observables sont refusés.
+struct C { v int }
+var a = C{v: 1};
+var b = a;
+print(a.v);
+func change(c) { c.v = 3; }
+var d = C{v: 1};
+change(d);
+print(d.v);
+var m = map();
+var m2 = m;
+m2["k"] = 1;
+print(m);
+var e = C{v: 1};
+var f = func() { return e.v; };
+e.v = 7;
+var n = 0;
+var g = func() { n = n + 1; };
+print(n);
+var r = 5;
+var h = ref r;
+func emprunte(x ref int) int { return x; }
+print(emprunte(ref r));

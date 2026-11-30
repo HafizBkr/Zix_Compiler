@@ -191,7 +191,7 @@ for b in ["print", "len", "push", "str", "int", "float", "slice", "map",
     "type_of", "raise", "exec", "date", "sleep", "path_join", "path_base",
     "path_dir", "path_ext", "mkdir", "remove", "date_format", "parse_flags", "type_name",
     "starts_with", "ends_with", "is_dir", "matches", "json_pretty",
-    "spawn", "channel", "send", "recv", "close", "yield", "select", "parallel_map"] {
+    "spawn", "channel", "send", "recv", "close", "yield", "select", "parallel_map", "clone"] {
     b_code = b_code + 1;
     BUILTINS[b] = b_code;
 }
@@ -439,10 +439,10 @@ func parse_func_rest(kind, line) int {
     var pmuts = [];                    //           paramètre `ref mut`
     if len(RECV) > 0 {
         params = push(params, RECV[0]);
-        refs = push(refs, 0);
+        if RECV[2] == "" { refs = push(refs, 0); } else { refs = push(refs, 1); }
         ptypes = push(ptypes, RECV[1]);
-        prefs = push(prefs, false);
-        pmuts = push(pmuts, false);
+        prefs = push(prefs, RECV[2] != "");
+        pmuts = push(pmuts, RECV[2] == "ref mut ");
         RECV = [];
     }
     if at(")") {
@@ -537,9 +537,15 @@ func parse_stmt() int {
             p = p + 1;
             var recv_name = "";
             var recv_type = "";
+            var recv_mode = "";
             if at("(") {                   // méthode : func (r Type) nom(...)
                 p = p + 1;
                 recv_name = expect_id();
+                if at("ref") {             // récepteur emprunté
+                    p = p + 1;
+                    recv_mode = "ref ";
+                    if at("mut") { p = p + 1; recv_mode = "ref mut "; }
+                }
                 recv_type = expect_id();
                 eat(")");
             }
@@ -572,10 +578,10 @@ func parse_stmt() int {
                     METHOD_NAMES = push(METHOD_NAMES, fname);
                 }
                 METHODS[fname] = push(METHODS[fname], [recv_type, line, p]);
-                ALL_METHODS = push(ALL_METHODS, [recv_type, fname, len(method_params(p)), line, p]);
+                ALL_METHODS = push(ALL_METHODS, [recv_type, fname, len(method_params(p)), line, p, recv_mode]);
                 METHOD_OF[recv_type + "__" + fname] = fname;
                 fname = recv_type + "__" + fname;
-                RECV = [recv_name, recv_type];
+                RECV = [recv_name, recv_type, recv_mode];
             }
             var fd = node(29, 0, 0, 0, line); // nom lié avant le corps (récursion)
             ns[fd] = fname;
@@ -1073,11 +1079,14 @@ func dispatchers(stmts) {
             if infos[k][2] != len(sig0) {
                 perr_at(infos[k][3], "methods '" + name + "' have different numbers of parameters");
             }
+            if infos[k][5] != infos[0][5] {
+                perr_at(infos[k][3], "methods '" + name + "' have different receiver modes");
+            }
             if infos[k][3] < line { line = infos[k][3]; }
             k = k + 1;
         }
         var params = "self_";
-        var args = "self_";
+        var args = infos[0][5] + "self_";
         k = 0;
         while k < len(sig0) {
             params = params + ", a_" + str(k + 1);
@@ -1535,6 +1544,26 @@ func guest_parallel_map(av) {
     return out;
 }
 
+// clone : copie profonde d'une valeur invitée (closures et canaux partagés).
+func guest_clone(v) {
+    var t = type_of(v);
+    if t == "array" {
+        if is_closure(v) { return v; }
+        var out = [];
+        for x in v { out = push(out, guest_clone(x)); }
+        return out;
+    }
+    if t == "map" {
+        if has(v, "__ref") { return guest_clone(deref(v)); }
+        var m = map();
+        for k in keys(v) {
+            if k == "__struct" { m[k] = v[k]; } else { m[k] = guest_clone(v[k]); }
+        }
+        return m;
+    }
+    return v;
+}
+
 // Valeur transmissible hors d'une fonction parallèle (ni fonction ni canal).
 func guest_is_data(v) bool {
     var t = type_of(v);
@@ -1784,6 +1813,7 @@ func call_builtin(e, env) {
         case 76 { return yield(); }
         case 77 { return select(av[0]); }
         case 78 { return guest_parallel_map(av); }
+        case 79 { return guest_clone(av[0]); }
     }
     return NULL;
 }
