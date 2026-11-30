@@ -37,12 +37,15 @@ func TestDiagnosticsOwnership(t *testing.T) {
 }
 
 func TestDiagnosticsChecker(t *testing.T) {
-	d := Diagnostics("print(zzz);\n")
+	d := Diagnostics("var a = 1;\nprint(zzz);\n")
 	if len(d) == 0 {
 		t.Fatal("expected undefined error")
 	}
-	if d[0].Range.Start.Line != 0 {
-		t.Errorf("checker errors go on line 1, got %d", d[0].Range.Start.Line)
+	if d[0].Range.Start.Line != 1 {
+		t.Errorf("checker error should be on line 2 (index 1), got %d", d[0].Range.Start.Line)
+	}
+	if strings.HasPrefix(d[0].Message, "line ") {
+		t.Errorf("line prefix should be stripped: %q", d[0].Message)
 	}
 	// avec un import, les « undefined » sont ignorés
 	if d := Diagnostics("import \"x.zix\";\nprint(zzz);\n"); len(d) != 0 {
