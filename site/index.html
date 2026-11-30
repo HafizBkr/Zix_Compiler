@@ -24,6 +24,7 @@
 	.term .typing::after { content: "▋"; color: #4ff0a8; animation: blink 1s steps(1) infinite; }
 	@keyframes blink { 50% { opacity: 0; } }
 	@media (prefers-reduced-motion: reduce) { .term .typing::after { animation: none; } }
+	@media (max-width: 700px) { .term-body { height: 360px; font-size: 12px; padding: 12px 14px; } }
 </style>
 </head>
 <body>

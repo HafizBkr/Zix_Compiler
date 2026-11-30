@@ -183,3 +183,21 @@ footer.foot { border-top: 1px solid var(--line); color: var(--muted); font-size:
 }
 .tour-help:hover { border-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .tour-spot, .tour-pop { transition: none; } }
+
+/* Mobile : en-tête sur deux lignes (marque + bouton, puis liens défilants),
+   tableaux défilables, titres plus petits. */
+@media (max-width: 700px) {
+	.top { flex-wrap: wrap; gap: 6px 12px; padding: 10px 16px; }
+	.top nav { order: 3; width: 100%; flex-wrap: nowrap; overflow-x: auto; gap: 16px; padding-bottom: 2px; scrollbar-width: none; }
+	.top nav::-webkit-scrollbar { display: none; }
+	.top nav a { white-space: nowrap; font-size: 14px; }
+	.top .btn { padding: 5px 10px; font-size: 13px; }
+	.page { padding: 26px 16px 64px; }
+	.page h1 { font-size: 31px; }
+	.page h2 { font-size: 21px; margin-top: 38px; }
+	.lead { font-size: 17px; }
+	.page table { display: block; overflow-x: auto; white-space: nowrap; }
+	.page table td, .page table th { white-space: nowrap; }
+	pre { font-size: 13px; }
+	.tour-help { right: 12px; bottom: 12px; width: 36px; height: 36px; font-size: 16px; }
+}

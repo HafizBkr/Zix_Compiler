@@ -18,7 +18,23 @@
 	.content h1 { font-size: 34px; letter-spacing: -0.02em; }
 	.content h2 { margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
 	.content pre { font-size: 14px; }
-	@media (max-width: 860px) { .docs { grid-template-columns: 1fr; } .side { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--line); } .content { padding: 20px; } }
+	#toc-box summary { list-style: none; cursor: default; }
+	#toc-box summary::-webkit-details-marker { display: none; }
+	@media (max-width: 860px) {
+		.docs { grid-template-columns: 1fr; }
+		.side { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--line); padding: 14px 16px; }
+		.side .docs-list { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 10px; }
+		.side .docs-list h4 { width: 100%; margin: 0; }
+		#toc-box summary { cursor: pointer; }
+		#toc-box summary h4 { display: inline; }
+		#toc-box summary::after { content: " ▾"; color: var(--muted); font-size: 12px; }
+		#toc-box[open] summary::after { content: " ▴"; }
+		#toc { padding-top: 6px; }
+		.content { padding: 20px 16px 60px; }
+		.content h1 { font-size: 27px; }
+		.content table { display: block; overflow-x: auto; }
+		.content pre { font-size: 13px; }
+	}
 </style>
 </head>
 <body>
@@ -39,8 +55,10 @@
 			<a href="?doc=LANGUAGE.en" data-doc="LANGUAGE.en">Language guide (English)</a>
 			<a href="?doc=TESTER" data-doc="TESTER">Tester Zix</a>
 		</div>
-		<h4>Sur cette page</h4>
-		<nav id="toc"></nav>
+		<details id="toc-box" open>
+			<summary><h4>Sur cette page</h4></summary>
+			<nav id="toc"></nav>
+		</details>
 	</aside>
 	<article class="content" id="content"><p class="muted">Chargement…</p></article>
 </div>
@@ -48,6 +66,10 @@
 <script src="md.js"></script>
 <script>
 (async () => {
+	if (matchMedia("(max-width: 860px)").matches) document.getElementById("toc-box").open = false;
+	document.getElementById("toc").addEventListener("click", () => {
+		if (matchMedia("(max-width: 860px)").matches) document.getElementById("toc-box").open = false;
+	});
 	const DOCS = { "LANGUAGE": "LANGUAGE.md", "LANGUAGE.en": "LANGUAGE.en.md", "TESTER": "TESTER.md" };
 	const name = new URLSearchParams(location.search).get("doc") || "LANGUAGE";
 	const file = DOCS[name] || DOCS.LANGUAGE;
