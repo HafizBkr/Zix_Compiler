@@ -18,6 +18,8 @@ type Checker struct {
 	scope     *types.Scope
 	errors    []string
 	inFunc    bool                       // sommes-nous dans le corps d'une fonction ? (pour return)
+	fnName    string                     // fonction en cours (pour vérifier ses return)
+	fnRet     types.Type                 // ... et son type de retour déclaré
 	loopDepth int                        // profondeur de boucle (pour break/continue)
 	builtins  map[string]int             // nom -> arité (-1 = variadique)
 	structs   map[string][]string        // nom de structure -> champs
@@ -62,7 +64,7 @@ func (c *Checker) Check(prog *ast.Program) bool {
 	for _, stmt := range prog.Statements {
 		switch s := stmt.(type) {
 		case *ast.FunctionDeclaration:
-			c.scope.Define(types.Symbol{Name: s.Name, Type: types.Func, Arity: len(s.Parameters)})
+			c.scope.Define(funcSymbol(s))
 		case *ast.StructDeclaration:
 			c.structs[s.Name] = s.Fields
 		case *ast.EnumDeclaration:
@@ -81,16 +83,26 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 		t := c.checkExpression(s.Value)
 		c.scope.Define(types.Symbol{Name: s.Name, Type: t})
 	case *ast.AssignStatement:
-		if _, ok := c.scope.Resolve(s.Name); !ok {
+		sym, ok := c.scope.Resolve(s.Name)
+		if !ok {
 			c.errorf("assignment to undeclared variable: %s", s.Name)
 		}
-		c.checkExpression(s.Value)
+		vt := c.checkExpression(s.Value)
+		// Une variable garde son type (un entier peut aller dans un flottant).
+		if ok && scalarType(sym.Type) && scalarType(vt) && vt != sym.Type &&
+			!(sym.Type == types.Float && vt == types.Int) {
+			c.errorf("cannot assign %s to %s (%s)", vt, s.Name, sym.Type)
+		}
 	case *ast.ReturnStatement:
 		if !c.inFunc {
 			c.errorf("'return' outside a function")
 		}
 		if s.Value != nil {
-			c.checkExpression(s.Value)
+			rt := c.checkExpression(s.Value)
+			if c.inFunc && scalarType(c.fnRet) && scalarType(rt) && rt != c.fnRet &&
+				!(c.fnRet == types.Float && rt == types.Int) {
+				c.errorf("%s must return %s, got %s", c.fnName, c.fnRet, rt)
+			}
 		}
 	case *ast.ExpressionStatement:
 		c.checkExpression(s.Expression)
@@ -172,11 +184,13 @@ func (c *Checker) registerEnum(e *ast.EnumDeclaration) {
 func (c *Checker) checkFunction(fn *ast.FunctionDeclaration) {
 	// S'assure que la fonction est visible dans sa propre portée (récursivité)
 	// même si elle est imbriquée.
-	c.scope.Define(types.Symbol{Name: fn.Name, Type: types.Func, Arity: len(fn.Parameters)})
+	c.scope.Define(funcSymbol(fn))
 
 	outerScope, outerInFunc := c.scope, c.inFunc
+	outerName, outerRet := c.fnName, c.fnRet
 	c.scope = types.NewEnclosedScope(outerScope)
 	c.inFunc = true
+	c.fnName, c.fnRet = fn.Name, types.ParamType(fn.ReturnType)
 	for _, p := range fn.Parameters {
 		c.scope.Define(types.Symbol{Name: p.Name, Type: types.ParamType(p.Type)})
 	}
@@ -184,6 +198,7 @@ func (c *Checker) checkFunction(fn *ast.FunctionDeclaration) {
 		c.checkStatement(s)
 	}
 	c.scope, c.inFunc = outerScope, outerInFunc
+	c.fnName, c.fnRet = outerName, outerRet
 }
 
 func (c *Checker) checkBlock(b *ast.BlockStatement) {
@@ -248,7 +263,9 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 		outer := c.scope
 		c.scope = types.NewEnclosedScope(outer)
 		wasInFunc := c.inFunc
+		outerName, outerRet := c.fnName, c.fnRet
 		c.inFunc = true
+		c.fnName, c.fnRet = "lambda", types.ParamType(e.ReturnType)
 		for _, p := range e.Parameters {
 			c.scope.Define(types.Symbol{Name: p.Name, Type: types.ParamType(p.Type)})
 		}
@@ -256,6 +273,7 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 			c.checkStatement(s)
 		}
 		c.scope, c.inFunc = outer, wasInFunc
+		c.fnName, c.fnRet = outerName, outerRet
 		return types.Func
 	case *ast.FieldAccess:
 		// Cas énum : `Nom.MEMBRE` — on valide le membre, la cible n'est pas une variable.
@@ -336,12 +354,16 @@ func (c *Checker) checkInfix(e *ast.InfixExpression) types.Type {
 }
 
 func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
-	for _, a := range e.Arguments {
-		c.checkExpression(a)
+	argTypes := make([]types.Type, len(e.Arguments))
+	for k, a := range e.Arguments {
+		argTypes[k] = c.checkExpression(a)
 	}
 	if arity, ok := c.builtins[e.Callee]; ok {
 		if arity >= 0 && len(e.Arguments) != arity {
 			c.errorf("%s expects %d argument(s), got %d", e.Callee, arity, len(e.Arguments))
+		}
+		if t, ok := builtinResult[e.Callee]; ok {
+			return t
 		}
 		return types.Unknown
 	}
@@ -363,5 +385,44 @@ func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
 	if sym.Arity > 0 && len(e.Arguments) != sym.Arity {
 		c.errorf("%s expects %d argument(s), got %d", e.Callee, sym.Arity, len(e.Arguments))
 	}
+	for k, pt := range sym.Params {
+		if k < len(argTypes) && scalarType(pt) && scalarType(argTypes[k]) && argTypes[k] != pt &&
+			!(pt == types.Float && argTypes[k] == types.Int) {
+			c.errorf("%s expects %s as argument %d, got %s", e.Callee, pt, k+1, argTypes[k])
+		}
+	}
+	if sym.Ret != "" {
+		return sym.Ret
+	}
 	return types.Unknown
+}
+
+// funcSymbol : symbole d'une fonction déclarée (arité, types déclarés).
+func funcSymbol(fn *ast.FunctionDeclaration) types.Symbol {
+	sym := types.Symbol{Name: fn.Name, Type: types.Func, Arity: len(fn.Parameters),
+		Ret: types.ParamType(fn.ReturnType)}
+	for _, p := range fn.Parameters {
+		sym.Params = append(sym.Params, types.ParamType(p.Type))
+	}
+	return sym
+}
+
+// scalarType : types dont on vérifie la cohérence (les autres annotations,
+// comme un nom de struct, ne sont pas vérifiées).
+func scalarType(t types.Type) bool {
+	return t == types.Int || t == types.Float || t == types.String || t == types.Bool || t == types.Array
+}
+
+// builtinResult : type du résultat des builtins dont il est toujours le même.
+var builtinResult = map[string]types.Type{
+	"len": types.Int, "str": types.String, "int": types.Int, "float": types.Float,
+	"upper": types.String, "lower": types.String, "trim": types.String, "join": types.String,
+	"replace": types.String, "repeat": types.String, "chr": types.String, "format": types.String,
+	"read_file": types.String, "json_str": types.String, "date": types.String, "exec": types.String,
+	"contains": types.Bool, "has": types.Bool, "exists": types.Bool, "match": types.Bool,
+	"ord": types.Int, "now": types.Int, "random_int": types.Int, "floor": types.Int,
+	"ceil": types.Int, "round": types.Int, "sqrt": types.Float, "pow": types.Float,
+	"random": types.Float, "split": types.Array, "keys": types.Array, "range": types.Array,
+	"sort": types.Array, "push": types.Array, "read_lines": types.Array, "find_all": types.Array,
+	"list_dir": types.Array, "cli_args": types.Array, "type_of": types.String,
 }

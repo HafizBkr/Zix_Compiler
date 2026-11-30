@@ -3,3 +3,6 @@
 *.test
 *.prof
 *.out
+
+# Espaces de travail des outils (agents, worktrees)
+/.claude/

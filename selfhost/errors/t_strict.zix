@@ -1,0 +1,13 @@
+// Types : vérifications plus strictes (types déclarés).
+func double(n int) int { return n * 2; }
+func nom() string { return 42; }
+func moyenne(a float, b float) float { return (a + b) / 2.0; }
+var x = double("deux");
+var t = double(3) + "s";
+var m = moyenne(1, 2);
+var compte = 0;
+compte = "beaucoup";
+var f = 1.5;
+f = 2;
+var n = len("abc") + upper("x");
+var g = func(k int) int { return "non"; };
