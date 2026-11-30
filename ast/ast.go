@@ -75,6 +75,7 @@ func (a *AssignStatement) String() string {
 // ReturnStatement : `return <expr>;`
 type ReturnStatement struct {
 	Value Expression
+	Line  int
 }
 
 func (*ReturnStatement) statementNode() {}
@@ -227,13 +228,13 @@ func (s *IndexAssignStatement) String() string {
 }
 
 // BreakStatement : `break;` (sort de la boucle englobante).
-type BreakStatement struct{}
+type BreakStatement struct{ Line int }
 
 func (*BreakStatement) statementNode() {}
 func (*BreakStatement) String() string { return "break;" }
 
 // ContinueStatement : `continue;` (passe à l'itération suivante).
-type ContinueStatement struct{}
+type ContinueStatement struct{ Line int }
 
 func (*ContinueStatement) statementNode() {}
 func (*ContinueStatement) String() string { return "continue;" }

@@ -24,6 +24,7 @@ type Checker struct {
 	builtins  map[string]int             // nom -> arité (-1 = variadique)
 	structs   map[string][]string        // nom de structure -> champs
 	enums     map[string]map[string]bool // nom d'énum -> membres
+	line      int                        // ligne courante (dernier nœud situé visité)
 }
 
 // New crée un checker avec la portée globale et les builtins connus.
@@ -56,7 +57,7 @@ func New() *Checker {
 func (c *Checker) Errors() []string { return c.errors }
 
 func (c *Checker) errorf(format string, args ...any) {
-	c.errors = append(c.errors, fmt.Sprintf(format, args...))
+	c.errors = append(c.errors, fmt.Sprintf("line %d: ", c.line)+fmt.Sprintf(format, args...))
 }
 
 // Check analyse un programme et renvoie true s'il est sémantiquement valide.
@@ -79,7 +80,39 @@ func (c *Checker) Check(prog *ast.Program) bool {
 	return len(c.errors) == 0
 }
 
+// stmtLine : ligne d'une instruction qui en porte une (0 sinon). Miroir de
+// tc_stmt_line dans selfhost/check.zix.
+func stmtLine(stmt ast.Statement) int {
+	switch s := stmt.(type) {
+	case *ast.VariableDeclaration:
+		return s.Line
+	case *ast.AssignStatement:
+		return s.Line
+	case *ast.FieldAssignStatement:
+		return s.Line
+	case *ast.IndexAssignStatement:
+		return s.Line
+	case *ast.ReturnStatement:
+		return s.Line
+	case *ast.BreakStatement:
+		return s.Line
+	case *ast.ContinueStatement:
+		return s.Line
+	case *ast.WhileStatement:
+		return s.Line
+	case *ast.ForStatement:
+		return s.Line
+	case *ast.SwitchStatement:
+		return s.Line
+	}
+	return 0
+}
+
 func (c *Checker) checkStatement(stmt ast.Statement) {
+	line := stmtLine(stmt)
+	if line > 0 {
+		c.line = line
+	}
 	switch s := stmt.(type) {
 	case *ast.VariableDeclaration:
 		t := c.checkExpression(s.Value)
@@ -90,6 +123,7 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 			c.errorf("assignment to undeclared variable: %s", s.Name)
 		}
 		vt := c.checkExpression(s.Value)
+		c.line = line
 		// Une variable garde son type (un entier peut aller dans un flottant).
 		if ok && scalarType(sym.Type) && scalarType(vt) && vt != sym.Type &&
 			!(sym.Type == types.Float && vt == types.Int) {
@@ -101,6 +135,7 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 		}
 		if s.Value != nil {
 			rt := c.checkExpression(s.Value)
+			c.line = line
 			if c.inFunc && scalarType(c.fnRet) && scalarType(rt) && rt != c.fnRet &&
 				!(c.fnRet == types.Float && rt == types.Int) {
 				c.errorf("%s must return %s, got %s", c.fnName, c.fnRet, rt)
@@ -108,6 +143,7 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 		}
 	case *ast.ExpressionStatement:
 		c.checkExpression(s.Expression)
+		c.checkUnusedPush(s.Expression)
 	case *ast.BreakStatement:
 		if c.loopDepth == 0 {
 			c.errorf("'break' outside a loop")
@@ -175,6 +211,26 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 	}
 }
 
+// checkUnusedPush : `push(a, x);` seul ne fait rien (les tableaux sont des
+// valeurs) ; il faut réaffecter le résultat.
+func (c *Checker) checkUnusedPush(e ast.Expression) {
+	call, ok := e.(*ast.CallExpression)
+	if !ok || call.Callee != "push" {
+		return
+	}
+	if _, shadowed := c.scope.Resolve("push"); shadowed {
+		return
+	}
+	c.line = call.Line
+	if len(call.Arguments) > 0 {
+		if id, ok := call.Arguments[0].(*ast.Identifier); ok {
+			c.errorf("result of push is unused (write %s = push(%s, ...))", id.Name, id.Name)
+			return
+		}
+	}
+	c.errorf("result of push is unused (assign the result)")
+}
+
 func (c *Checker) registerEnum(e *ast.EnumDeclaration) {
 	members := map[string]bool{}
 	for _, m := range e.Members {
@@ -230,6 +286,7 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 		}
 		return types.Array
 	case *ast.Identifier:
+		c.line = e.Line
 		if sym, ok := c.scope.Resolve(e.Name); ok {
 			return sym.Type
 		}
@@ -253,12 +310,15 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 	case *ast.InfixExpression:
 		return c.checkInfix(e)
 	case *ast.CallExpression:
+		c.line = e.Line
 		return c.checkCall(e)
 	case *ast.IndexExpression:
+		c.line = e.Line
 		c.checkExpression(e.Left)
 		c.checkExpression(e.Index)
 		return types.Unknown // type d'élément non inféré dans cette version
 	case *ast.StructLiteral:
+		c.line = e.Line
 		c.checkStructLiteral(e)
 		return types.Unknown
 	case *ast.FunctionLiteral:
@@ -278,6 +338,7 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 		c.fnName, c.fnRet = outerName, outerRet
 		return types.Func
 	case *ast.FieldAccess:
+		c.line = e.Line
 		// Cas énum : `Nom.MEMBRE` — on valide le membre, la cible n'est pas une variable.
 		if id, ok := e.Target.(*ast.Identifier); ok {
 			if members, ok := c.enums[id.Name]; ok {

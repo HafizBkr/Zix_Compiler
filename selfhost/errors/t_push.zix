@@ -1,0 +1,12 @@
+// Types : résultat de push ignoré (les tableaux sont des valeurs).
+var a = [1, 2];
+push(a, 3);
+push([1], 2);
+a = push(a, 4);
+func f(xs) {
+    push(xs, 1);
+    return push(xs, 2);
+}
+var b = [push(a, 5)];
+print(len(
+    a) + "x");
