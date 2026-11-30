@@ -249,6 +249,9 @@ func main() {
 		fmt.Print(machine.Output())
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err) // même format que l'interpréteur
+			if re, ok := err.(*vm.RuntimeError); ok {
+				fmt.Fprint(os.Stderr, re.Trace)
+			}
 			pprof.StopCPUProfile()
 			os.Exit(1)
 		}
@@ -263,7 +266,7 @@ func main() {
 	result := machine.Run(program)
 	fmt.Print(machine.Output())
 	if errObj, ok := result.(*object.Error); ok {
-		fmt.Fprintf(os.Stderr, "%s\n", errObj.Message)
+		fmt.Fprintf(os.Stderr, "%s\n%s", errObj.Message, errObj.Trace)
 		pprof.StopCPUProfile()
 		os.Exit(1)
 	}

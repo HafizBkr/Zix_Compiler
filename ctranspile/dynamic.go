@@ -503,13 +503,26 @@ func (g *cdyn) topFunction(fn *ast.FunctionDeclaration) {
 	g.line("return ZNIL;")
 	g.restoreState(saved)
 
-	fmt.Fprintf(&g.funcs, "static V zt_%s(%s) {\n%s}\n", fn.Name, sig, b.String())
+	// zt_ : enregistre l'appel dans la pile (affichée si une erreur n'est pas
+	// rattrapée) puis exécute le corps zu_.
+	fmt.Fprintf(&g.protos, "static V zu_%s(%s);\n", fn.Name, sig)
+	fmt.Fprintf(&g.funcs, "static V zu_%s(%s) {\n%s}\n", fn.Name, sig, b.String())
+	fmt.Fprintf(&g.funcs, "static V zt_%s(%s) { zstk_push(%q); V r = zu_%s(%s); zstk_n--; return r; }\n",
+		fn.Name, sig, fn.Name, fn.Name, strings.Join(paramNamesC(fn.Parameters), ", "))
 	args := make([]string, len(fn.Parameters))
 	for k := range fn.Parameters {
 		args[k] = fmt.Sprintf("a[%d]", k)
 	}
 	fmt.Fprintf(&g.funcs, "static V zw_%s(ZFunc *self, V *a, int64_t n) { (void)self; (void)n; return zt_%s(%s); }\n\n",
 		fn.Name, fn.Name, strings.Join(args, ", "))
+}
+
+func paramNamesC(ps []*ast.Param) []string {
+	out := make([]string, len(ps))
+	for k, p := range ps {
+		out[k] = "p_" + p.Name
+	}
+	return out
 }
 
 func paramNamesOf(ps []*ast.Param) []string {
@@ -770,7 +783,7 @@ func (g *cdyn) tryStmt(n *ast.TryStatement) {
 	id := g.tmp
 	g.line("{")
 	g.indent++
-	g.line("ZHandler zh_%d; zh_%d.prev = zh_top; zh_top = &zh_%d;", id, id, id)
+	g.line("ZHandler zh_%d; zh_%d.prev = zh_top; zh_top = &zh_%d; int zsd_%d = zstk_n;", id, id, id, id)
 	g.line("if (setjmp(zh_%d.jb) == 0) {", id)
 	g.indent++
 	g.fn.tries = append(g.fn.tries, id)
@@ -780,6 +793,7 @@ func (g *cdyn) tryStmt(n *ast.TryStatement) {
 	g.indent--
 	g.line("} else {") // le gestionnaire a déjà été retiré par zthrow
 	g.indent++
+	g.line("zstk_n = zsd_%d;", id)
 	g.push()
 	if n.ErrVar != "" {
 		g.declare(n.ErrVar, "zerr_msg", false)

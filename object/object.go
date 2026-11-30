@@ -363,7 +363,10 @@ func (*Continue) Type() Type      { return "CONTINUE" }
 func (*Continue) Inspect() string { return "continue" }
 
 // Error représente une erreur d'exécution propagée comme une valeur.
-type Error struct{ Message string }
+type Error struct {
+	Message string
+	Trace   string // pile d'appels au moment de l'erreur (affichée si non rattrapée)
+}
 
 func (*Error) Type() Type        { return ErrorType }
 func (e *Error) Inspect() string { return "ERROR: " + e.Message }

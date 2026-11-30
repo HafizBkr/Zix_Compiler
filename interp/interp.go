@@ -2191,7 +2191,9 @@ func (i *Interpreter) evalCall(n *ast.CallExpression, env *object.Environment) o
 			i.markMovedIfIdent(n.Arguments[idx], env) // move (no-op hors -drops)
 			local.Set(p, v)
 		}
+		callStack = append(callStack, callFrame{name: n.Callee, line: n.Line})
 		result := i.execScope(fn.Body.Statements, local)
+		callStack = callStack[:len(callStack)-1]
 		out := result
 		if rv, ok := result.(*object.ReturnValue); ok {
 			out = rv.Value // déballe la valeur de retour
@@ -2373,6 +2375,30 @@ func isError(o object.Object) bool {
 	return ok
 }
 
+// callStack : fonctions en cours d'exécution (nom, ligne de l'appel), pour la
+// pile affichée avec une erreur non rattrapée.
+type callFrame struct {
+	name string
+	line int
+}
+
+var callStack []callFrame
+
+// stackTrace décrit la pile, de l'appel le plus profond au programme principal.
+func stackTrace() string {
+	if len(callStack) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	line := curLine
+	for k := len(callStack) - 1; k >= 0; k-- {
+		fmt.Fprintf(&b, "  in %s, line %d\n", callStack[k].name, line)
+		line = callStack[k].line
+	}
+	fmt.Fprintf(&b, "  in main, line %d\n", line)
+	return b.String()
+}
+
 // curLine : ligne de l'instruction/expression en cours d'évaluation, utilisée
 // pour situer les erreurs d'exécution (single-thread, donc une globale suffit).
 var curLine int
@@ -2382,7 +2408,7 @@ func newError(format string, args ...any) *object.Error {
 	if curLine > 0 {
 		msg = fmt.Sprintf("line %d: %s", curLine, msg)
 	}
-	return &object.Error{Message: msg}
+	return &object.Error{Message: msg, Trace: stackTrace()}
 }
 
 // ---------------------------------------------------------------------------

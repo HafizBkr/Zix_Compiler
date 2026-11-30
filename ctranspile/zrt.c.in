@@ -249,6 +249,26 @@ static ZHandler *zh_top = NULL;
 static V zerr_msg;                         /* message de la dernière erreur (racine) */
 static V zr_str_n(const char *s, size_t n);
 
+/* Pile des appels de fonctions (nom, ligne de l'appel), pour l'erreur finale. */
+#define ZSTK_MAX 4096
+static const char *zstk_name[ZSTK_MAX];
+static int zstk_line[ZSTK_MAX];
+static int zstk_n = 0;
+static inline void zstk_push(const char *name) {
+    if (zstk_n < ZSTK_MAX) { zstk_name[zstk_n] = name; zstk_line[zstk_n] = zline; }
+    zstk_n++;
+}
+static void zstk_print(void) {
+    if (zstk_n == 0) return;
+    int line = zline;
+    for (int k = zstk_n - 1; k >= 0; k--) {
+        if (k >= ZSTK_MAX) continue;
+        fprintf(stderr, "  in %s, line %d\n", zstk_name[k], line);
+        line = zstk_line[k];
+    }
+    fprintf(stderr, "  in main, line %d\n", line);
+}
+
 /* Lève une erreur Zix (préfixée par la ligne courante, comme l'interpréteur). */
 static void zthrow(const char *fmt, ...) __attribute__((noreturn));
 static void zthrow(const char *fmt, ...) {
@@ -264,6 +284,7 @@ static void zthrow(const char *fmt, ...) {
     if (!zh_top) {
         fflush(stdout);
         fprintf(stderr, "%s\n", b.d);
+        zstk_print();
         exit(1);
     }
     zerr_msg = zr_str_n(b.d, b.n);

@@ -9,6 +9,8 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"runtime"
+	"strings"
 
 	"hafizbkrcompiler/interp"
 	"hafizbkrcompiler/object"
@@ -335,6 +337,33 @@ func Exit(code int) {
 	os.Exit(code)
 }
 
+// goTrace reconstruit la pile Zix à partir de la pile Go (fonctions z_<nom>
+// générées) ; seule la ligne de l'erreur est connue.
+func goTrace() string {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(0, pcs)])
+	var b strings.Builder
+	first := true
+	for {
+		f, more := frames.Next()
+		if name, ok := strings.CutPrefix(f.Function, "main.z_"); ok && !strings.Contains(name, ".") {
+			if first {
+				fmt.Fprintf(&b, "  in %s, line %d\n", name, Line)
+				first = false
+			} else {
+				fmt.Fprintf(&b, "  in %s\n", name)
+			}
+		}
+		if !more {
+			break
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return b.String() + "  in main\n"
+}
+
 // Run exécute le programme principal : une erreur non rattrapée est affichée
 // comme le fait l'interpréteur, avec le code de sortie 1.
 func Run(main func()) {
@@ -349,6 +378,7 @@ func Run(main func()) {
 			}
 			out.Flush()
 			fmt.Fprintln(os.Stderr, e.Msg)
+			fmt.Fprint(os.Stderr, goTrace())
 			os.Exit(1)
 		}
 		out.Flush()

@@ -186,7 +186,7 @@ func (vm *VM) Run() error {
 			msg = fmt.Sprintf("line %d: %s", line, msg)
 		}
 		if len(vm.handlers) == 0 {
-			return errors.New(msg)
+			return &RuntimeError{Msg: msg, Trace: vm.trace()}
 		}
 		h := vm.handlers[len(vm.handlers)-1]
 		vm.handlers = vm.handlers[:len(vm.handlers)-1]
@@ -196,6 +196,28 @@ func (vm *VM) Run() error {
 		vm.sp++
 		vm.currentFrame().ip = h.catchIP - 1
 	}
+}
+
+// RuntimeError : erreur non rattrapée, avec la pile d'appels.
+type RuntimeError struct{ Msg, Trace string }
+
+func (e *RuntimeError) Error() string { return e.Msg }
+
+// trace décrit la pile des frames, de la plus profonde au programme principal.
+func (vm *VM) trace() string {
+	if vm.framesIndex <= 1 {
+		return ""
+	}
+	var b strings.Builder
+	for k := vm.framesIndex - 1; k >= 0; k-- {
+		f := vm.frames[k]
+		name := f.fn.Name
+		if name == "" {
+			name = "lambda"
+		}
+		fmt.Fprintf(&b, "  in %s, line %d\n", name, f.fn.LineAt(f.ip))
+	}
+	return b.String()
 }
 
 // errOf convertit une erreur de l'interpréteur (valeur *object.Error).
