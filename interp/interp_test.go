@@ -417,7 +417,7 @@ func TestTryCatch(t *testing.T) {
 		}
 		print("continued");
 	`
-	want := "caught: line 3: int: cannot convert \"oops\" to an integer\ncontinued\n"
+	want := "caught: int: cannot convert \"oops\" to an integer\ncontinued\n"
 	if got := run(t, src); got != want {
 		t.Errorf("attendu %q, obtenu %q", want, got)
 	}

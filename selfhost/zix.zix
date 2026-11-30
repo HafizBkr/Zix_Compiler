@@ -1125,6 +1125,13 @@ func to_plain(v) {
     return v;
 }
 
+// Message d'une erreur rattrapée : sans le préfixe « line N: ».
+func strip_line(m) {
+    var pre = find_all("^line [0-9]+: ", m);
+    if len(pre) > 0 { return slice(m, len(pre[0]), len(m)); }
+    return m;
+}
+
 func fix_msg(m) {
     var pre = find_all("^line [0-9]+: ", m);
     var body = m;
@@ -1606,7 +1613,7 @@ func exec_try(st, env) {
     try {
         exec_list(nx[body], new_frame(nf[body], env));
     } catch err {
-        var msg = fix_msg(err);
+        var msg = strip_line(fix_msg(err));
         var frame = new_frame(nf[handler], env);
         if nn[st] == 1 { frame[1] = msg; }
         exec_list(nx[handler], frame);

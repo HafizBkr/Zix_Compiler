@@ -192,7 +192,7 @@ func (vm *VM) Run() error {
 		vm.handlers = vm.handlers[:len(vm.handlers)-1]
 		vm.framesIndex = h.framesIndex
 		vm.sp = h.sp
-		vm.stack[vm.sp] = &object.String{Value: msg}
+		vm.stack[vm.sp] = &object.String{Value: interp.StripLine(msg)}
 		vm.sp++
 		vm.currentFrame().ip = h.catchIP - 1
 	}

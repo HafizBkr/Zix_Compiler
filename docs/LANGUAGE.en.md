@@ -269,7 +269,8 @@ try {
 }
 ```
 
-Run-time errors report the **line** (`line 7: index out of bounds...`).
+Uncaught run-time errors report the **line** (`line 7: index out of bounds...`)
+and the call stack; in a `catch`, the variable receives the bare message, without `line N:`.
 
 To raise an error yourself:
 

@@ -324,7 +324,7 @@ func Try(body func() (int, object.Object)) (ctl int, rv object.Object, msg strin
 			if !ok {
 				panic(r)
 			}
-			msg, failed = e.Msg, true
+			msg, failed = interp.StripLine(e.Msg), true
 		}
 	}()
 	ctl, rv = body()

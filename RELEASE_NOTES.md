@@ -1033,3 +1033,14 @@ go run . -drops <fichier.zix>     # trace les libérations (drop)
 - Boucles `while` / `for`, indexation de tableaux.
 - Inférence du type de retour des fonctions.
 - Drop récursif (en profondeur) des tableaux.
+
+## v1.11.0
+
+- Typage plus strict (types de retour, arguments, return, réaffectations) ; erreurs du checker avec numéro de ligne ; `push(a, x);` seul est signalé.
+- Vraies méthodes `func (r Type) nom(...)`, choisies selon le type à l'exécution ; builtin `type_name`.
+- Pile d'appels affichée pour une erreur non rattrapée ; dans un `catch`, le message n'a plus le préfixe `line N:`.
+- Emprunts : ré-emprunt d'un paramètre `ref mut` ; erreur claire quand `ref` manque à l'appel.
+- Bibliothèque : `path_join/base/dir/ext`, `mkdir`, `remove`, `date_format`, `parse_flags`, `starts_with`, `ends_with`, `is_dir`, `matches`, `json_pretty`.
+- Paquets : `zix get <url>`, `zix.mod`, `import "nom" as m;`.
+- Outils : serveur de langage `zix-lsp` et client VS Code ; documentation en anglais.
+- Plans de conception : génériques/interfaces, concurrence, mémoire sans GC (`docs/design/`).

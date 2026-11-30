@@ -1057,6 +1057,22 @@ func builtinTypeOf(args ...object.Object) object.Object {
 	return &object.String{Value: name}
 }
 
+// StripLine retire le préfixe « line N: » d'un message d'erreur : la variable
+// d'un catch reçoit le message seul (le préfixe sert à l'erreur non rattrapée).
+func StripLine(msg string) string {
+	if !strings.HasPrefix(msg, "line ") {
+		return msg
+	}
+	k := 5
+	for k < len(msg) && msg[k] >= '0' && msg[k] <= '9' {
+		k++
+	}
+	if k > 5 && strings.HasPrefix(msg[k:], ": ") {
+		return msg[k+2:]
+	}
+	return msg
+}
+
 // builtinTypeName : nom du struct d'une valeur structure, sinon comme type_of
 // (sert à choisir la méthode d'un type).
 func builtinTypeName(args ...object.Object) object.Object {
@@ -1703,7 +1719,7 @@ func (i *Interpreter) eval(node ast.Node, env *object.Environment) object.Object
 		if err, ok := res.(*object.Error); ok {
 			child := object.NewEnclosed(env)
 			if n.ErrVar != "" {
-				child.Set(n.ErrVar, &object.String{Value: err.Message})
+				child.Set(n.ErrVar, &object.String{Value: StripLine(err.Message)})
 			}
 			return i.execScope(n.Handler.Statements, child)
 		}

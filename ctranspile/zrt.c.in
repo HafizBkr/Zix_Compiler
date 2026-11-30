@@ -287,7 +287,11 @@ static void zthrow(const char *fmt, ...) {
         zstk_print();
         exit(1);
     }
-    zerr_msg = zr_str_n(b.d, b.n);
+    {   /* le catch reçoit le message sans le préfixe « line N: » */
+        size_t skip = 0;
+        if (zline > 0) { char pre[32]; skip = (size_t)snprintf(pre, sizeof pre, "line %d: ", zline); }
+        zerr_msg = zr_str_n(b.d + skip, b.n - skip);
+    }
     free(b.d);
     ZHandler *h = zh_top;
     zh_top = h->prev;

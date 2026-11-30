@@ -265,7 +265,8 @@ try {
 }
 ```
 
-Les erreurs d'exécution indiquent la **ligne** (`line 7: index out of bounds...`).
+Les erreurs d'exécution non rattrapées indiquent la **ligne** (`line 7: index out of bounds...`)
+et la pile d'appels ; dans un `catch`, la variable reçoit le message seul, sans `line N:`.
 
 Pour signaler une erreur soi-même :
 
