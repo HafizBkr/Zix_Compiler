@@ -32,11 +32,11 @@
 	<nav>
 		<a class="on" href="./">Accueil</a>
 		<a href="play/">Playground</a>
-		<a href="docs/">Documentation</a>
+		<a id="nav-docs" href="docs/">Documentation</a>
 		<a href="#installer">Installer</a>
 	</nav>
 	<div class="spacer"></div>
-	<a class="btn" href="@FEEDBACK_URL@">Donner un retour</a>
+	<a class="btn" id="feedback" href="@FEEDBACK_URL@">Donner un retour</a>
 </header>
 
 <main class="page">
@@ -46,7 +46,7 @@
 	en faire ailleurs.</p>
 	<p class="muted">Garanti sans ramasse-miettes : chez nous, on ne mange pas au-dessus du clavier.</p>
 	<div class="cta">
-		<a class="btn primary" href="play/">Essayer dans le navigateur</a>
+		<a class="btn primary" id="cta-play" href="play/">Essayer dans le navigateur</a>
 		<a class="btn" href="#installer">Installer Zix</a>
 		<a class="btn" href="docs/">Lire le guide</a>
 	</div>
@@ -70,7 +70,7 @@
 		<button class="on" data-tab="unix">Linux / macOS</button>
 		<button data-tab="win">Windows (PowerShell)</button>
 	</div>
-<pre data-pane="unix"><code>curl -fsSL @SITE_URL@/install.sh | sh</code></pre>
+<pre data-pane="unix" id="install-cmd"><code>curl -fsSL @SITE_URL@/install.sh | sh</code></pre>
 <pre data-pane="win" hidden><code>irm @SITE_URL@/install.ps1 | iex</code></pre>
 	<p>Le script installe <code>zix</code> dans <code>~/.local/bin</code> (Windows :
 	<code>%LOCALAPPDATA%\zix</code>, ajouté au PATH) et vérifie son empreinte SHA-256.
@@ -94,7 +94,7 @@ zix                      # REPL interactif (Ctrl-D pour quitter)</code></pre>
 	<code>chmod +x zix-* &amp;&amp; mv zix-* ~/.local/bin/zix</code>.</p>
 
 	<h2>Quatre façons d'exécuter</h2>
-	<table>
+	<table id="modes">
 		<thead><tr><th>Commande</th><th>Mode</th><th>Il faut</th></tr></thead>
 		<tbody>
 			<tr><td><code>zix prog.zix</code></td><td>Interpréteur</td><td>rien</td></tr>
@@ -116,6 +116,7 @@ zix                      # REPL interactif (Ctrl-D pour quitter)</code></pre>
 </main>
 <footer class="foot">Zix @VERSION@</footer>
 <script src="zixhl.js"></script>
+<script src="tour.js"></script>
 <script>
 (() => {
 	// ------------------------------------------------ terminal de démonstration
@@ -174,6 +175,18 @@ print(croquettes);`;
 		document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
 		document.querySelectorAll("[data-pane]").forEach((p) => p.hidden = p.dataset.pane !== b.dataset.tab);
 	});
+</script>
+<script>
+ZixTour.setup("accueil", [
+	{ title: "Bienvenue sur Zix", text: "Une visite de 30 secondes pour savoir où cliquer. Les flèches du clavier marchent aussi ; Échap pour quitter." },
+	{ el: ".term", side: "top", title: "Zix en action", text: "Ce terminal montre un vrai programme : il s'exécute, se compile en C, puis une erreur que le compilateur attrape avant qu'elle ne fasse de dégâts." },
+	{ el: "#cta-play", side: "bottom", title: "Essayer sans rien installer", text: "Le plus rapide pour commencer : le playground exécute Zix directement dans ton navigateur." },
+	{ el: "#install-cmd", side: "bottom", title: "L'installer en une commande", text: "Copie cette ligne dans un terminal. Sous Windows, prends l'onglet « Windows (PowerShell) » juste au-dessus." },
+	{ el: "#modes", side: "top", title: "Quatre façons d'exécuter", text: "Le même programme tourne avec l'interpréteur, la machine virtuelle, ou compilé en exécutable (via Go ou en C)." },
+	{ el: "#nav-docs", side: "bottom", title: "Le guide du langage", text: "Toute la syntaxe, la mémoire (propriété, emprunts), la concurrence et la bibliothèque." },
+	{ el: "#feedback", side: "bottom", title: "Ton avis compte", text: "Un bug, un message d'erreur obscur, une idée : clique ici. C'est le but du test." },
+	{ title: "Prêt ?", text: "Direction le playground : une autre petite visite t'y attend. Le bouton « ? » en bas à droite relance cette visite." },
+], { auto: true, done: { label: "Ouvrir le playground →", href: "play/" } });
 </script>
 </body>
 </html>
