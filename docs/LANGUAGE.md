@@ -584,6 +584,18 @@ Zix partage un seul AST entre quatre backends d'exécution :
 > minuscules Unicode limitées aux alphabets latin, grec et cyrillique, `https`
 > seulement si libcurl est installée.
 
+**Boucles natives (backend C).** Une boucle numérique (entiers, flottants,
+booléens, tableaux de ces types, champs `int`/`float`/`bool` de structs, `len`,
+`range`, `push`) est compilée deux fois : en C natif (`int64_t`, `double`,
+éléments lus sans boîte) et en code générique. À l'entrée de la boucle, le
+binaire vérifie les types réels des variables et l'homogénéité des tableaux
+(mémorisée : O(1) d'une boucle à l'autre), puis choisit la version. Les
+annotations (`array[int]`, `x float`) servent d'indices ; si elles sont
+fausses, la version générique s'exécute, avec le même résultat. Exemples :
+somme d'un `array[int]` 0,54 s → 0,04 s (Go : 0,04 s), énergie d'un
+`array[Point]` 0,17 s → 0,02 s. Une boucle qui appelle une fonction ou manipule
+des chaînes reste générique.
+
 Autres options :
 
 | Option | Effet |

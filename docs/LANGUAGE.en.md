@@ -570,6 +570,17 @@ Zix shares a single AST between four execution backends:
 > alternation takes the longest match), upper/lower-casing of Unicode limited to
 > the Latin, Greek and Cyrillic alphabets, `https` only if libcurl is installed.
 
+**Native loops (C backend).** A numeric loop (integers, floats, booleans,
+arrays of those, `int`/`float`/`bool` struct fields, `len`, `range`, `push`)
+is compiled twice: as native C (`int64_t`, `double`, unboxed element reads)
+and as generic code. On entry the binary checks the actual types of the
+variables and that the arrays are homogeneous (cached: O(1) from one loop to
+the next), then picks the version. Annotations (`array[int]`, `x float`) are
+only hints; if they are wrong the generic version runs, with the same result.
+Examples: sum of an `array[int]` 0.54 s → 0.04 s (Go: 0.04 s), energy of an
+`array[Point]` 0.17 s → 0.02 s. A loop that calls a function or handles
+strings stays generic.
+
 Other options:
 
 | Option | Effect |

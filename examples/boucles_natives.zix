@@ -1,0 +1,116 @@
+// Boucles numériques : le binaire C les exécute en code natif quand les
+// valeurs ont les types attendus (vérifié à l'entrée de la boucle), sinon en
+// code générique. Le résultat est le même sur tous les moteurs.
+
+func somme(t ref array[int]) int {
+    var s = 0;
+    var i = 0;
+    while i < len(t) {
+        s = s + t[i] * 3 - 1;
+        i = i + 1;
+    }
+    return s;
+}
+
+func moyenne(t ref array[float]) float {
+    var s = 0.0;
+    for v in t { s = s + v; }
+    return s / float(len(t));
+}
+
+func premiers(n int) int {
+    var est = [];
+    for i in range(n + 1) { est = push(est, true); }
+    var i = 2;
+    while i * i <= n {
+        if est[i] {
+            var j = i * i;
+            while j <= n { est[j] = false; j = j + i; }
+        }
+        i = i + 1;
+    }
+    var c = 0;
+    for k in range(2, n + 1) { if est[k] { c = c + 1; } }
+    return c;
+}
+
+func divise(t ref array[int], d int) int {
+    var s = 0;
+    for v in t { s = s + v / d + v % (d + 1); }
+    return s;
+}
+
+var t = [];
+for i in range(1000) { t = push(t, i % 17 - 8); }
+print("somme:", somme(ref t));
+print("premiers:", premiers(10000));
+var f = [0.5, 1.25, 2.0];
+print("moyenne:", moyenne(ref f));
+
+// Préconditions fausses : version générique, même résultat.
+var mixte = [1, 2, 3.5];
+print("mixte:", somme(ref mixte));
+var fl = [1, 2, 3];
+print("moyenne d'entiers:", moyenne(ref fl));
+
+// Erreurs dans une boucle native, rattrapées par l'appelant.
+try { print(divise(ref t, 0)); } catch e { print("erreur:", e); }
+try { print(divise(ref t, -1)); } catch e { print("erreur:", e); }
+func lit(t ref array[int], n int) int {
+    var s = 0;
+    for i in range(n) { s = s + t[i]; }
+    return s;
+}
+try { print(lit(ref t, 1001)); } catch e { print("erreur:", e); }
+
+// Débordement, négatifs, break / continue, boucles imbriquées.
+var x = 9223372036854775807;
+var k = 0;
+while k < 3 { x = x + 1; k = k + 1; }
+print("débordement:", x, -7 / 2, -7 % 2, 7 / -1);
+var trouve = -1;
+var n = 0;
+for i in range(100) {
+    if i % 7 != 3 { continue; }
+    n = n + 1;
+    if n == 4 { trouve = i; break; }
+}
+print("trouvé:", trouve, n);
+var tab = 0;
+for i in range(1, 10) {
+    for j in range(1, 10) { if j > i { break; } tab = tab + i * j; }
+}
+print("table:", tab);
+
+// Modifier le tableau pendant qu'on le parcourt.
+var u = [1, 2, 3, 4];
+var acc = 0;
+for v in u {
+    u[0] = u[0] + v;
+    acc = acc + v;
+}
+print("parcours:", acc, u);
+var b = 1.0;
+var p = 0;
+while b < 1000.0 { b = b * 1.5; p = p + 1; }
+print("flottants:", b, p, b > 1000 && p < 100, 3 < 2.5);
+
+// Tableaux de structs : champs annotés lus en natif.
+struct P { x float, y float, n int }
+func energie(pts ref array[P]) float {
+    var e = 0.0;
+    for i in range(len(pts)) { e = e + pts[i].x * pts[i].x + pts[i].y; }
+    return e;
+}
+func compte(pts ref array[P]) int {
+    var c = 0;
+    for p in pts { if p.n > 1 { c = c + p.n; } }
+    return c;
+}
+var pts array[P] = [];
+for i in range(50) { pts = push(pts, P{x: float(i) * 0.5, y: 1.5, n: i % 4}); }
+print("énergie:", energie(ref pts), compte(ref pts));
+pts[3].x = 100.0;                      // écriture d'un champ : vérification refaite
+print("énergie modifiée:", energie(ref pts));
+pts[4].x = 2;                          // un entier dans un champ float : version générique
+print("énergie mixte:", energie(ref pts), compte(ref pts));

@@ -38,7 +38,15 @@ typedef struct V { ZTag t; union { int64_t i; double f; void *p; } u; } V;
 static inline void zdrop(V v);
 
 typedef struct ZStr { int64_t len, nr; int64_t *off; int8_t ascii; char s[]; } ZStr;
-typedef struct ZArr { int64_t len, cap, shared; V *items; int extended; } ZArr;
+/* hom : cache d'homogénéité des éléments visibles (0 inconnu, tag+1 : tous de
+ * ce tag, -1 : mélangés), maintenu à chaque écriture ; il permet aux boucles
+ * natives (versionnées) de vérifier leurs préconditions en O(1). */
+typedef struct ZArr {
+    int64_t len, cap, shared; V *items; int extended; int64_t hom;
+    /* champs vérifiés (structs de même type) : époque, type, bits des champs */
+    int64_t fep; const char **ffs; uint64_t fok;
+} ZArr;
+static int64_t zfield_epoch = 1;          /* change à chaque écriture d'un champ */
 typedef struct ZMap { int64_t n, cap, icap; ZStr **keys; V *vals; int64_t *idx; } ZMap;
 typedef struct ZStruct { const char *name; int64_t n; const char **fields; V *vals; } ZStruct;
 typedef struct ZCell { V v; } ZCell;
@@ -782,6 +790,8 @@ static V zarr_append(V av, V x) {
             if (a->len) memcpy(items, a->items, (size_t)a->len * sizeof(V));
             zfree_raw(a->items); a->items = items; a->cap = cap;
         }
+        if (a->hom && a->hom != (int64_t)x.t + 1) a->hom = 0;
+        a->fep = 0;
         a->items[a->len++] = x;
         return av;
     }
@@ -792,6 +802,7 @@ static V zarr_append(V av, V x) {
         ZArr *n = zalloc(sizeof(ZArr), KSCAN);
         n->len = a->len + 1; n->cap = a->cap; n->items = a->items; n->shared = a->len;
         n->items[a->len] = x;
+        n->hom = a->hom == (int64_t)x.t + 1 ? a->hom : 0;
         V v; v.t = ZARR; v.u.p = n; return v;
     }
     int64_t cap = a->len * 2; if (cap < 4) cap = 4;
@@ -799,6 +810,7 @@ static V zarr_append(V av, V x) {
     n->items = zalloc((size_t)cap * sizeof(V), KSCAN);
     if (a->len) memcpy(n->items, a->items, (size_t)a->len * sizeof(V));
     n->items[a->len] = x; n->len = a->len + 1; n->cap = cap;
+    n->hom = a->hom == (int64_t)x.t + 1 ? a->hom : 0;
     V v; v.t = ZARR; v.u.p = n; return v;
 }
 static void zarr_detach_for(ZArr *a, int64_t i) {
@@ -834,6 +846,8 @@ static void zr_setindex(V t, V i, V v) {
         ZArr *a = ZA(t);
         if (i.u.i < 0 || i.u.i >= a->len) zthrow("index out of bounds: %lld (size %lld)", (long long)i.u.i, (long long)a->len);
         zarr_detach_for(a, i.u.i);
+        if (a->hom && a->hom != (int64_t)v.t + 1) a->hom = 0;
+        a->fep = 0;
         { V old = a->items[i.u.i]; a->items[i.u.i] = v; zdrop(old); } return;
     }
     if (t.t == ZMAP) {
@@ -872,13 +886,58 @@ static V zr_field(V o, const char *name) {
 static V zr_field_take(V o, const char *name) {
     if (o.t != ZSTRUCT) zthrow("field access '.%s' on %s (struct expected)", name, ztype(o));
     ZStruct *s = o.u.p;
+    zfield_epoch++;
     for (int64_t j = 0; j < s->n; j++) if (strcmp(s->fields[j], name) == 0) { V v = s->vals[j]; s->vals[j] = ZNIL; return v; }
     zthrow("unknown field: %s.%s", s->name, name);
+}
+/* ------------------------------------------------- boucles natives
+ * Une boucle numérique est générée deux fois : en C natif (int64_t, double)
+ * et en code générique. La version native ne s'exécute que si ses
+ * préconditions tiennent à l'entrée : types des variables, tableaux
+ * homogènes. Les opérations reproduisent exactement celles de zinfix. */
+static int zarr_hom(ZArr *a, ZTag t) {
+    if (a->hom == (int64_t)t + 1) return 1;
+    if (a->len == 0) return 1;
+    if (a->hom == 0) {
+        ZTag f = a->items[0].t;
+        int64_t k = 1;
+        while (k < a->len && a->items[k].t == f) k++;
+        a->hom = k == a->len ? (int64_t)f + 1 : -1;
+    }
+    return a->hom == (int64_t)t + 1;
+}
+/* Tous les éléments sont des structs de champs fs dont le champ j a le tag t
+ * (résultat mémorisé jusqu'à la prochaine écriture du tableau ou d'un champ). */
+static int zarr_field_ok(ZArr *a, const char **fs, int64_t j, ZTag t) {
+    if (a->fep == zfield_epoch && a->ffs == fs && j < 64 && (a->fok >> j & 1)) return 1;
+    for (int64_t k = 0; k < a->len; k++) {
+        V e = a->items[k];
+        if (e.t != ZSTRUCT || ((ZStruct *)e.u.p)->fields != fs || ((ZStruct *)e.u.p)->vals[j].t != t) return 0;
+    }
+    if (a->fep != zfield_epoch || a->ffs != fs) { a->fep = zfield_epoch; a->ffs = fs; a->fok = 0; }
+    if (j < 64) a->fok |= (uint64_t)1 << j;
+    return 1;
+}
+static inline int64_t zn_div(int64_t a, int64_t b) {
+    if (!b) zthrow("division by zero");
+    if (b == -1) return (int64_t)(0 - (uint64_t)a);
+    return a / b;
+}
+static inline int64_t zn_mod(int64_t a, int64_t b) {
+    if (!b) zthrow("modulo by zero");
+    if (b == -1) return 0;
+    return a % b;
+}
+static inline double zn_fdiv(double a, double b) { if (b == 0) zthrow("division by zero"); return a / b; }
+static inline V *zn_at(ZArr *a, int64_t k) {
+    if (k < 0 || k >= a->len) zthrow("index out of bounds: %lld (size %lld)", (long long)k, (long long)a->len);
+    return &a->items[k];
 }
 /* t[i] = push(t[i], x) : de même pour un élément de tableau ou de map. */
 static V zr_index_take(V l, V i) {
     if (l.t == ZARR && i.t == ZINT && i.u.i >= 0 && i.u.i < ZA(l)->len) {
         zarr_detach_for(ZA(l), i.u.i);
+        ZA(l)->hom = 0; ZA(l)->fep = 0;
         V v = ZA(l)->items[i.u.i]; ZA(l)->items[i.u.i] = ZNIL; return v;
     }
     if (l.t == ZMAP && i.t == ZSTR) {
@@ -890,6 +949,7 @@ static V zr_index_take(V l, V i) {
 static void zr_setfield(V o, const char *name, V v) {
     if (o.t != ZSTRUCT) zthrow("field assignment '.%s' on %s (struct expected)", name, ztype(o));
     ZStruct *s = o.u.p;
+    zfield_epoch++;
     for (int64_t j = 0; j < s->n; j++) if (strcmp(s->fields[j], name) == 0) { V old = s->vals[j]; s->vals[j] = v; zdrop(old); return; }
     zthrow("unknown field: %s.%s", s->name, name);
 }

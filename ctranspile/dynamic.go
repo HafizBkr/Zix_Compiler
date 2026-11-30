@@ -50,6 +50,7 @@ type cfn struct {
 	loops    []cloop
 	volatile bool // la fonction contient un try
 	isMain   bool
+	hints    map[string]string // types probables (boucles natives, voir native.go)
 }
 
 type cdyn struct {
@@ -58,6 +59,7 @@ type cdyn struct {
 	protos   strings.Builder
 	funcs    strings.Builder
 	statics  strings.Builder
+	inNative bool // version générique d'une boucle native en cours
 	consts   []string
 	constIdx map[string]int
 	globals  map[string]*cvar
@@ -138,7 +140,8 @@ func generateDynamicMode(prog *ast.Program, nogc bool) (string, []string) {
 	var main strings.Builder
 	g.out, g.indent = &main, 1
 	g.fn = &cfn{isMain: true, freeSyms: map[*cvar]*cvar{},
-		captured: compiler.CapturedNames(nil, prog.Statements), volatile: hasTry(prog.Statements)}
+		captured: compiler.CapturedNames(nil, prog.Statements), volatile: hasTry(prog.Statements),
+		hints: nativeHints(nil, prog.Statements)}
 	g.slots, g.slotMax, g.slotMark = 0, 0, []int{0}
 	main.WriteString(frameMarker)
 	for _, s := range prog.Statements {
@@ -770,7 +773,7 @@ func (g *cdyn) topFunction(fn *ast.FunctionDeclaration) {
 	g.drops, g.fnBase, g.pending = [][]string{nil, nil}, 1, nil
 	g.slots, g.slotMax, g.slotMark = 0, 0, []int{0, 0}
 	g.fn = &cfn{freeSyms: map[*cvar]*cvar{}, captured: compiler.CapturedNames(paramNamesOf(fn.Parameters), fn.Body.Statements),
-		volatile: hasTry(fn.Body.Statements)}
+		volatile: hasTry(fn.Body.Statements), hints: nativeHints(fn.Parameters, fn.Body.Statements)}
 	b.WriteString(frameMarker)
 	g.bindParams(fn.Parameters, func(k int) string { return "p_" + fn.Parameters[k].Name })
 	for _, s := range fn.Body.Statements {
@@ -849,7 +852,8 @@ func (g *cdyn) closure(name string, ps []*ast.Param, body *ast.BlockStatement) s
 	g.fnBase, g.pending = len(g.scopes)-1, nil
 	g.slots, g.slotMax, g.slotMark = 0, 0, make([]int, len(g.scopes))
 	g.fn = &cfn{outer: saved.fn, freeSyms: map[*cvar]*cvar{},
-		captured: compiler.CapturedNames(paramNamesOf(ps), body.Statements), volatile: hasTry(body.Statements)}
+		captured: compiler.CapturedNames(paramNamesOf(ps), body.Statements), volatile: hasTry(body.Statements),
+		hints: nativeHints(ps, body.Statements)}
 	fn := g.fn
 	b.WriteString(frameMarker)
 	g.bindParams(ps, func(k int) string { return fmt.Sprintf("a[%d]", k) })
@@ -980,63 +984,21 @@ func (g *cdyn) stmt1(s ast.Statement, mark tmark) tmark {
 		}
 		g.line("}")
 	case *ast.WhileStatement:
-		g.setLine(n.Line)
-		g.line("for (;;) {")
-		g.indent++
-		g.fn.loops = append(g.fn.loops, cloop{tryDepth: len(g.fn.tries), dropDepth: len(g.drops)})
-		cmark := g.tmark()
-		c := g.expr(n.Condition)
-		if g.nogc {
-			g.tmp++
-			g.line("int zc_%d = zr_truthy(%s);", g.tmp, c)
-			g.flush(cmark)
-			g.line("if (!zc_%d) break;", g.tmp)
-		} else {
-			g.line("if (!zr_truthy(%s)) break;", c)
+		if g.nativeLoop(n) { // version native d'abord, générique ensuite
+			g.whileStmt(n)
+			g.flush(mark)
+			g.nativeLoopEnd()
+			return mark
 		}
-		g.block(n.Body.Statements)
-		g.fn.loops = g.fn.loops[:len(g.fn.loops)-1]
-		g.indent--
-		g.line("}")
+		g.whileStmt(n)
 	case *ast.ForStatement:
-		g.setLine(n.Line)
-		it := g.expr(n.Iterable)
-		iv := ""
-		if g.nogc { // tableau parcouru possédé pendant la boucle (+1), libéré après
-			iv = g.temp("zr_iter_array(" + it + ")")
+		if g.nativeLoop(n) {
+			g.forStmt(n)
+			g.flush(mark)
+			g.nativeLoopEnd()
+			return mark
 		}
-		g.tmp++
-		id := g.tmp
-		g.line("{")
-		g.indent++
-		if g.nogc {
-			g.line("int64_t zn_%d = ZA(%s)->len; V *zit_%d = ZA(%s)->items;", id, iv, id, iv)
-		} else {
-			g.line("int64_t zn_%d; V *zit_%d = zr_iter(%s, &zn_%d);", id, id, it, id)
-		}
-		g.line("for (int64_t zi_%d = 0; zi_%d < zn_%d; zi_%d++) {", id, id, id, id)
-		g.indent++
-		g.push()
-		g.fn.loops = append(g.fn.loops, cloop{tryDepth: len(g.fn.tries), dropDepth: len(g.drops) - 1})
-		elem := fmt.Sprintf("zit_%d[zi_%d]", id, id)
-		if g.nogc && g.fn.captured[n.Var] {
-			// capturée par une closure : sa cellule garde une référence (+1)
-			g.declare(n.Var, "zr_own("+elem+")", false)
-		} else {
-			g.noDrop = g.nogc // la variable de boucle emprunte l'élément
-			g.declare(n.Var, elem, false)
-			g.noDrop = false
-		}
-		for _, st := range n.Body.Statements {
-			g.stmt(st)
-		}
-		g.dropFrom(len(g.drops) - 1)
-		g.pop()
-		g.fn.loops = g.fn.loops[:len(g.fn.loops)-1]
-		g.indent--
-		g.line("}")
-		g.indent--
-		g.line("}")
+		g.forStmt(n)
 	case *ast.BreakStatement, *ast.ContinueStatement:
 		if len(g.fn.loops) == 0 {
 			g.errorf("'break' or 'continue' outside a loop")
@@ -1087,6 +1049,68 @@ func (g *cdyn) stmt1(s ast.Statement, mark tmark) tmark {
 		g.errorf("unsupported statement: %T", s)
 	}
 	return mark
+}
+
+func (g *cdyn) whileStmt(n *ast.WhileStatement) {
+	g.setLine(n.Line)
+	g.line("for (;;) {")
+	g.indent++
+	g.fn.loops = append(g.fn.loops, cloop{tryDepth: len(g.fn.tries), dropDepth: len(g.drops)})
+	cmark := g.tmark()
+	c := g.expr(n.Condition)
+	if g.nogc {
+		g.tmp++
+		g.line("int zc_%d = zr_truthy(%s);", g.tmp, c)
+		g.flush(cmark)
+		g.line("if (!zc_%d) break;", g.tmp)
+	} else {
+		g.line("if (!zr_truthy(%s)) break;", c)
+	}
+	g.block(n.Body.Statements)
+	g.fn.loops = g.fn.loops[:len(g.fn.loops)-1]
+	g.indent--
+	g.line("}")
+}
+
+func (g *cdyn) forStmt(n *ast.ForStatement) {
+	g.setLine(n.Line)
+	it := g.expr(n.Iterable)
+	iv := ""
+	if g.nogc { // tableau parcouru possédé pendant la boucle (+1), libéré après
+		iv = g.temp("zr_iter_array(" + it + ")")
+	}
+	g.tmp++
+	id := g.tmp
+	g.line("{")
+	g.indent++
+	if g.nogc {
+		g.line("int64_t zn_%d = ZA(%s)->len; V *zit_%d = ZA(%s)->items;", id, iv, id, iv)
+	} else {
+		g.line("int64_t zn_%d; V *zit_%d = zr_iter(%s, &zn_%d);", id, id, it, id)
+	}
+	g.line("for (int64_t zi_%d = 0; zi_%d < zn_%d; zi_%d++) {", id, id, id, id)
+	g.indent++
+	g.push()
+	g.fn.loops = append(g.fn.loops, cloop{tryDepth: len(g.fn.tries), dropDepth: len(g.drops) - 1})
+	elem := fmt.Sprintf("zit_%d[zi_%d]", id, id)
+	if g.nogc && g.fn.captured[n.Var] {
+		// capturée par une closure : sa cellule garde une référence (+1)
+		g.declare(n.Var, "zr_own("+elem+")", false)
+	} else {
+		g.noDrop = g.nogc // la variable de boucle emprunte l'élément
+		g.declare(n.Var, elem, false)
+		g.noDrop = false
+	}
+	for _, st := range n.Body.Statements {
+		g.stmt(st)
+	}
+	g.dropFrom(len(g.drops) - 1)
+	g.pop()
+	g.fn.loops = g.fn.loops[:len(g.fn.loops)-1]
+	g.indent--
+	g.line("}")
+	g.indent--
+	g.line("}")
 }
 
 // switchStmt : le sujet est évalué une fois ; les valeurs des case sont

@@ -41,7 +41,7 @@ var strictPrograms = []string{
 	"examples/strict.zix", "examples/features.zix", "examples/script.zix", "examples/structs.zix",
 	"examples/showcase.zix", "examples/concurrence.zix", "examples/parallele.zix",
 	"examples/methods.zix", "examples/interfaces.zix", "selfhost/full.zix", "selfhost/demo.zix",
-	"examples/tableaux_types.zix",
+	"examples/tableaux_types.zix", "examples/boucles_natives.zix",
 }
 
 // TestStrictParity : en mode strict, interpréteur, VM, Go et C donnent la même
@@ -139,7 +139,7 @@ var noGCPrograms = map[string]bool{
 	"examples/scripting.zix": false, "examples/stdlib2.zix": false, "examples/nogc_erreurs.zix": false,
 	"examples/concurrence.zix": false, "examples/parallele.zix": false,
 	"examples/methods.zix": false, "examples/interfaces.zix": false, "selfhost/full.zix": false,
-	"selfhost/demo.zix": false, "examples/copies.zix": false, "examples/tableaux_types.zix": false,
+	"selfhost/demo.zix": false, "examples/copies.zix": false, "examples/tableaux_types.zix": false, "examples/boucles_natives.zix": false,
 	"examples/cycles.zix": false, "examples/cycles_strict.zix": false,
 }
 
