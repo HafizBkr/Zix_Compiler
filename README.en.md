@@ -17,6 +17,18 @@ French README: [README.md](README.md). Language reference:
 
 ## Install
 
+Requirements: **Go 1.23 or later**; **gcc** (or clang) only to compile to C
+(`-build -c`).
+
+```bash
+git clone https://github.com/HafizBkr/Zix_Compiler.git && cd Zix_Compiler
+go build -o zix .                    # then: ./zix examples/demo.zix
+./zix -build -c prog.zix -o prog     # native executable via gcc
+```
+
+Testing Zix? Read [TESTER.md](TESTER.md): what to try and how to report a
+problem.
+
 ```bash
 make install          # builds `zix` and installs it into ~/.local/bin
 #   or manually:
@@ -55,13 +67,19 @@ try { print(int("abc")); } catch e { print("ignored:", e); }
 Ownership and borrows:
 
 ```zix
-var s = "a buffer";    // string => Move
+var s = [1, 2, 3];     // array: single owner
 var t = s;             // ownership MOVED from s to t
-print(s);              // ERROR: s has been moved
+print(s);              // ERROR: s has been moved (clone(s) keeps a copy)
 
-func incr(n ref mut int) { n = n + 1; }   // mutable borrow
-func show(s ref string)  { print(s); }    // shared borrow
+struct P { name string, age int }
+func show(p P) { print(p.name); }         // only reads p: borrowed
+var p = P{name: "Ann", age: 3};
+show(p);
+show(p);                                  // fine: p was only borrowed
+func incr(n ref mut int) { n += 1; }      // explicit mutable borrow
 ```
+
+Strings, ints, floats and bools are copied freely.
 
 ## Four execution backends
 
@@ -99,8 +117,9 @@ zix selfhost/zix.zix selfhost/zix.zix selfhost/demo.zix   # Zix -> Zix -> Zix
 
 ## Memory model: an honest note
 
-By default (strict mode), every non-copy value — string, array, map, struct,
-closure — has a single owner: the compiler rejects use after move, conflicting
+By default (strict mode), every non-copy value — array, map, struct,
+closure — has a single owner (strings are immutable and copied); a function
+that only reads a parameter borrows it: the compiler rejects use after move, conflicting
 mutable borrows, and stored or returned borrows, and copies (instead of
 sharing) when the type is not known. The **C binary has no garbage collector**:
 memory is freed by code inserted at compile time (checked with

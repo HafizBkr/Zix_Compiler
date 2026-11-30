@@ -46,6 +46,7 @@ type binding struct {
 	refMut     bool // ... et il est mutable (ref mut T)
 	borrowed   bool // strict : variable de boucle (emprunte un élément)
 	frozenLine int  // strict : lue par une closure (ligne) : plus modifiable
+	reported   int  // déplacement (ligne) déjà signalé : une seule erreur par déplacement
 }
 
 // scope est une portée lexicale chaînée (pas de shadowing dans cette version).
@@ -710,9 +711,10 @@ func (c *Checker) useVar(name string, line int) *binding {
 	if b == nil {
 		return nil // variable inconnue : déjà signalée par le type-checker
 	}
-	if b.st == moved {
+	if b.st == moved && b.reported != b.movedLine {
 		c.errorf("line %d: use of '%s' after it was moved (moved at line %d)",
 			line, name, b.movedLine)
+		b.reported = b.movedLine // les usages suivants ont la même cause
 	}
 	return b
 }

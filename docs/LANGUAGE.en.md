@@ -76,10 +76,13 @@ var x = 10;         // inferred type
 var name = "Zix";
 var t array[int] = [];  // annotated type (checked, see §7)
 x = x + 1;          // reassignment
+x += 2;             // also -=, *=, /=, %= (on t[i] and p.field too)
+x++;                // x--
 ```
 
-Variables are block-scoped. A `Move` variable (string, array, struct) becomes
-invalid once it has been moved (see §9).
+Variables are block-scoped. A single-owner variable (array, map, struct)
+becomes invalid once it has been moved (see §9). `t[f()] += 1` is rejected
+(the index would be computed twice): write `var i = f(); t[i] += 1;`.
 
 ---
 
@@ -306,8 +309,9 @@ reverse order of creation. `zix -drops file.zix` traces these releases.
 
 ### Unique ownership (strict mode, the default)
 
-Every non-copy value (string, array, map, struct, closure) has **a single
-owner**: no sharing is observable between two variables. This is what lets the
+Every non-copy value (array, map, struct, closure) has **a single
+owner**: no sharing is observable between two variables (numbers, booleans and
+immutable strings are copied freely). This is what lets the
 C binary free memory without a garbage collector.
 
 ```zix
@@ -320,8 +324,13 @@ var c = a;                  // move: `a` can no longer be used
 var first = accounts[0];    // taking from a container gives a copy
 ```
 
-- Assigning, passing by value, returning or storing a value of a known
-  non-copy type **moves** it; `clone(x)` makes a deep copy.
+- Assigning, returning or storing a value of a known non-copy type **moves**
+  it; `clone(x)` makes a deep copy.
+- **Parameters are borrowed by default**: a function that only reads a
+  parameter borrows it; the caller keeps its variable, without a copy. The
+  parameter is taken (moved) if the function reassigns it, modifies its
+  contents, returns it, stores it, passes it to a function that keeps it or
+  captures it in a closure.
 - When the type is not known at compile time (array element, field, untyped
   parameter, loop variable, `ref` parameter, global read from a function), the
   value is **copied** instead of shared.

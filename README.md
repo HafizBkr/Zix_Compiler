@@ -5,6 +5,36 @@ Zix est un petit langage de programmation et son implémentation de référence,
 discipline de propriété inspirée de Rust** (modèle d'*ownership* avec
 déplacements et emprunts, sans *lifetimes*), vérifiée à la compilation.
 
+## Démarrage rapide
+
+Prérequis : **Go 1.23 ou plus** ; **gcc** (ou clang) seulement pour compiler
+en C (`-build -c`).
+
+```bash
+git clone https://github.com/HafizBkr/Zix_Compiler.git && cd Zix_Compiler
+go build -o zix .                    # ou : make install (copie dans ~/.local/bin)
+./zix examples/demo.zix              # exécute un programme
+./zix                                # REPL (Ctrl-D pour quitter)
+./zix -build -c prog.zix -o prog     # exécutable natif via gcc
+```
+
+Un premier programme (`bonjour.zix`) :
+
+```zix
+struct Personne { nom string, age int }
+func presente(p Personne) { print("Je suis", p.nom, "et j'ai", p.age, "ans"); }
+
+var alice = Personne{nom: "Alice", age: 30};
+presente(alice);          // presente ne fait que lire : alice est empruntée
+alice.age += 1;
+presente(alice);
+var noms = ["Bob", "Chloé"];
+for n in noms { print("Salut", n); }
+```
+
+Tu testes Zix ? Lis [TESTER.md](TESTER.md) : quoi essayer et comment signaler
+un problème.
+
 La pipeline est **connectée de bout en bout**, avec **deux backends d'exécution**
 qui consomment le même AST :
 
@@ -72,7 +102,8 @@ zix -go prog.zix                 # voir le Go généré   ·   zix -c prog.zix :
 ## Modèle mémoire (ownership)
 
 > **Ce que garantit Zix, précisément.** Par défaut (mode strict), toute valeur
-> non copiable — chaîne, tableau, map, struct, closure — a un seul propriétaire :
+> non copiable — tableau, map, struct, closure — a un seul propriétaire (les
+> chaînes, immuables, se copient ; un paramètre seulement lu est emprunté) :
 > le compilateur refuse l'usage après déplacement, les emprunts mutables en
 > conflit, les emprunts stockés ou renvoyés, et copie (au lieu de partager)
 > quand le type n'est pas connu. Le **binaire C n'a pas de ramasse-miettes** :
@@ -82,11 +113,16 @@ zix -go prog.zix                 # voir le Go généré   ·   zix -c prog.zix :
 > références dans le binaire C ; les cycles n'y sont pas libérés). Détails :
 > [docs/LANGUAGE.md](docs/LANGUAGE.md), « Propriété unique ».
 
-- Types **Copy** (`int`, `bool`) : copiés, réutilisables librement.
-- Types **Move** (`string`, `array`) : un **unique propriétaire**. Les lier à une
-  autre variable, les passer à une fonction utilisateur, les renvoyer ou les
-  mettre dans un tableau **transfère la propriété** (« move ») — la source
-  devient invalide.
+- Types **copiés** (`int`, `float`, `bool`, `string`) : réutilisables librement
+  (une chaîne est immuable : sa « copie » partage le même texte).
+- Types **à propriétaire unique** (tableau, map, struct, closure) : `var b = a`,
+  les mettre dans un tableau ou une struct, ou les passer à une fonction qui
+  les **garde** (les renvoie, les stocke ou les modifie) **transfère la
+  propriété** (« move ») — la source devient invalide. `clone(a)` en fait une
+  copie.
+- Une fonction qui ne fait que **lire** un paramètre l'**emprunte** : l'appelant
+  garde sa variable, sans copie (`presente(alice)` deux fois de suite est
+  valide).
 - **Lire une variable déplacée = erreur de compilation** (avec la ligne du move).
 - Réaffecter une variable déplacée la **réactive**.
 - En fin de portée, les valeurs encore possédées sont **libérées (drop)**
@@ -102,10 +138,10 @@ zix -go prog.zix                 # voir le Go généré   ·   zix -c prog.zix :
   ```
 
 ```zix
-var s = "un buffer";   // string => Move
+var s = [1, 2, 3];     // tableau : propriétaire unique
 var t = s;             // propriété DÉPLACÉE de s vers t
 print(t);              // OK
-print(s);              // ERREUR : s a été déplacé
+print(s);              // ERREUR : s a été déplacé (clone(s) pour garder une copie)
 ```
 
 ### Emprunts (`ref` / `ref mut`)
@@ -196,7 +232,7 @@ print(slice("compilateur", 0, 4));      // comp
 if "7" >= "0" && "7" <= "9" { print("chiffre"); }
 
 // Lecture de fichier
-var contenu = read_file("code.hz");
+var contenu = read_file("notes.txt");
 ```
 
 Types : `int`, `float`, `string`, `bool`, `array`, `func`, structures (`struct`), énums (`enum`), maps.
@@ -262,9 +298,9 @@ go run . -c  bench/fib.zix          # transpile en C (affiche le source)
 go run . -build examples/showcase.zix        # exécutable natif via Go
 go run . -build -c examples/showcase.zix     # exécutable natif via gcc
 go run . examples/ownership.zix   # montre une erreur de déplacement
-go run . -tokens code.hz          # affiche le flux de tokens
-go run . -ast    code.hz          # affiche l'AST
-go run . -check  code.hz          # s'arrête après les analyses (types + ownership)
+go run . -tokens examples/code.zix # affiche le flux de tokens
+go run . -ast    examples/code.zix # affiche l'AST
+go run . -check  examples/code.zix # s'arrête après les analyses (types + ownership)
 ```
 
 ## Tests

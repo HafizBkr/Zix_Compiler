@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"strings"
 
@@ -42,6 +43,10 @@ import (
 //
 //go:embed go.mod ast/*.go object/*.go interp/*.go zrt/*.go sched/*.go
 var runtimeFS embed.FS
+
+// Version de zix (affichée par -version ; à donner dans un rapport de bug).
+// `make dist` y ajoute le commit : -ldflags "-X main.Version=...".
+var Version = "2.1.0-dev"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "get" { // zix get <git-url> [nom]
@@ -68,7 +73,34 @@ func main() {
 	outPath := flag.String("o", "", "output file for -build (default: program name)")
 	doFmt := flag.Bool("fmt", false, "reformat the source and print it, then exit")
 	cpuProfile := flag.String("cpuprofile", "", "write a CPU profile to this file")
+	showVersion := flag.Bool("version", false, "print the zix version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Printf("zix %s (%s/%s, %s)\n", Version, runtime.GOOS, runtime.GOARCH, runtime.Version())
+		return
+	}
+	// Options après le fichier (zix -build prog.zix -o prog) : prises en compte
+	// quand le programme n'est pas exécuté ; sinon elles lui sont transmises
+	// (cli_args). `-build` ou `-o` après le fichier valent aussi pour zix.
+	if flag.NArg() > 1 {
+		rest := flag.Args()
+		noRun := *build || *emitC || *emitGo || *checkOnly || *doFmt || *showTokens || *showAST || *showBytecode || *migrate
+		for _, a := range rest[1:] {
+			if a == "-build" || a == "--build" || a == "-o" || a == "--o" {
+				noRun = true
+			}
+		}
+		if noRun {
+			if err := flag.CommandLine.Parse(rest[1:]); err != nil {
+				os.Exit(2)
+			}
+			if flag.NArg() > 0 {
+				fmt.Fprintf(os.Stderr, "unexpected argument: %s (zix [options] file.zix)\n", flag.Arg(0))
+				os.Exit(2)
+			}
+			flag.CommandLine.Parse([]string{rest[0]}) // le fichier redevient flag.Arg(0)
+		}
+	}
 
 	if *cpuProfile != "" {
 		f, err := os.Create(*cpuProfile)
@@ -171,9 +203,9 @@ func main() {
 	if !own.Check(program) {
 		reportErrors("Ownership errors", own.Errors())
 		if own.Strict {
-			fmt.Fprintln(os.Stderr, "hint: strict mode (unique owner). Modify a caller's value with a `ref mut` parameter,")
-			fmt.Fprintln(os.Stderr, "      copy it with clone(x), or keep the former shared mode with a `// zix:shared` line")
-			fmt.Fprintln(os.Stderr, "      at the top of the file (zix -migrate adds it).")
+			for _, h := range strictHints(own.Errors()) {
+				fmt.Fprintln(os.Stderr, h)
+			}
 		}
 		os.Exit(1)
 	}
@@ -641,4 +673,32 @@ func migrateFile(path, src string, program *ast.Program, own *ownership.Checker)
 		fmt.Println("  - " + e)
 	}
 	return 0
+}
+
+// strictHints : une indication par sorte d'erreur d'ownership (mode strict),
+// puis le rappel du mode partagé.
+func strictHints(errs []string) []string {
+	kinds := []struct{ key, hint string }{
+		{"after it was moved", "hint: an array, map, struct or closure has a single owner. `var b = a`, `[a]`,\n" +
+			"      `S{f: a}` or passing `a` to a function that keeps it (returns, stores or modifies it)\n" +
+			"      gives it away. Keep a copy with clone(a), or lend it: declare the parameter\n" +
+			"      `p ref T` and call f(ref a). A function that only reads a parameter borrows it."},
+		{"moved inside a loop", "hint: the value would be given away at every iteration: use clone(x) in the loop."},
+		{"non-mutable reference", "hint: to modify the caller's value, declare the parameter `ref mut` and call f(ref mut x)."},
+		{"expects a reference", "hint: this parameter is declared `ref` or `ref mut`: call f(ref x) or f(ref mut x)."},
+		{"expects a mutable reference", "hint: this parameter is declared `ref mut`: call f(ref mut x)."},
+		{"captured by a closure", "hint: a closure that reads a variable freezes it: modify it before creating the\n" +
+			"      closure, or give the closure a copy (clone(x))."},
+		{"borrow cannot be stored", "hint: `ref x` is only allowed as a call argument."},
+	}
+	var out []string
+	for _, k := range kinds {
+		for _, e := range errs {
+			if strings.Contains(e, k.key) {
+				out = append(out, k.hint)
+				break
+			}
+		}
+	}
+	return append(out, "      (former shared mode: a `// zix:shared` line at the top of the file; zix -migrate adds it)")
 }

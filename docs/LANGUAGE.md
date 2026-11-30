@@ -72,10 +72,14 @@ var x = 10;         // type inféré
 var nom = "Zix";
 var t array[int] = [];  // type annoté (vérifié, voir §7)
 x = x + 1;          // réassignation
+x += 2;             // aussi -=, *=, /=, %= (sur t[i] et p.champ aussi)
+x++;                // x--
 ```
 
-Les variables sont à portée de bloc. Une variable `Move` (string, array, struct)
-devient invalide après avoir été déplacée (voir §9).
+Les variables sont à portée de bloc. Une variable à propriétaire unique
+(tableau, map, struct) devient invalide après avoir été déplacée (voir §9).
+`t[f()] += 1` est refusé (l'indice serait calculé deux fois) : écrire
+`var i = f(); t[i] += 1;`.
 
 ---
 
@@ -306,8 +310,9 @@ dans l'ordre inverse de création. `zix -drops fichier.zix` trace ces libératio
 
 ### Propriété unique (mode strict, par défaut)
 
-Toute valeur non copiable (chaîne, tableau, map, struct, closure) a **un seul
-propriétaire** : aucun partage n'est observable entre deux variables. C'est ce
+Toute valeur non copiable (tableau, map, struct, closure) a **un seul
+propriétaire** : aucun partage n'est observable entre deux variables. Les
+nombres, booléens et chaînes (immuables) se copient librement. C'est ce
 qui permet au binaire C de libérer la mémoire sans ramasse-miettes.
 
 ```zix
@@ -320,8 +325,13 @@ var c = a;                  // déplacement : `a` n'est plus utilisable
 var premier = comptes[0];   // extraire d'un conteneur donne une copie
 ```
 
-- Affecter, passer par valeur, renvoyer ou stocker une valeur de type connu
-  et non copiable la **déplace** ; `clone(x)` fait une copie profonde.
+- Affecter, renvoyer ou stocker une valeur de type connu et non copiable la
+  **déplace** ; `clone(x)` fait une copie profonde.
+- **Paramètres empruntés par défaut** : une fonction qui ne fait que lire un
+  paramètre l'emprunte ; l'appelant garde sa variable, sans copie. Le
+  paramètre est pris (déplacé) si la fonction le réaffecte, modifie son
+  contenu, le renvoie, le stocke, le passe à une fonction qui le garde ou le
+  capture dans une closure.
 - Quand le type n'est pas connu à la compilation (élément de tableau, champ,
   paramètre non typé, variable de boucle, paramètre `ref`, globale lue depuis
   une fonction), la valeur est **copiée** au lieu d'être partagée.
