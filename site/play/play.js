@@ -148,6 +148,7 @@ print("carrés :", carres);
 	}
 	function start(args, title) {
 		if (!module || running) return;
+		if (api.onRun) api.onRun();
 		running = true;
 		outOrder = [];
 		output.innerHTML = '<span class="muted">…</span>';
@@ -252,7 +253,19 @@ print("carrés :", carres);
 		try { await navigator.clipboard.writeText(url); toast(t("Lien copié dans le presse-papiers", "Link copied to the clipboard")); }
 		catch (e) { toast(t("Lien dans la barre d'adresse", "Link is in the address bar")); }
 	};
-	function saveLocal() { try { localStorage.setItem("zix-play", src.value); } catch (e) { /* privé */ } }
+	function saveLocal() {
+		if (api.saveHook) { api.saveHook(src.value); return; } // défi en cours : son propre brouillon
+		try { localStorage.setItem("zix-play", src.value); } catch (e) { /* privé */ }
+	}
+	// API pour les défis (challenges.js).
+	const api = window.ZixPlay = {
+		getCode: () => src.value,
+		setCode: (text) => setCode(text),
+		module: () => module,
+		saveHook: null,
+		onRun: null,
+		ready: null,
+	};
 
 	// ---------------------------------------------------------- démarrage
 	(async () => {
@@ -270,6 +283,7 @@ print("carrés :", carres);
 				: await WebAssembly.compile(await resp.arrayBuffer());
 			newWorker();
 			runBtn.disabled = fmtBtn.disabled = false;
+			if (api.ready) api.ready();
 			status.textContent = window.ZIX_VERSION ? "zix " + window.ZIX_VERSION : t("Prêt", "Ready");
 		} catch (e) {
 			status.textContent = t("Impossible de charger Zix : ", "Could not load Zix: ") + e.message;

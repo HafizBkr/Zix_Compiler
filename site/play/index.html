@@ -59,20 +59,26 @@
 	</section>
 	<section class="pane out">
 		<div class="out-head">
-			<span id="out-title" data-en="Output">Sortie</span>
+			<div class="out-tabs" role="tablist">
+				<button id="tab-out" class="on" type="button" role="tab"><span id="out-title" data-en="Output">Sortie</span></button>
+				<button id="tab-defis" type="button" role="tab"><span data-en="🏆 Challenges">🏆 Défis</span> <span id="defis-count" class="count"></span></button>
+			</div>
 			<span id="timing" class="muted"></span>
 		</div>
 		<pre id="output" class="output" aria-live="polite"><span class="muted" data-l="fr">Clique sur « Exécuter » (ou Ctrl+Entrée).</span><span class="muted" data-l="en">Click "Run" (or Ctrl+Enter).</span></pre>
+		<div id="defis" class="defis" hidden></div>
 	</section>
 </main>
 
 <script src="../zixhl.js"></script>
 <script src="examples.js"></script>
 <script src="play.js"></script>
+<script src="challenges-data.js"></script>
+<script src="challenges.js"></script>
 <script src="../tour.js"></script>
 <script>
 ZixTour.setup("playground", [
-	{ title: t("Le playground", "The playground"), text: t("Ici tu écris et tu exécutes du Zix sans rien installer. Voici les commandes en 8 étapes.", "Here you write and run Zix without installing anything. Here are the controls in 8 steps.") },
+	{ title: t("Le playground", "The playground"), text: t("Ici tu écris et tu exécutes du Zix sans rien installer. Voici les commandes, en quelques étapes.", "Here you write and run Zix without installing anything. Here are the controls, in a few steps.") },
 	{ el: "#editor", side: "right", title: t("L'éditeur", "The editor"), text: t("Écris ton programme ici. Un exemple est déjà prêt : modifie-le librement, il est gardé dans ton navigateur.", "Write your program here. An example is ready: change it freely, it is kept in your browser.") },
 	{ el: "#run", side: "bottom", title: t("Exécuter", "Run"), text: t("Lance le programme. Raccourci : <kbd>Ctrl</kbd> + <kbd>Entrée</kbd>. Une boucle infinie ? Le bouton « Arrêter » apparaît.", "Runs the program. Shortcut: <kbd>Ctrl</kbd> + <kbd>Enter</kbd>. An infinite loop? The \"Stop\" button shows up.") },
 	{ el: "#mode", side: "bottom", title: t("Le mode", "The mode"), text: t("Interpréteur, machine virtuelle, vérification seule, ou le code C et Go que Zix génère.", "Interpreter, virtual machine, check only, or the C and Go code Zix generates.") },
@@ -80,6 +86,7 @@ ZixTour.setup("playground", [
 	{ el: ".stdin", side: "top", title: t("L'entrée du programme", "Program input"), text: t("Si ton programme appelle <code>input()</code>, écris ici ce qu'il doit lire, une ligne par appel.", "If your program calls <code>input()</code>, type here what it should read, one line per call.") },
 	{ el: "#examples", side: "bottom", title: t("Des exemples", "Examples"), text: t("Structures, emprunts, concurrence, boucles rapides… Choisis-en un pour voir le langage en action.", "Structs, borrows, concurrency, fast loops… Pick one to see the language in action.") },
 	{ el: "#share", side: "bottom", title: t("Partager", "Share"), text: t("Copie un lien qui contient ton programme. Pratique pour nous montrer un bug !", "Copies a link that contains your program. Handy to show us a bug!") },
+	{ el: "#tab-defis", side: "bottom", title: t("10 défis, 10 personnages", "10 challenges, 10 characters"), text: t("Un chat, un dragon, une mamie, un T-Rex… Chacun te lance un petit défi, vérifié automatiquement. Idéal pour apprendre Zix en s'amusant.", "A cat, a dragon, a granny, a T-Rex… Each one gives you a small challenge, checked automatically. Perfect to learn Zix while having fun.") },
 	{ title: t("À toi de jouer", "Your turn"), text: t("Essaie : change l'âge d'Alice, puis exécute. Ensuite, provoque une erreur exprès pour voir ce que dit le compilateur. Le « ? » relance la visite.", "Try it: change Alice's age, then run. Then cause an error on purpose to see what the compiler says. The \"?\" replays the tour.") },
 ], { auto: true, delay: 900, done: { label: t("C'est parti", "Let's go") } });
 </script>

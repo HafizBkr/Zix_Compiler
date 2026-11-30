@@ -33,7 +33,7 @@ fmt:
 clean:
 	rm -f $(BINARY)
 
-.PHONY: build install test fmt clean dist site serve
+.PHONY: build install test fmt clean dist site serve site-test
 
 # Site public (accueil, playground, documentation, installation) dans public/ :
 #   make site SITE_URL=https://<compte>.github.io/<dépôt> FEEDBACK_URL=<adresse>
@@ -49,3 +49,10 @@ site: dist
 serve:
 	cd public && python3 -m http.server 8000
 
+
+# Tests du site (Node) : moteur du playground et les 10 défis.
+site-test:
+	mkdir -p build
+	GOOS=js GOARCH=wasm go build -ldflags "-s -w" -o build/zix.wasm .
+	node site/play/test.js build/zix.wasm >/dev/null
+	node site/play/challenges.test.js build/zix.wasm
