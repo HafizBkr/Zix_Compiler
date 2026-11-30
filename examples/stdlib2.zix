@@ -1,0 +1,52 @@
+// Bibliothèque standard (suite) : chemins, dossiers, dates formatées, options.
+//   zix examples/stdlib2.zix
+
+// --- Chemins ---
+print(path_join("a/b", "c.txt"), path_join("a/", "../x"), path_join("", "y"), path_join("", ""));
+print(path_join("/usr", "lib//"), path_join("a", "/b"), path_join("./a", "."));
+print(path_join("../..", "a"), path_join("/..", "x"), path_join("a", "../.."), path_join("a/b", "../../../c/./d"));
+for p in ["dir/sub/file.tar.gz", "file", "/", "", "a/b/", "./x/../y.zix", ".hidden"] {
+    print("[" + p + "]", path_base(p), path_dir(p), "[" + path_ext(p) + "]");
+}
+
+// --- Dossiers ---
+var tmp = "zix_tmp_test";
+remove(tmp);
+mkdir(path_join(tmp, "a/b/c"));
+mkdir(path_join(tmp, "a/b/c"));          // déjà présent : pas d'erreur
+write_file(path_join(tmp, "a/f.txt"), "salut");
+print(exists(tmp + "/a/b/c"), list_dir(path_join(tmp, "a")));
+try {
+    mkdir(tmp + "/a/f.txt/x");
+} catch err {
+    print("erreur :", err);
+}
+try {
+    mkdir("");
+} catch err {
+    print("erreur :", err);
+}
+try {
+    remove(tmp + "/.");
+} catch err {
+    print("erreur :", err);
+}
+remove(tmp);
+remove(tmp);                             // absent : pas d'erreur
+print("supprimé :", !exists(tmp));
+
+// --- Dates formatées ---
+print(date_format(0, "%Y-%m-%d %H:%M:%S"));
+print(date_format(1700000000, "%d/%m/%Y à %Hh%M (%S s) 100%% %q %"));
+print(date_format(951782400, "%Y%m%d"));
+
+// --- Options ---
+var opts = parse_flags(["build", "--out=bin/zix", "-v", "--verbose", "x.zix", "--n=", "--", "--out=final"]);
+print(opts);
+print(opts["_"], opts["out"], opts["verbose"], len(keys(opts)));
+print(parse_flags([]));
+try {
+    parse_flags(["ok", 3]);
+} catch err {
+    print("erreur :", err);
+}

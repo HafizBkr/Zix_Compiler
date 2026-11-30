@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -164,6 +165,15 @@ func New() *Interpreter {
 		"date":  {Name: "date", Fn: builtinDate},
 		"sleep": {Name: "sleep", Fn: builtinSleep},
 		"raise": {Name: "raise", Fn: builtinRaise},
+		// --- chemins, dossiers, dates formatées, options ---
+		"path_join":   {Name: "path_join", Fn: builtinPathJoin},
+		"path_base":   {Name: "path_base", Fn: builtinPathFn("path_base", filepath.Base)},
+		"path_dir":    {Name: "path_dir", Fn: builtinPathFn("path_dir", filepath.Dir)},
+		"path_ext":    {Name: "path_ext", Fn: builtinPathFn("path_ext", filepath.Ext)},
+		"mkdir":       {Name: "mkdir", Fn: builtinMkdir},
+		"remove":      {Name: "remove", Fn: builtinRemove},
+		"date_format": {Name: "date_format", Fn: builtinDateFormat},
+		"parse_flags": {Name: "parse_flags", Fn: builtinParseFlags},
 	}
 	return i
 }
@@ -1022,7 +1032,137 @@ func builtinSleep(args ...object.Object) object.Object {
 	return NULL
 }
 
+// builtinDateFormat formate un horodatage Unix (UTC) avec un sous-ensemble de
+// strftime : %Y %m %d %H %M %S %% ; tout autre caractère est recopié tel quel.
+func builtinDateFormat(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("date_format expects 2 arguments (timestamp, format)")
+	}
+	ts, ok1 := args[0].(*object.Integer)
+	f, ok2 := args[1].(*object.String)
+	if !ok1 || !ok2 {
+		return newError("date_format expects an integer and a string")
+	}
+	t := time.Unix(ts.Value, 0).UTC()
+	var b strings.Builder
+	s := f.Value
+	for k := 0; k < len(s); k++ {
+		if s[k] != '%' || k+1 >= len(s) {
+			b.WriteByte(s[k])
+			continue
+		}
+		k++
+		switch s[k] {
+		case 'Y':
+			fmt.Fprintf(&b, "%04d", t.Year())
+		case 'm':
+			fmt.Fprintf(&b, "%02d", int(t.Month()))
+		case 'd':
+			fmt.Fprintf(&b, "%02d", t.Day())
+		case 'H':
+			fmt.Fprintf(&b, "%02d", t.Hour())
+		case 'M':
+			fmt.Fprintf(&b, "%02d", t.Minute())
+		case 'S':
+			fmt.Fprintf(&b, "%02d", t.Second())
+		case '%':
+			b.WriteByte('%')
+		default: // directive inconnue : recopiée telle quelle
+			b.WriteByte('%')
+			b.WriteByte(s[k])
+		}
+	}
+	return &object.String{Value: b.String()}
+}
+
+// builtinParseFlags analyse des options de ligne de commande :
+// --nom=valeur -> "nom": "valeur", --nom -> "nom": true, le reste dans "_".
+func builtinParseFlags(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("parse_flags expects 1 argument (array)")
+	}
+	arr, ok := args[0].(*object.Array)
+	if !ok {
+		return newError("parse_flags expects an array of strings")
+	}
+	m := object.NewMap()
+	m.Put("_", NULL) // "_" en premier
+	var rest []object.Object
+	for _, e := range arr.Elements {
+		s, ok := e.(*object.String)
+		if !ok {
+			return newError("parse_flags expects an array of strings")
+		}
+		if len(s.Value) > 2 && strings.HasPrefix(s.Value, "--") {
+			if name, val, found := strings.Cut(s.Value[2:], "="); found {
+				m.Put(name, &object.String{Value: val})
+			} else {
+				m.Put(name, TRUE)
+			}
+			continue
+		}
+		rest = append(rest, s)
+	}
+	m.Put("_", &object.Array{Elements: rest})
+	return m
+}
+
+// --- Chemins ------------------------------------------------------------------
+
+func builtinPathJoin(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("path_join expects 2 arguments")
+	}
+	a, ok1 := args[0].(*object.String)
+	b, ok2 := args[1].(*object.String)
+	if !ok1 || !ok2 {
+		return newError("path_join expects two strings")
+	}
+	return &object.String{Value: filepath.Join(a.Value, b.Value)}
+}
+
+func builtinPathFn(name string, fn func(string) string) func(...object.Object) object.Object {
+	return func(args ...object.Object) object.Object {
+		if len(args) != 1 {
+			return newError("%s expects 1 argument", name)
+		}
+		p, ok := args[0].(*object.String)
+		if !ok {
+			return newError("%s expects a string", name)
+		}
+		return &object.String{Value: fn(p.Value)}
+	}
+}
+
 // --- Système de fichiers ----------------------------------------------------
+
+func builtinMkdir(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("mkdir expects 1 argument (path)")
+	}
+	path, ok := args[0].(*object.String)
+	if !ok {
+		return newError("mkdir expects a string")
+	}
+	if err := os.MkdirAll(path.Value, 0o755); err != nil {
+		return newError("mkdir: %v", err)
+	}
+	return NULL
+}
+
+func builtinRemove(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("remove expects 1 argument (path)")
+	}
+	path, ok := args[0].(*object.String)
+	if !ok {
+		return newError("remove expects a string")
+	}
+	if err := os.RemoveAll(path.Value); err != nil {
+		return newError("remove: %v", err)
+	}
+	return NULL
+}
 
 func builtinExists(args ...object.Object) object.Object {
 	if len(args) != 1 {

@@ -90,6 +90,8 @@ func New() *Checker {
 			"format": true, "json_parse": true, "json_str": true,
 			"exists": true, "list_dir": true, "match": true, "find_all": true, "http_get": true,
 			"type_of": true, "raise": true, "exec": true, "date": true, "sleep": true,
+			"path_join": true, "path_base": true, "path_dir": true, "path_ext": true,
+			"mkdir": true, "remove": true, "date_format": true, "parse_flags": true,
 		},
 	}
 }
