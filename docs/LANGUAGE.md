@@ -317,7 +317,15 @@ Fonctions natives disponibles dans l'interpréteur :
 **Réseau** — `http_get`
 
 **Commandes et dates** — `exec(cmd)` (sortie standard d'une commande shell ;
-erreur si elle échoue), `date(ts)` (`"AAAA-MM-JJ HH:MM:SS"`, UTC), `sleep(ms)`
+erreur si elle échoue), `date(ts)` (`"AAAA-MM-JJ HH:MM:SS"`, UTC), `sleep(ms)`,
+`date_format(ts, fmt)` (UTC, directives `%Y %m %d %H %M %S %%`)
+
+**Chemins et dossiers** — `path_join(a, b)`, `path_base(p)`, `path_dir(p)`,
+`path_ext(p)` (sémantique de `filepath` de Go), `mkdir(p)` (crée aussi les
+parents), `remove(p)` (supprime récursivement)
+
+**Options** — `parse_flags(args)` : `--nom=valeur` → `"nom": "valeur"`,
+`--nom` → `"nom": true`, le reste dans le tableau `"_"`
 
 **Réflexion & erreurs** — `type_of` (`"int"`, `"float"`, `"string"`, `"bool"`,
 `"array"`, `"map"`, `"struct"`, `"func"`, `"null"`), `raise` (lève une erreur

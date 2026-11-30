@@ -1552,6 +1552,168 @@ ZB(sleep) {
     return ZNIL;
 }
 
+/* ---- chemins (sémantique de filepath de Go), dossiers, options ---- */
+/* zpath_clean : portage de filepath.Clean (Unix). */
+static void zpath_clean(ZBuf *o, const char *p, size_t n) {
+    o->n = 0;
+    if (n == 0) { zb_putc(o, '.'); return; }
+    int rooted = p[0] == '/';
+    size_t r = 0, dotdot = 0;
+    if (rooted) { zb_putc(o, '/'); r = 1; dotdot = 1; }
+    while (r < n) {
+        if (p[r] == '/') r++;
+        else if (p[r] == '.' && (r + 1 == n || p[r + 1] == '/')) r++;
+        else if (p[r] == '.' && r + 1 < n && p[r + 1] == '.' && (r + 2 == n || p[r + 2] == '/')) {
+            r += 2;
+            if (o->n > dotdot) {
+                o->n--;
+                while (o->n > dotdot && o->d[o->n] != '/') o->n--;
+            } else if (!rooted) {
+                if (o->n > 0) zb_putc(o, '/');
+                zb_putc(o, '.'); zb_putc(o, '.'); dotdot = o->n;
+            }
+        } else {
+            if ((rooted && o->n != 1) || (!rooted && o->n != 0)) zb_putc(o, '/');
+            for (; r < n && p[r] != '/'; r++) zb_putc(o, p[r]);
+        }
+    }
+    if (o->n == 0) zb_putc(o, '.');
+}
+static V zpath_ret(ZBuf *b) { V v = zr_str_n(b->d ? b->d : "", b->n); free(b->d); return v; }
+static ZStr *zpath_arg(const char *fn, V *a, int64_t n) {
+    if (n != 1) zthrow("%s expects 1 argument", fn);
+    if (a[0].t != ZSTR) zthrow("%s expects a string", fn);
+    return ZS(a[0]);
+}
+ZB(path_join) {
+    (void)self; ARGC(2, ("path_join expects 2 arguments"));
+    if (a[0].t != ZSTR || a[1].t != ZSTR) zthrow("path_join expects two strings");
+    ZStr *x = ZS(a[0]), *y = ZS(a[1]); ZBuf j = {0}, o = {0};
+    if (x->len == 0 && y->len == 0) return zr_cstr("");
+    if (x->len) { zb_put(&j, x->s, (size_t)x->len); zb_putc(&j, '/'); }
+    zb_put(&j, y->s, (size_t)y->len);
+    zpath_clean(&o, j.d, j.n); free(j.d);
+    return zpath_ret(&o);
+}
+ZB(path_base) {
+    (void)self; ZStr *z = zpath_arg("path_base", a, n);
+    const char *p = z->s; size_t len = (size_t)z->len;
+    if (len == 0) return zr_cstr(".");
+    while (len > 0 && p[len - 1] == '/') len--;
+    if (len == 0) return zr_cstr("/");
+    size_t i = len; while (i > 0 && p[i - 1] != '/') i--;
+    return zr_str_n(p + i, len - i);
+}
+ZB(path_dir) {
+    (void)self; ZStr *z = zpath_arg("path_dir", a, n);
+    size_t i = (size_t)z->len; while (i > 0 && z->s[i - 1] != '/') i--;
+    ZBuf o = {0}; zpath_clean(&o, z->s, i);
+    return zpath_ret(&o);
+}
+ZB(path_ext) {
+    (void)self; ZStr *z = zpath_arg("path_ext", a, n);
+    for (int64_t i = z->len - 1; i >= 0 && z->s[i] != '/'; i--)
+        if (z->s[i] == '.') return zr_str_n(z->s + i, (size_t)(z->len - i));
+    return zr_cstr("");
+}
+/* zmkdir_all : portage de os.MkdirAll (mêmes erreurs « mkdir <chemin>: ... »). */
+static void zmkdir_all(const char *path, size_t len) {
+    char *p = strndup(path, len); struct stat st;
+    if (stat(p, &st) == 0) {
+        if (S_ISDIR(st.st_mode)) { free(p); return; }
+        zthrow("mkdir: mkdir %s: %s", p, zgo_errno(ENOTDIR));
+    }
+    int64_t i = (int64_t)len - 1;
+    while (i >= 0 && p[i] == '/') i--;
+    while (i >= 0 && p[i] != '/') i--;
+    if (i < 0) i = 0;
+    if (i > 0) zmkdir_all(p, (size_t)i);
+    if (mkdir(p, 0755) != 0) {
+        int e = errno;
+        if (lstat(p, &st) == 0 && S_ISDIR(st.st_mode)) { free(p); return; }
+        zthrow("mkdir: mkdir %s: %s", p, zgo_errno(e));
+    }
+    free(p);
+}
+ZB(mkdir) {
+    (void)self; ARGC(1, ("mkdir expects 1 argument (path)"));
+    if (a[0].t != ZSTR) zthrow("mkdir expects a string");
+    zmkdir_all(ZS(a[0])->s, (size_t)ZS(a[0])->len);
+    return ZNIL;
+}
+/* zremove_all : suppression récursive (os.RemoveAll) ; 0 ou errno. */
+static int zremove_all(const char *p) {
+    struct stat st;
+    if (lstat(p, &st) != 0) return errno == ENOENT ? 0 : errno;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(p);
+        if (!d) return errno;
+        struct dirent *e; int rc = 0;
+        while (!rc && (e = readdir(d))) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            size_t k = strlen(p) + strlen(e->d_name) + 2; char *c = malloc(k);
+            snprintf(c, k, "%s/%s", p, e->d_name);
+            rc = zremove_all(c); free(c);
+        }
+        closedir(d);
+        if (rc) return rc;
+        return rmdir(p) == 0 || errno == ENOENT ? 0 : errno;
+    }
+    return unlink(p) == 0 || errno == ENOENT ? 0 : errno;
+}
+ZB(remove) {
+    (void)self; ARGC(1, ("remove expects 1 argument (path)"));
+    if (a[0].t != ZSTR) zthrow("remove expects a string");
+    const char *p = ZS(a[0])->s; size_t len = (size_t)ZS(a[0])->len;
+    if (len == 0) return ZNIL;
+    if ((len == 1 && p[0] == '.') || (len >= 2 && p[len - 1] == '.' && p[len - 2] == '/'))
+        zthrow("remove: RemoveAll %s: invalid argument", p);
+    int e = zremove_all(p);
+    if (e) zthrow("remove: unlinkat %s: %s", p, zgo_errno(e));
+    return ZNIL;
+}
+ZB(date_format) {
+    (void)self; ARGC(2, ("date_format expects 2 arguments (timestamp, format)"));
+    if (a[0].t != ZINT || a[1].t != ZSTR) zthrow("date_format expects an integer and a string");
+    time_t t = (time_t)a[0].u.i; struct tm tm; gmtime_r(&t, &tm);
+    ZStr *f = ZS(a[1]); ZBuf b = {0}; char tmp[32];
+    for (int64_t k = 0; k < f->len; k++) {
+        if (f->s[k] != '%' || k + 1 >= f->len) { zb_putc(&b, f->s[k]); continue; }
+        k++;
+        switch (f->s[k]) {
+        case 'Y': snprintf(tmp, sizeof tmp, "%04lld", (long long)tm.tm_year + 1900); zb_puts(&b, tmp); break;
+        case 'm': snprintf(tmp, sizeof tmp, "%02d", tm.tm_mon + 1); zb_puts(&b, tmp); break;
+        case 'd': snprintf(tmp, sizeof tmp, "%02d", tm.tm_mday); zb_puts(&b, tmp); break;
+        case 'H': snprintf(tmp, sizeof tmp, "%02d", tm.tm_hour); zb_puts(&b, tmp); break;
+        case 'M': snprintf(tmp, sizeof tmp, "%02d", tm.tm_min); zb_puts(&b, tmp); break;
+        case 'S': snprintf(tmp, sizeof tmp, "%02d", tm.tm_sec); zb_puts(&b, tmp); break;
+        case '%': zb_putc(&b, '%'); break;
+        default: zb_putc(&b, '%'); zb_putc(&b, f->s[k]); /* directive inconnue : recopiée */
+        }
+    }
+    V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
+}
+ZB(parse_flags) {
+    (void)self; ARGC(1, ("parse_flags expects 1 argument (array)"));
+    if (a[0].t != ZARR) zthrow("parse_flags expects an array of strings");
+    V m = zr_map(), rest = zr_arr(0); ZArr *arr = ZA(a[0]);
+    zmap_put(ZM(m), ZS(zr_cstr("_")), ZNIL);           /* "_" en premier */
+    for (int64_t i = 0; i < arr->len; i++) {
+        V e = arr->items[i];
+        if (e.t != ZSTR) zthrow("parse_flags expects an array of strings");
+        ZStr *s = ZS(e);
+        if (s->len > 2 && s->s[0] == '-' && s->s[1] == '-') {
+            const char *nm = s->s + 2, *eq = memchr(nm, '=', (size_t)(s->len - 2));
+            if (eq) zmap_put(ZM(m), ZS(zr_str_n(nm, (size_t)(eq - nm))), zr_str_n(eq + 1, (size_t)(s->s + s->len - eq - 1)));
+            else zmap_put(ZM(m), ZS(zr_str_n(nm, (size_t)(s->len - 2))), ZTRUE);
+            continue;
+        }
+        rest = zarr_append(rest, e);
+    }
+    zmap_put(ZM(m), ZS(zr_cstr("_")), rest);
+    return m;
+}
+
 /* Table des builtins (valeurs fonction : builtin utilisé comme valeur). */
 static V zbuiltin_value(const char *name, ZFn fn) { V v = zr_func(name, 0, NULL, fn, 0, NULL); ((ZFunc *)v.u.p)->builtin = 1; return v; }
 

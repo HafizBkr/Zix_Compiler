@@ -69,7 +69,9 @@ var b_arity = ["print", -1, "len", 1, "push", 2, "slice", 3, "map", 0, "put", 3,
     "ceil", 1, "round", 1, "pow", 2, "random", 0, "random_int", 1, "now", 0,
     "getenv", 1, "exit", -1, "format", -1, "json_parse", 1, "json_str", 1,
     "exists", 1, "list_dir", 1, "match", 2, "find_all", 2, "http_get", 1,
-    "type_of", 1, "raise", 1, "exec", 1, "date", 1, "sleep", 1];
+    "type_of", 1, "raise", 1, "exec", 1, "date", 1, "sleep", 1,
+    "path_join", 2, "path_base", 1, "path_dir", 1, "path_ext", 1,
+    "mkdir", 1, "remove", 1, "date_format", 2, "parse_flags", 1];
 var bi = 0;
 while bi < len(b_arity) {
     BARITY[b_arity[bi]] = b_arity[bi + 1];

@@ -125,7 +125,7 @@ var programs = []string{
 	"examples/features.zix", "examples/loops.zix", // mathlib.zix : module (importé par scripting.zix)
 	"examples/mini_lexer.zix", "examples/scripting.zix", "examples/script.zix",
 	"examples/selfhost_calc.zix", "examples/showcase.zix",
-	"examples/structs.zix", "examples/vm.zix",
+	"examples/stdlib2.zix", "examples/structs.zix", "examples/vm.zix",
 }
 
 // TestVMParity : la VM produit exactement la sortie de l'interpréteur.

@@ -43,6 +43,8 @@ func New() *Checker {
 			"format": -1, "json_parse": 1, "json_str": 1,
 			"exists": 1, "list_dir": 1, "match": 2, "find_all": 2, "http_get": 1,
 			"type_of": 1, "raise": 1, "exec": 1, "date": 1, "sleep": 1,
+			"path_join": 2, "path_base": 1, "path_dir": 1, "path_ext": 1,
+			"mkdir": 1, "remove": 1, "date_format": 2, "parse_flags": 1,
 		},
 		structs: map[string][]string{},
 		enums:   map[string]map[string]bool{},
