@@ -40,7 +40,7 @@ import (
 // runtimeFS : les sources du runtime des programmes compilés en Go, embarquées
 // dans le binaire zix pour que `zix -build` produise un exécutable autonome.
 //
-//go:embed go.mod ast/*.go object/*.go interp/*.go zrt/*.go
+//go:embed go.mod ast/*.go object/*.go interp/*.go zrt/*.go sched/*.go
 var runtimeFS embed.FS
 
 func main() {

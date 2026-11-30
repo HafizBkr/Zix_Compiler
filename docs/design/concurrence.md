@@ -1,3 +1,5 @@
+> **Implémenté en v1.12** sous forme de builtins (`spawn`, `channel`, `send`, `recv`, `close`, `yield`), avec un ordonnancement coopératif déterministe ; `select`, `chan[T]` typé et le vrai parallélisme restent à faire.
+
 # Concurrence : `spawn` et canaux
 
 ## Proposition

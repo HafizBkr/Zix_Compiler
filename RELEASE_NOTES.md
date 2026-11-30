@@ -1044,3 +1044,8 @@ go run . -drops <fichier.zix>     # trace les libérations (drop)
 - Paquets : `zix get <url>`, `zix.mod`, `import "nom" as m;`.
 - Outils : serveur de langage `zix-lsp` et client VS Code ; documentation en anglais.
 - Plans de conception : génériques/interfaces, concurrence, mémoire sans GC (`docs/design/`).
+
+## v1.12.0
+
+- Interfaces (satisfaction implicite, `implements`) et génériques `[T Contrainte]` : contraintes vérifiées à l'appel, `T` vérifié par le checker.
+- Concurrence : `spawn`, `channel`, `send`, `recv`, `close`, `yield` ; ordonnancement coopératif et déterministe, identique sur les 5 moteurs (coroutines ucontext dans le backend C, GC compris) ; une valeur envoyée à une tâche est déplacée.

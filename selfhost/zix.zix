@@ -190,7 +190,8 @@ for b in ["print", "len", "push", "str", "int", "float", "slice", "map",
     "json_str", "exists", "list_dir", "match", "find_all", "http_get",
     "type_of", "raise", "exec", "date", "sleep", "path_join", "path_base",
     "path_dir", "path_ext", "mkdir", "remove", "date_format", "parse_flags", "type_name",
-    "starts_with", "ends_with", "is_dir", "matches", "json_pretty"] {
+    "starts_with", "ends_with", "is_dir", "matches", "json_pretty",
+    "spawn", "channel", "send", "recv", "close", "yield"] {
     b_code = b_code + 1;
     BUILTINS[b] = b_code;
 }
@@ -809,9 +810,9 @@ func parse_postfix() int {
     }
     return e;
 }
-func parse_list(close) {
+func parse_list(close_tok) {
     var items = [];
-    if at(close) {
+    if at(close_tok) {
         p = p + 1;
         return items;
     }
@@ -820,7 +821,7 @@ func parse_list(close) {
         p = p + 1;
         items = push(items, parse_expr());
     }
-    eat(close);
+    eat(close_tok);
     return items;
 }
 
@@ -1477,6 +1478,24 @@ func make_ref(e, env) {
     return r;
 }
 
+// Appelle une fonction invitée avec des arguments déjà évalués (spawn).
+func guest_apply(fv, argv) {
+    var fnode = fv[1];
+    if len(argv) != nn[fnode] {
+        raise(format("spawn: function expects {} argument(s), got {}", nn[fnode], len(argv)));
+    }
+    var body = nb[fnode];
+    var frame = new_frame(nf[body], fv[2]);
+    var i = 0;
+    while i < len(argv) {
+        frame[i + 1] = argv[i];
+        i = i + 1;
+    }
+    exec_list(nx[body], frame);
+    ctl = 0;
+    ret_val = NULL;
+}
+
 func call(e, env) {
     cur_line = nl[e];
     var callee = na[e];
@@ -1647,6 +1666,25 @@ func call_builtin(e, env) {
         case 68 { return is_dir(av[0]); }
         case 69 { return matches(av[0], av[1]); }
         case 70 { return json_pretty(to_plain(av[0])); }
+        case 71 {
+            if len(av) == 0 || !is_closure(av[0]) { raise("spawn expects a function"); }
+            var fv = av[0];
+            var rest = slice(av, 1, len(av));
+            if len(rest) != nn[fv[1]] {
+                raise(format("spawn: function expects {} argument(s), got {}", nn[fv[1]], len(rest)));
+            }
+            spawn(func() { guest_apply(fv, rest); });
+            return NULL;
+        }
+        case 72 {
+            if len(av) == 0 { return channel(); }
+            if len(av) > 1 { raise("channel expects 0 or 1 argument (capacity)"); }
+            return channel(av[0]);
+        }
+        case 73 { return send(av[0], av[1]); }
+        case 74 { return recv(av[0]); }
+        case 75 { return close(av[0]); }
+        case 76 { return yield(); }
     }
     return NULL;
 }

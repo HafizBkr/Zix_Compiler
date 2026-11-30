@@ -297,6 +297,37 @@ func diviser(a int, b int) int {
 
 ---
 
+### Concurrence : tâches et canaux
+
+`spawn(f, args...)` lance `f(args...)` dans une nouvelle tâche ; les tâches
+communiquent par canaux : `channel()` (rendez-vous) ou `channel(n)` (tampon de
+`n` valeurs), `send(c, v)`, `recv(c)`, `close(c)`, et `yield()` cède la main.
+
+```zix
+func producteur(c, n int) {
+    for k in range(n) { send(c, k * k); }
+    close(c);
+}
+var c = channel();
+spawn(producteur, c, 4);
+var v = recv(c);
+while type_of(v) != "null" {      // recv donne null quand le canal est fermé et vide
+    print(v);
+    v = recv(c);
+}
+```
+
+- **Ordonnancement coopératif et déterministe** : une seule tâche s'exécute à
+  la fois et ne cède la main qu'en se bloquant sur un canal ou par `yield()`.
+  La sortie est la même à chaque exécution et sur les 5 moteurs (pas de vrai
+  parallélisme sur plusieurs cœurs).
+- Comme en Go, le programme s'arrête quand le programme principal se termine.
+- Une valeur envoyée (`send`) ou passée à `spawn` est **déplacée** (ownership).
+- Erreurs : `deadlock: all tasks are blocked` quand plus aucune tâche n'est
+  prête ; une erreur non rattrapée dans une tâche est relancée dans le programme
+  principal là où il attend (`task error: ...`), rattrapable par `try`.
+- Backend C : chaque tâche a une pile de 256 Ko.
+
 ## 11. Modules
 
 ```zix

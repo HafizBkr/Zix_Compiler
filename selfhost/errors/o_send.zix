@@ -1,0 +1,8 @@
+// Ownership : une valeur envoyée à une autre tâche est déplacée.
+var c = channel(1);
+var msg = "bonjour";
+send(c, msg);
+print(msg);
+var t = [1, 2];
+spawn(func(x) { print(x); }, t);
+print(t);

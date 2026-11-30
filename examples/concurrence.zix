@@ -1,0 +1,49 @@
+// Concurrence : tâches (spawn) et canaux, ordonnancement coopératif et
+// déterministe (même sortie à chaque exécution, sur chaque moteur).
+
+// Producteur / consommateur sur un canal sans tampon (rendez-vous).
+func producteur(c, n int) {
+    for k in range(n) {
+        send(c, k * k);
+    }
+    close(c);
+}
+var c = channel();
+spawn(producteur, c, 4);
+var recu = [];
+var v = recv(c);
+while type_of(v) != "null" {
+    recu = push(recu, v);
+    v = recv(c);
+}
+print("reçu:", recu);
+
+// Plusieurs travailleurs, résultats rassemblés sur un canal avec tampon.
+var resultats = channel(10);
+for id in [1, 2, 3] {
+    spawn(func(n int) {
+        yield();                      // laisse travailler les autres
+        send(resultats, format("travailleur {} : {}", n, n * 10));
+    }, id);
+}
+for k in range(3) { print(recv(resultats)); }
+
+// Une erreur dans une tâche est transmise à main.
+var fin = channel();
+spawn(func() {
+    var t = [1];
+    print(t[5]);
+});
+try {
+    recv(fin);
+} catch e {
+    print("erreur:", e);
+}
+
+// Plus aucune tâche prête : blocage détecté.
+try {
+    recv(channel());
+} catch e {
+    print("erreur:", e);
+}
+print(type_of(fin), fin);

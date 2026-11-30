@@ -300,6 +300,36 @@ func divide(a int, b int) int {
 
 ---
 
+### Concurrency: tasks and channels
+
+`spawn(f, args...)` runs `f(args...)` in a new task; tasks communicate through
+channels: `channel()` (rendezvous) or `channel(n)` (buffer of `n` values),
+`send(c, v)`, `recv(c)`, `close(c)`, and `yield()` gives way to other tasks.
+
+```zix
+func producer(c, n int) {
+    for k in range(n) { send(c, k * k); }
+    close(c);
+}
+var c = channel();
+spawn(producer, c, 4);
+var v = recv(c);
+while type_of(v) != "null" {      // recv returns null once the channel is closed and empty
+    print(v);
+    v = recv(c);
+}
+```
+
+- **Cooperative, deterministic scheduling**: one task runs at a time and only
+  gives way when it blocks on a channel or calls `yield()`. The output is the
+  same on every run and on all 5 engines (no true multi-core parallelism).
+- As in Go, the program stops when the main program finishes.
+- A value sent (`send`) or passed to `spawn` is **moved** (ownership).
+- Errors: `deadlock: all tasks are blocked` when no task is ready; an uncaught
+  error in a task is re-raised in the main program where it waits
+  (`task error: ...`), catchable with `try`.
+- C backend: each task has a 256 KB stack.
+
 ## 11. Modules
 
 ```zix

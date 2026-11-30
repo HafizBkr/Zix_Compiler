@@ -14,6 +14,7 @@ import (
 
 	"hafizbkrcompiler/interp"
 	"hafizbkrcompiler/object"
+	"hafizbkrcompiler/sched"
 )
 
 // Line est la ligne source en cours d'exécution (même rôle que la ligne
@@ -366,9 +367,35 @@ func goTrace() string {
 
 // Run exécute le programme principal : une erreur non rattrapée est affichée
 // comme le fait l'interpréteur, avec le code de sortie 1.
+// callInTask exécute fn(args) pour spawn ; une erreur Zix devient une valeur
+// erreur (transmise à main par l'ordonnanceur).
+func callInTask(fn object.Object, args []object.Object) (res object.Object) {
+	defer func() {
+		if r := recover(); r != nil {
+			e, ok := r.(ZError)
+			if !ok {
+				panic(r)
+			}
+			res = &object.Error{Message: e.Msg}
+		}
+	}()
+	Call(Line, "spawn", fn, args...)
+	return NULL
+}
+
+func init() {
+	// La ligne courante est propre à chaque tâche.
+	sched.Register(sched.Hook{
+		Save:    func() any { return Line },
+		Restore: func(v any) { Line = v.(int) },
+		Init:    func() { Line = 0 },
+	})
+}
+
 func Run(main func()) {
 	host.Args = os.Args[1:]
 	host.ExitFunc = Exit
+	host.Caller = callInTask
 	defer func() {
 		if r := recover(); r != nil {
 			e, ok := r.(ZError)

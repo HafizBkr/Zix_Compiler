@@ -85,7 +85,7 @@ type VM struct {
 	host     *interp.Interpreter // fournit la bibliothèque standard
 	builtins []*object.Builtin   // cache : indice de constante -> builtin
 
-	out strings.Builder
+	out *strings.Builder // partagée avec les VM des tâches (spawn)
 
 	// Args : arguments passés au script (builtin cli_args).
 	Args []string
@@ -113,9 +113,33 @@ func New(bc *compiler.Bytecode) *VM {
 		framesIndex: 1,
 		host:        interp.New(),
 		builtins:    make([]*object.Builtin, len(bc.Constants)),
+		out:         &strings.Builder{},
 	}
 	vm.host.ExitFunc = vm.exit
+	vm.host.Caller = vm.callInTask
 	return vm
+}
+
+// callInTask exécute fn(args) pour spawn, dans une VM propre à la tâche
+// (pile et frames à elle ; globales, builtins et sortie partagés).
+func (vm *VM) callInTask(fn object.Object, args []object.Object) object.Object {
+	n := len(args)
+	starter := &object.CompiledFunction{Instructions: code.Make(code.OpCall, n), Name: "spawn"}
+	frames := make([]*frame, maxFrames)
+	frames[0] = &frame{fn: starter, ip: -1}
+	t := &VM{
+		constants: vm.constants, globalNames: vm.globalNames, globals: vm.globals,
+		stack: make([]object.Object, stackSize), frames: frames, framesIndex: 1,
+		host: vm.host, builtins: vm.builtins, out: vm.out, Args: vm.Args,
+		ExitFunc: vm.ExitFunc, BeforeExit: vm.BeforeExit,
+	}
+	t.stack[0] = fn
+	copy(t.stack[1:], args)
+	t.sp = n + 1
+	if err := t.Run(); err != nil {
+		return &object.Error{Message: err.Error()}
+	}
+	return Null
 }
 
 // Output renvoie tout ce qui a été imprimé.

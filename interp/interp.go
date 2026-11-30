@@ -24,6 +24,7 @@ import (
 
 	"hafizbkrcompiler/ast"
 	"hafizbkrcompiler/object"
+	"hafizbkrcompiler/sched"
 )
 
 // Singletons : évite d'allouer à chaque littéral booléen / null.
@@ -88,11 +89,15 @@ type Interpreter struct {
 	// pas revenir (les tests l'utilisent pour arrêter proprement le programme,
 	// la sortie restant dans le tampon).
 	ExitFunc func(code int)
+	// Caller (optionnel) appelle une valeur fonction propre au moteur (VM,
+	// runtime Go) : utilisé par spawn.
+	Caller func(fn object.Object, args []object.Object) object.Object
 }
 
 // New crée un interpréteur. La sortie de `print` est capturée dans un buffer
 // récupérable via Output(), ce qui rend l'exécution testable.
 func New() *Interpreter {
+	sched.Reset() // nouveau programme : seule la tâche main existe
 	i := &Interpreter{
 		out:     &strings.Builder{},
 		structs: map[string][]string{},
@@ -175,6 +180,12 @@ func New() *Interpreter {
 		"date_format": {Name: "date_format", Fn: builtinDateFormat},
 		"parse_flags": {Name: "parse_flags", Fn: builtinParseFlags},
 		"type_name":   {Name: "type_name", Fn: builtinTypeName},
+		"spawn":       {Name: "spawn", Fn: i.builtinSpawn},
+		"channel":     {Name: "channel", Fn: builtinChannel},
+		"send":        {Name: "send", Fn: builtinSend},
+		"recv":        {Name: "recv", Fn: builtinRecv},
+		"close":       {Name: "close", Fn: builtinClose},
+		"yield":       {Name: "yield", Fn: builtinYield},
 		"starts_with": {Name: "starts_with", Fn: builtinStartsWith},
 		"ends_with":   {Name: "ends_with", Fn: builtinEndsWith},
 		"is_dir":      {Name: "is_dir", Fn: builtinIsDir},
@@ -1053,6 +1064,8 @@ func builtinTypeOf(args ...object.Object) object.Object {
 	case *object.Function, *object.Builtin, *object.CompiledFunction, *object.Closure,
 		*object.NativeFunction:
 		name = "func"
+	case *sched.Chan:
+		name = "chan"
 	}
 	return &object.String{Value: name}
 }
@@ -1071,6 +1084,150 @@ func StripLine(msg string) string {
 		return msg[k+2:]
 	}
 	return msg
+}
+
+// --- concurrence (voir le paquet sched) ---------------------------------------
+
+func init() {
+	// Ligne courante et pile d'appels sont propres à chaque tâche.
+	sched.Register(sched.Hook{
+		Save: func() any { return [2]any{curLine, callStack} },
+		Restore: func(v any) {
+			st := v.([2]any)
+			curLine, callStack = st[0].(int), st[1].([]callFrame)
+		},
+		Init: func() { callStack = nil },
+	})
+}
+
+// schedErr convertit une erreur de l'ordonnanceur en erreur Zix.
+func schedErr(err error) object.Object { return newError("%s", err.Error()) }
+
+// CallValue appelle une valeur fonction (spawn) ; Caller (VM, runtime Go)
+// prend en charge les fonctions que l'interpréteur ne connaît pas.
+func (i *Interpreter) CallValue(fn object.Object, args []object.Object) object.Object {
+	if f, ok := fn.(*object.Function); ok {
+		if len(args) != len(f.Parameters) {
+			return newError("spawn: function expects %d argument(s), got %d", len(f.Parameters), len(args))
+		}
+		local := object.NewEnclosed(f.Env)
+		for k, p := range f.Parameters {
+			local.Set(p, args[k])
+		}
+		res := i.execScope(f.Body.Statements, local)
+		if rv, ok := res.(*object.ReturnValue); ok {
+			return rv.Value
+		}
+		return res
+	}
+	if i.Caller != nil {
+		return i.Caller(fn, args)
+	}
+	return newError("spawn expects a function")
+}
+
+// spawn(f, args...) : lance f(args...) dans une nouvelle tâche.
+func (i *Interpreter) builtinSpawn(args ...object.Object) object.Object {
+	if len(args) < 1 {
+		return newError("spawn expects a function")
+	}
+	fn, rest := args[0], append([]object.Object(nil), args[1:]...)
+	want := -1
+	switch f := fn.(type) {
+	case *object.Function:
+		want = len(f.Parameters)
+	case *object.Closure:
+		want = f.Fn.NumParams
+	case *object.CompiledFunction:
+		want = f.NumParams
+	case *object.NativeFunction:
+		want = len(f.Params)
+	default:
+		return newError("spawn expects a function")
+	}
+	if want != len(rest) {
+		return newError("spawn: function expects %d argument(s), got %d", want, len(rest))
+	}
+	sched.Spawn(func() error {
+		if e, ok := i.CallValue(fn, rest).(*object.Error); ok {
+			return sched.Failure{Msg: StripLine(e.Message)}
+		}
+		return nil
+	})
+	return NULL
+}
+
+func builtinChannel(args ...object.Object) object.Object {
+	if len(args) > 1 {
+		return newError("channel expects 0 or 1 argument (capacity)")
+	}
+	capacity := 0
+	if len(args) == 1 {
+		n, ok := args[0].(*object.Integer)
+		if !ok || n.Value < 0 {
+			return newError("channel capacity must be a non-negative integer")
+		}
+		capacity = int(n.Value)
+	}
+	return sched.NewChan(capacity)
+}
+
+func chanArg(name string, args []object.Object, n int) (*sched.Chan, object.Object) {
+	if len(args) != n {
+		return nil, newError("%s expects %d argument(s), got %d", name, n, len(args))
+	}
+	c, ok := args[0].(*sched.Chan)
+	if !ok {
+		return nil, newError("%s expects a channel", name)
+	}
+	return c, nil
+}
+
+func builtinSend(args ...object.Object) object.Object {
+	c, err := chanArg("send", args, 2)
+	if err != nil {
+		return err
+	}
+	if e := sched.Send(c, args[1]); e != nil {
+		return schedErr(e)
+	}
+	return NULL
+}
+
+func builtinRecv(args ...object.Object) object.Object {
+	c, err := chanArg("recv", args, 1)
+	if err != nil {
+		return err
+	}
+	v, e := sched.Recv(c)
+	if e != nil {
+		return schedErr(e)
+	}
+	if v == nil {
+		return NULL
+	}
+	return v
+}
+
+func builtinClose(args ...object.Object) object.Object {
+	c, err := chanArg("close", args, 1)
+	if err != nil {
+		return err
+	}
+	if e := sched.Close(c); e != nil {
+		return schedErr(e)
+	}
+	return NULL
+}
+
+func builtinYield(args ...object.Object) object.Object {
+	if len(args) != 0 {
+		return newError("yield expects 0 argument(s), got %d", len(args))
+	}
+	if e := sched.Yield(); e != nil {
+		return schedErr(e)
+	}
+	return NULL
 }
 
 // builtinTypeName : nom du struct d'une valeur structure, sinon comme type_of
