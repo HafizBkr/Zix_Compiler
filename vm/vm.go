@@ -171,6 +171,13 @@ func isErrorObj(o object.Object) bool { _, ok := o.(*object.Error); return ok }
 // Output renvoie tout ce qui a été imprimé.
 func (vm *VM) Output() string { return vm.out.String() }
 
+// TakeOutput renvoie la sortie accumulée et la réinitialise.
+func (vm *VM) TakeOutput() string {
+	s := vm.out.String()
+	vm.out.Reset()
+	return s
+}
+
 // exit termine le programme (builtin exit) en vidant d'abord la sortie.
 func (vm *VM) exit(code int) {
 	if vm.ExitFunc != nil {

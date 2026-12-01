@@ -422,6 +422,7 @@ func Run(main func()) {
 	host.ExitFunc = Exit
 	host.Caller = callInTask
 	host.ParallelCaller = func() func(object.Object, []object.Object) object.Object { return callParallel }
+	interp.BeforeInput = func() { out.Flush() } // question affichée avant la lecture
 	defer func() {
 		if r := recover(); r != nil {
 			e, ok := r.(ZError)
