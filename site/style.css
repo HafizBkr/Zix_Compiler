@@ -209,3 +209,5 @@ html[data-lang="fr"] [data-l="en"], html[data-lang="en"] [data-l="fr"] { display
 .lang-switch button + button { border-left: 1px solid var(--line); }
 .lang-switch button.on { background: var(--accent); color: var(--accent-ink); }
 .lang-switch button:not(.on):hover { color: var(--text); }
+
+.bench-hl { display: inline-block; margin: 6px 0 4px; padding: 10px 14px; border: 1px solid var(--line); border-left: 4px solid var(--accent, #4f6bed); border-radius: var(--radius); background: var(--panel); font-size: 15px; }
