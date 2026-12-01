@@ -1,0 +1,7 @@
+func w(n int) int {
+    while n / 2 > 0 { n = n / 2; }
+    return n;
+}
+print(w(1000));
+var b = 0;
+print(w(1) % b);

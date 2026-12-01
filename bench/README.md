@@ -15,7 +15,7 @@ Linux x86-64, gcc 13 `-O2`, meilleur temps sur 3, pic RSS.
 | Moteur | fib(35) | `while` 100 M tours |
 |---|---|---|
 | `zix -build -c` | 0,01 s (1,5 Mo) | 0,06 s (1,6 Mo) |
-| `zix -build` (Go) | 0,04 s (1,9 Mo) | 2,98 s (13 Mo) |
+| `zix -build` (Go) | 0,04 s (1,9 Mo) | 0,06 s (1,8 Mo) |
 | `zix -vm` | 1,24 s (8 Mo) | 0,78 s / 10 M tours (16 Mo) |
 | `zix` (interpréteur) | 2,47 s (8 Mo) | 1,21 s / 10 M tours (13 Mo) |
 | C `-O2` | 0,01 s (1,5 Mo) | 0,07 s (1,5 Mo) |
@@ -23,10 +23,13 @@ Linux x86-64, gcc 13 `-O2`, meilleur temps sur 3, pic RSS.
 | Go | 0,04 s (1,6 Mo) | |
 
 fib(40), 331 M appels : Zix `-build -c` 0,10 s · C 0,10 s · Rust 0,17 s · Go 0,30 s ·
-Zix `-build` 0,38 s. Boucle 100 M : Zix `-build -c` 0,05 s · C 0,06 s · Rust 0,06 s · Go 0,05 s.
+Zix `-build` 0,37 s. Boucle 100 M : Zix `-build -c` 0,05 s · C 0,06 s · Rust 0,06 s · Go 0,05 s ·
+Zix `-build` 0,06 s.
 
-À corriger : `for i in range(0, 100000000)` compilé via Go matérialise le
-tableau (7,4 s, 4,6 Go) ; via C la boucle est native (0,07 s).
+Corrigé : le mode typé du backend Go accepte `/`, `%` (division par zéro
+vérifiée, même message et même pile que l'interpréteur) et `for i in range(…)`
+(boucle compteur). La boucle `while` passe de 2,98 s à 0,06 s ; la boucle
+`range` de 7,4 s et 4,6 Go à 0,08 s et 1,8 Mo.
 
 ## Résultats de référence (historique, interpréteur seul)
 

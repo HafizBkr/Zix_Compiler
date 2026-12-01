@@ -73,9 +73,11 @@
 			<tr><td>C <code>gcc -O2</code></td><td>0,10 s (1,5 Mo)</td><td>0,06 s (1,5 Mo)</td></tr>
 			<tr><td>Rust <code>-O</code></td><td>0,17 s (2,0 Mo)</td><td>0,06 s (1,9 Mo)</td></tr>
 			<tr><td>Go</td><td>0,30 s (1,8 Mo)</td><td>0,05 s (1,9 Mo)</td></tr>
-			<tr class="zix"><td><b>Zix</b> <code>-build</code> <span data-en="(via Go)">(via Go)</span></td><td>0,38 s (1,7 Mo)</td><td>3,0 s (13 Mo)</td></tr>
+			<tr class="zix"><td><b>Zix</b> <code>-build</code> <span data-en="(via Go)">(via Go)</span></td><td>0,37 s (1,7 Mo)</td><td>0,06 s (1,8 Mo)</td></tr>
 		</tbody>
 	</table>
+	<p data-l="fr">Compilé en C, Zix tient le rythme du C ; compilé via Go, celui de Go.</p>
+	<p data-l="en">Compiled to C, Zix keeps pace with C; compiled via Go, with Go.</p>
 	<p data-l="fr">Sans compilation, sur fib(35) (30 M appels) : machine virtuelle <code>zix -vm</code> 1,2 s, interpréteur <code>zix</code> 2,5 s, 8 Mo de mémoire.</p>
 	<p data-l="en">Without compiling, on fib(35) (30 M calls): virtual machine <code>zix -vm</code> 1.2 s, interpreter <code>zix</code> 2.5 s, 8 MB of memory.</p>
 

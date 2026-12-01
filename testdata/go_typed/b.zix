@@ -1,0 +1,7 @@
+var i = 5;
+var t = 0;
+while i > 0 {
+    i = i - 1;
+    t = t + 100 / i;
+}
+print(t);

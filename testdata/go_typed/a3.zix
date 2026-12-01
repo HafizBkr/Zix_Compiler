@@ -1,0 +1,9 @@
+func f(a int, b int) int {
+    if a % b == 0 {
+        return a / b;
+    }
+    return 0;
+}
+func k(x int) int { return f(4, x); }
+print(k(
+  0));

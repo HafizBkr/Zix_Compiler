@@ -1,0 +1,11 @@
+var s = 0;
+for i in range(0, 10) {
+    if i == 3 { continue; }
+    if i == 8 { break; }
+    i = i * 100;
+    s = s + i;
+}
+for j in range(4) {
+    for i in range(j, 3) { s = s + i; }
+}
+print(s);
