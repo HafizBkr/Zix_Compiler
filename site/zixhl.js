@@ -12,7 +12,7 @@
 		"ord", "chr", "sqrt", "floor", "ceil", "round", "pow", "random", "random_int", "now", "getenv",
 		"exit", "format", "json_parse", "json_str", "json_pretty", "exists", "list_dir", "match",
 		"find_all", "matches", "http_get", "type_of", "type_name", "spawn", "channel", "send", "recv",
-		"close", "yield", "select", "parallel_map", "clone", "starts_with", "ends_with", "is_dir",
+		"close", "yield", "select", "parallel_map", "clone", "try_int", "try_float", "starts_with", "ends_with", "is_dir",
 		"exec", "date", "date_format", "sleep", "raise", "path_join", "path_base", "path_dir",
 		"path_ext", "mkdir", "remove", "parse_flags", "implements"]);
 

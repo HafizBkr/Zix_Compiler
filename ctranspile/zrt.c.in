@@ -1951,6 +1951,24 @@ ZB(date_format) {
     }
     V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
 }
+/* try_int / try_float : [true, valeur] ou [false, message], sans erreur. */
+static V ztry_conv(ZFn conv, V *a, int64_t n) {
+    ZHandler h; h.prev = zh_top; h.frame = zframe_top; h.fn = zframe_top ? zframe_top->n : 0;
+    int sd = zstk_n;
+    zh_top = &h;
+    V r = zr_arr(2);
+    if (setjmp(h.jb) == 0) {
+        V v = conv(NULL, a, n);
+        zh_top = h.prev;
+        ZA(r)->items[0] = ZTRUE; ZA(r)->items[1] = v;
+    } else {                               /* le gestionnaire a été retiré par zthrow */
+        zstk_n = sd;
+        ZA(r)->items[0] = ZFALSE; ZA(r)->items[1] = zr_own(zerr_msg);
+    }
+    return r;
+}
+ZB(try_int) { (void)self; ARGC(1, ("try_int expects 1 argument(s), got %lld", (long long)n)); return ztry_conv(zbi_int, a, n); }
+ZB(try_float) { (void)self; ARGC(1, ("try_float expects 1 argument(s), got %lld", (long long)n)); return ztry_conv(zbi_float, a, n); }
 ZB(parse_flags) {
     (void)self; ARGC(1, ("parse_flags expects 1 argument (array)"));
     if (a[0].t != ZARR) zthrow("parse_flags expects an array of strings");

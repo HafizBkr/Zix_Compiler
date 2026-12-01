@@ -302,7 +302,7 @@ for b in ["print", "len", "push", "str", "int", "float", "slice", "map",
     "type_of", "raise", "exec", "date", "sleep", "path_join", "path_base",
     "path_dir", "path_ext", "mkdir", "remove", "date_format", "parse_flags", "type_name",
     "starts_with", "ends_with", "is_dir", "matches", "json_pretty",
-    "spawn", "channel", "send", "recv", "close", "yield", "select", "parallel_map", "clone"] {
+    "spawn", "channel", "send", "recv", "close", "yield", "select", "parallel_map", "clone", "try_int", "try_float"] {
     b_code = b_code + 1;
     BUILTINS[b] = b_code;
 }
@@ -474,7 +474,7 @@ var PRE_HOOK = NULL;
 var PENDING = [];                  // emprunts d'éléments (ref t[i]) de l'instruction en cours
 var BORROW_N = 0;                  // compteur des variables __refN, par fichier
 var PARSE_TAKE = map();            // places retirées sans copie (ref t[i]) : voir oc_own
-var STRUCT_FIELDS = map();         // struct -> champs (motifs de match), par fichier
+var STRUCT_FIELDS = map();         // struct -> champs (motifs de match), tout le programme
 var ENUM_OF = map();               // variante d'un enum à données -> l'enum
 var ENUM_VARIANTS = map();         // enum à données -> variantes
 var MATCH_N = 0;                   // valeurs temporaires de match, par fichier
@@ -815,6 +815,69 @@ func inject_src(src, line) {
     tk_line = nl2;
 }
 
+// Pré-balayage des déclarations struct / enum du fichier (comme
+// parser.ScanDecls) : un match peut précéder la déclaration de son enum.
+func scan_names(j, close_tok) {          // [noms, position de la fermeture]
+    var out = [];
+    var depth = 0;
+    var k = j;
+    while k < len(tk_kind) && tk_kind[k] != "eof" {
+        var v = tk_val[k];
+        if tk_kind[k] == "op" && (v == "{" || v == "(" || v == "[") { depth = depth + 1; }
+        else if tk_kind[k] == "op" && (v == "}" || v == ")" || v == "]") {
+            if depth == 0 { return [out, k]; }
+            depth = depth - 1;
+        } else if tk_kind[k] == "id" && depth == 0 && (k == j || (tk_kind[k - 1] == "op" && tk_val[k - 1] == ",")) {
+            out = push(out, v);
+        }
+        k = k + 1;
+    }
+    return [out, k];
+}
+func scan_decls(start) {
+    var i = start;
+    while i + 2 < len(tk_kind) && tk_kind[i] != "eof" {
+        if tk_kind[i] == "kw" && (tk_val[i] == "struct" || tk_val[i] == "enum") && tk_kind[i + 1] == "id" &&
+            tk_kind[i + 2] == "op" && tk_val[i + 2] == "{" {
+            var name = tk_val[i + 1];
+            if tk_val[i] == "struct" {
+                if !has(STRUCT_FIELDS, name) { STRUCT_FIELDS[name] = scan_names(i + 3, "}")[0]; }
+            } else {
+                var members = [];
+                var fields = map();
+                var data = false;
+                var depth = 0;
+                var k = i + 3;
+                while k < len(tk_kind) && tk_kind[k] != "eof" {
+                    var v = tk_val[k];
+                    var isop = tk_kind[k] == "op";
+                    if isop && v == "}" && depth == 0 { break; }
+                    if isop && (v == "(" || v == "[" || v == "{") { depth = depth + 1; }
+                    else if isop && (v == ")" || v == "]" || v == "}") { depth = depth - 1; }
+                    else if tk_kind[k] == "id" && depth == 0 && (k == i + 3 || (tk_kind[k - 1] == "op" && tk_val[k - 1] == ",")) {
+                        members = push(members, v);
+                        fields[v] = [];
+                        if tk_kind[k + 1] == "op" && tk_val[k + 1] == "(" {
+                            data = true;
+                            fields[v] = scan_names(k + 2, ")")[0];
+                        }
+                    }
+                    k = k + 1;
+                }
+                if data && !has(ENUM_VARIANTS, name) {
+                    ENUM_VARIANTS[name] = clone(members);
+                    for m in members {
+                        ENUM_OF[m] = name;
+                        STRUCT_NAMES[m] = true;
+                        if !has(STRUCT_FIELDS, m) { STRUCT_FIELDS[m] = fields[m]; }
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+}
+
 // Prélude Option / Result (comme le parseur hôte) : ajouté une fois par
 // programme, devant le premier fichier qui en utilise un nom.
 var PRELUDE_DONE = false;
@@ -828,8 +891,8 @@ var PRELUDE_FUNCS = [
     ["is_none", "func is_none(x) bool { return type_name(x) == \"None\"; } "],
     ["is_ok", "func is_ok(x) bool { return type_name(x) == \"Ok\"; } "],
     ["is_err", "func is_err(x) bool { return type_name(x) == \"Err\"; } "],
-    ["parse_int", "func parse_int(s) { try { return Ok(int(s)); } catch e { return Err(e); } } "],
-    ["parse_float", "func parse_float(s) { try { return Ok(float(s)); } catch e { return Err(e); } } "],
+    ["parse_int", "func parse_int(s) { var r = try_int(s); if r[0] { return Ok(r[1]); } return Err(r[1]); } "],
+    ["parse_float", "func parse_float(s) { var r = try_float(s); if r[0] { return Ok(r[1]); } return Err(r[1]); } "],
     ["lookup", "func lookup(m, k) { if has(m, k) { return Some(m[k]); } return None; } "]];
 func prelude_source(declared) {
     for n in ["Option", "Some", "None", "Result", "Ok", "Err"] { if has(declared, n) { return ""; } }
@@ -1606,6 +1669,7 @@ func parse_file(path, alias) {
     var saved_p = p;
     var saved_dir = cur_dir;
     p = start;
+    scan_decls(start);                     // match avant la déclaration de l'enum
     maybe_prelude(start);
     cur_dir = dirname(path);
     var saved_methods = METHODS;
@@ -1613,12 +1677,9 @@ func parse_file(path, alias) {
     var saved_ifaces = IFACES;
     var saved_wrappers = WRAPPERS;
     WRAPPERS = map();
-    var saved_match = [MATCH_N, STRUCT_FIELDS, ENUM_OF, ENUM_VARIANTS, BORROW_N];   // propres au fichier
+    var saved_match = [MATCH_N, BORROW_N];   // compteurs propres au fichier
     MATCH_N = 0;
     BORROW_N = 0;
-    STRUCT_FIELDS = map();
-    ENUM_OF = map();
-    ENUM_VARIANTS = map();
     PF_DEPTH = PF_DEPTH + 1;
     METHODS = map();
     METHOD_NAMES = [];
@@ -1656,10 +1717,7 @@ func parse_file(path, alias) {
     IFACES = saved_ifaces;
     WRAPPERS = saved_wrappers;
     MATCH_N = saved_match[0];
-    STRUCT_FIELDS = saved_match[1];
-    ENUM_OF = saved_match[2];
-    ENUM_VARIANTS = saved_match[3];
-    BORROW_N = saved_match[4];
+    BORROW_N = saved_match[1];
     PF_DEPTH = PF_DEPTH - 1;
     p = saved_p;
     cur_dir = saved_dir;
@@ -2166,6 +2224,21 @@ func guest_parallel_map(av) {
 }
 
 // clone : copie profonde d'une valeur invitée (closures et canaux partagés).
+// try_int / try_float : [true, valeur] ou [false, message], sans erreur.
+func guest_try(av, as_int) {
+    if len(av) != 1 {
+        var fname = "try_float";
+        if as_int { fname = "try_int"; }
+        raise(fname + " expects 1 argument(s), got " + str(len(av)));
+    }
+    try {
+        if as_int { return [true, int(av[0])]; }
+        return [true, float(av[0])];
+    } catch e {
+        return [false, e];
+    }
+}
+
 func guest_clone(v) {
     var t = type_of(v);
     if t == "array" {
@@ -2435,6 +2508,8 @@ func call_builtin(e, env) {
         case 77 { return select(av[0]); }
         case 78 { return guest_parallel_map(av); }
         case 79 { return guest_clone(av[0]); }
+        case 80 { return guest_try(av, true); }
+        case 81 { return guest_try(av, false); }
     }
     return NULL;
 }

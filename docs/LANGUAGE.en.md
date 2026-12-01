@@ -327,7 +327,7 @@ match Rect(1.0, 5.0) {
 - A case body is a block or a statement; the comma is optional.
 - The compiler rejects a `match` that misses a variant (without `_`), an
   unknown variant, a wrong number of fields, a duplicate case or a case after
-  `_`. The enum must be declared before the `match`.
+  `_`. The enum may be declared further down the file, or imported.
 - `match(text, pattern)` (regular expressions) is still available: it is a
   `match` statement only when the word is not followed by a parenthesis.
 
@@ -482,6 +482,7 @@ print(unwrap_or(parse_int("?"), 0));   // 0
 | Function | Purpose |
 |----------|---------|
 | `parse_int(s)`, `parse_float(s)` | `Ok(number)` or `Err(message)` |
+| `try_int(s)`, `try_float(s)` | `[true, number]` or `[false, message]` (no `try`) |
 | `lookup(m, k)` | `Some(m[k])` or `None` if the key is missing |
 | `unwrap(x)` | the value of `Some` / `Ok`; error on `None` / `Err` |
 | `unwrap_or(x, default)` | the value, or `default` |

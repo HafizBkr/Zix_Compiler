@@ -171,6 +171,7 @@ func (p *Parser) peekPrecedence() int {
 // ParseProgram lit toutes les instructions jusqu'à EOF.
 func (p *Parser) ParseProgram() *ast.Program {
 	p.maybePrelude()
+	p.RegisterDecls(ScanDecls(p.lex.Source())) // match avant la déclaration de l'enum
 	prog := &ast.Program{}
 	for !p.curIs(token.EOF) {
 		prog.Statements = append(prog.Statements, p.parseStatements()...)
@@ -613,6 +614,110 @@ func (p *Parser) parseEnumDeclaration() ast.Statement {
 	return decl
 }
 
+// Decls : structs et enums à données d'un source, connus avant l'analyse
+// (un match peut précéder la déclaration de son enum, ou l'importer).
+type Decls struct {
+	Fields   map[string][]string // struct ou variante -> champs
+	Variants map[string][]string // enum à données -> variantes
+}
+
+// ScanDecls relève les déclarations struct / enum d'un source (jetons seuls).
+func ScanDecls(src string) Decls {
+	d := Decls{Fields: map[string][]string{}, Variants: map[string][]string{}}
+	var toks []token.Token
+	l := lexer.New(src)
+	for t := l.Next(); t.Type != token.EOF; t = l.Next() {
+		toks = append(toks, t)
+	}
+	// names : identifiants de premier niveau entre l'ouvrant j-1 et sa fermeture,
+	// en tête ou après une virgule ; renvoie aussi la position de la fermeture.
+	names := func(j int, close token.Type) ([]string, int) {
+		var out []string
+		depth := 0
+		for k := j; k < len(toks); k++ {
+			switch toks[k].Type {
+			case token.LBRACE, token.LPAREN, token.LBRACKET:
+				depth++
+			case token.RBRACE, token.RPAREN, token.RBRACKET:
+				if depth == 0 {
+					return out, k
+				}
+				depth--
+			case token.IDENT:
+				if depth == 0 && (toks[k-1].Type == token.COMMA || k == j) {
+					out = append(out, toks[k].Literal)
+				}
+			}
+		}
+		return out, len(toks)
+	}
+	for i := 0; i+2 < len(toks); i++ {
+		if toks[i+1].Type != token.IDENT || toks[i+2].Type != token.LBRACE {
+			continue
+		}
+		name := toks[i+1].Literal
+		switch toks[i].Type {
+		case token.STRUCT:
+			d.Fields[name], _ = names(i+3, token.RBRACE)
+		case token.ENUM:
+			var members []string
+			fields := map[string][]string{}
+			data := false
+			depth := 0
+			for k := i + 3; k < len(toks); k++ {
+				t := toks[k]
+				if t.Type == token.RBRACE && depth == 0 {
+					break
+				}
+				if t.Type == token.LPAREN || t.Type == token.LBRACKET || t.Type == token.LBRACE {
+					depth++
+				} else if t.Type == token.RPAREN || t.Type == token.RBRACKET || t.Type == token.RBRACE {
+					depth--
+				} else if t.Type == token.IDENT && depth == 0 && (toks[k-1].Type == token.COMMA || k == i+3) {
+					members = append(members, t.Literal)
+					fields[t.Literal] = nil
+					if k+1 < len(toks) && toks[k+1].Type == token.LPAREN {
+						data = true
+						fields[t.Literal], _ = names(k+2, token.RPAREN)
+					}
+				}
+			}
+			if data {
+				d.Variants[name] = members
+				for _, m := range members {
+					d.Fields[m] = fields[m]
+				}
+			}
+		}
+	}
+	return d
+}
+
+// RegisterDecls fait connaître des structs et des enums (même avant leur
+// déclaration, ou venant d'un autre fichier).
+func (p *Parser) RegisterDecls(d Decls) {
+	if p.fieldsOf == nil {
+		p.fieldsOf = map[string][]string{}
+	}
+	if p.enumOf == nil {
+		p.enumOf, p.variants = map[string]string{}, map[string][]string{}
+	}
+	for n, f := range d.Fields {
+		if _, ok := p.fieldsOf[n]; !ok {
+			p.fieldsOf[n] = f
+		}
+	}
+	for e, ms := range d.Variants {
+		if _, ok := p.variants[e]; !ok {
+			p.variants[e] = ms
+			for _, m := range ms {
+				p.enumOf[m] = e
+				p.structNames[m] = true
+			}
+		}
+	}
+}
+
 // Prélude : Option, Result et leurs fonctions, ajoutés une fois par programme
 // (au premier fichier qui en utilise un nom), en Zix, devant le fichier.
 var preludeNames = map[string]bool{"Some": true, "None": true, "Ok": true, "Err": true,
@@ -627,8 +732,8 @@ var preludeFuncs = [][2]string{
 	{"is_none", `func is_none(x) bool { return type_name(x) == "None"; } `},
 	{"is_ok", `func is_ok(x) bool { return type_name(x) == "Ok"; } `},
 	{"is_err", `func is_err(x) bool { return type_name(x) == "Err"; } `},
-	{"parse_int", `func parse_int(s) { try { return Ok(int(s)); } catch e { return Err(e); } } `},
-	{"parse_float", `func parse_float(s) { try { return Ok(float(s)); } catch e { return Err(e); } } `},
+	{"parse_int", `func parse_int(s) { var r = try_int(s); if r[0] { return Ok(r[1]); } return Err(r[1]); } `},
+	{"parse_float", `func parse_float(s) { var r = try_float(s); if r[0] { return Ok(r[1]); } return Err(r[1]); } `},
 	{"lookup", `func lookup(m, k) { if has(m, k) { return Some(m[k]); } return None; } `},
 }
 

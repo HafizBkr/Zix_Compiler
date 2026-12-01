@@ -329,7 +329,7 @@ match Rect(1.0, 5.0) {
 - Le corps d'un cas est un bloc ou une instruction ; la virgule est facultative.
 - Le compilateur refuse un `match` qui oublie une variante (sans `_`), une
   variante inconnue, un mauvais nombre de champs, un cas en double ou un cas
-  placé après `_`. L'enum doit être déclaré avant le `match`.
+  placé après `_`. L'enum peut être déclaré plus bas dans le fichier, ou importé.
 - `match(texte, motif)` (expressions régulières) reste disponible : c'est une
   instruction `match` seulement quand le mot n'est pas suivi d'une parenthèse.
 
@@ -486,6 +486,7 @@ print(unwrap_or(parse_int("?"), 0));   // 0
 | Fonction | Rôle |
 |----------|------|
 | `parse_int(s)`, `parse_float(s)` | `Ok(nombre)` ou `Err(message)` |
+| `try_int(s)`, `try_float(s)` | `[true, nombre]` ou `[false, message]` (sans `try`) |
 | `lookup(m, k)` | `Some(m[k])` ou `None` si la clé est absente |
 | `unwrap(x)` | la valeur de `Some` / `Ok` ; erreur sur `None` / `Err` |
 | `unwrap_or(x, défaut)` | la valeur, ou `défaut` |

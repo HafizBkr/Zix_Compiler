@@ -1088,3 +1088,4 @@ Changement majeur de sémantique : **propriété unique par défaut**.
 - **Option / Result** : `Some(v)` / `None`, `Ok(v)` / `Err(e)` avec `match`, `unwrap`, `unwrap_or`, `is_some`…, `parse_int`, `parse_float`, `lookup` ; prélude écrit en Zix, ajouté une fois par programme (au premier fichier qui en utilise un nom).
 - Une fonction déclarée deux fois est refusée (« function f is already declared ») : l'interpréteur gardait la seconde, mais les compilations Go et C échouaient.
 - **Emprunts d'éléments et de champs** : `ref t[i]`, `ref mut p.x`, `ref mut t[i].f` (l'élément est retiré sans copie pendant l'instruction puis remis à sa place ; le tableau ne sert pas ailleurs dans la même instruction).
+- `match` avant la déclaration de son enum (ou enum importé) : déclarations relevées avant l'analyse. `parse_int` / `parse_float` n'utilisent plus `try` (nouveaux builtins `try_int` / `try_float`) : plus de cadres de nettoyage dans le binaire C.
