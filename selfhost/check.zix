@@ -1415,14 +1415,14 @@ func oc_own(e) {
             oc_read(e);
             var it = oc_typeof(e);
             if copy_type(it) { return it; }      // élément copiable : pas de copie
-            if !has(OC_TAKE, str(e)) { clone_node(e); }
+            if !has(OC_TAKE, str(e)) && !has(PARSE_TAKE, str(e)) { clone_node(e); }
             return "unknown";
         }
         case 10 {
             oc_read(e);
             var ft = oc_typeof(e);
             if copy_type(ft) { return ft; }      // champ copiable : pas de copie
-            if !has(OC_TAKE, str(e)) { clone_node(e); }
+            if !has(OC_TAKE, str(e)) && !has(PARSE_TAKE, str(e)) { clone_node(e); }
             return "unknown";
         }
         case 14 {

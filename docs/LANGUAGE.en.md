@@ -361,6 +361,23 @@ func clear(a ref mut array) {        // mutable borrow
 }
 ```
 
+
+You can also borrow **an element or a field**:
+
+```zix
+func add(n ref mut int, k int) { n += k; }
+var scores = [10, 20, 30];
+add(ref mut scores[1], 5);           // scores = [10, 25, 30]
+add(ref mut player.score, 3);
+add(ref mut team[0].score, 1);
+```
+
+The element is taken out of the array (without a copy) during the statement,
+then put back. As in Rust, the borrowed array or struct cannot be used
+elsewhere in the same statement (`print(scores, f(ref mut scores[0]))` is
+rejected), the index contains no call, and an element borrow happens in a
+simple statement (`var`, assignment, call, `return`).
+
 ### Deterministic drop
 
 An owned value is **released automatically** at the end of its scope (RAII), in

@@ -58,6 +58,8 @@ type Parser struct {
 	enumOf      map[string]string   // variante d'un enum à données -> l'enum
 	variants    map[string][]string // enum à données -> ses variantes
 	matchN      int                 // compteur des valeurs temporaires de match
+	borrowN     int                 // compteur des emprunts d'éléments (ref t[i])
+	pending     []elemBorrow        // emprunts d'éléments de l'instruction en cours
 	errors      []string
 
 	aliases map[string]bool // alias de modules (`import "x" as m`) : m.nom -> m__nom
@@ -171,9 +173,7 @@ func (p *Parser) ParseProgram() *ast.Program {
 	p.maybePrelude()
 	prog := &ast.Program{}
 	for !p.curIs(token.EOF) {
-		if stmt := p.parseStatement(); stmt != nil {
-			prog.Statements = append(prog.Statements, stmt)
-		}
+		prog.Statements = append(prog.Statements, p.parseStatements()...)
 		p.next()
 	}
 	if len(p.wrappers) > 0 && len(p.errors) == 0 { // enveloppes des génériques contraints
@@ -934,9 +934,7 @@ func (p *Parser) parseBlock() *ast.BlockStatement {
 func (p *Parser) parseBlockBody(block *ast.BlockStatement) *ast.BlockStatement {
 	p.next()
 	for !p.curIs(token.RBRACE) && !p.curIs(token.EOF) {
-		if stmt := p.parseStatement(); stmt != nil {
-			block.Statements = append(block.Statements, stmt)
-		}
+		block.Statements = append(block.Statements, p.parseStatements()...)
 		p.next()
 	}
 	if !p.curIs(token.RBRACE) {
@@ -1029,8 +1027,8 @@ func (p *Parser) parseMatch() ast.Statement {
 		var body []ast.Statement
 		if p.curIs(token.LBRACE) {
 			body = p.parseBlockBody(&ast.BlockStatement{}).Statements
-		} else if st := p.parseStatement(); st != nil {
-			body = []ast.Statement{st}
+		} else {
+			body = p.parseStatements()
 		}
 		if p.peekIs(token.COMMA) {
 			p.next()
@@ -1480,7 +1478,160 @@ func (p *Parser) parseBorrow() ast.Expression {
 	if !p.expectPeek(token.IDENT) {
 		return nil
 	}
-	return &ast.BorrowExpression{Mutable: mutable, Name: p.cur.Literal, Line: line}
+	if !p.peekIs(token.LBRACKET) && !p.peekIs(token.DOT) {
+		return &ast.BorrowExpression{Mutable: mutable, Name: p.cur.Literal, Line: line}
+	}
+	// Emprunt d'un élément ou d'un champ : ref t[i], ref mut p.x, ref t[i].f.
+	// L'instruction devient : var __refN = place (retirée, sans copie) ;
+	// l'instruction avec ref __refN ; place = __refN (voir parseStatements).
+	root := p.cur.Literal
+	var place ast.Expression = &ast.Identifier{Name: root, Line: p.cur.Pos.Line}
+	for place != nil && (p.peekIs(token.LBRACKET) || p.peekIs(token.DOT)) {
+		p.next()
+		if p.curIs(token.LBRACKET) {
+			place = p.parseIndex(place)
+		} else {
+			place = p.parseFieldAccess(place)
+		}
+	}
+	if place == nil {
+		return nil
+	}
+	back := copyPlace(place)
+	if back == nil || p.peekIs(token.LPAREN) {
+		p.errorf("line %d: ref of an element needs a simple place (no call in it)", line)
+		return nil
+	}
+	switch pl := place.(type) {
+	case *ast.IndexExpression:
+		pl.Take = true
+	case *ast.FieldAccess:
+		pl.Take = true
+	}
+	p.borrowN++
+	name := fmt.Sprintf("__ref%d", p.borrowN)
+	p.pending = append(p.pending, elemBorrow{name: name, take: place, back: back, root: root, line: line})
+	return &ast.BorrowExpression{Mutable: mutable, Name: name, Line: line}
+}
+
+// elemBorrow : un emprunt d'élément de l'instruction en cours.
+type elemBorrow struct {
+	name       string
+	take, back ast.Expression
+	root       string
+	line       int
+}
+
+// parseStatements analyse une instruction ; si elle emprunte des éléments
+// (ref t[i]), elle est entourée de leur extraction et de leur remise en place.
+func (p *Parser) parseStatements() []ast.Statement {
+	saved := p.pending
+	p.pending = nil
+	st := p.parseStatement()
+	pend := p.pending
+	p.pending = saved
+	if st == nil {
+		return nil
+	}
+	if len(pend) == 0 {
+		return []ast.Statement{st}
+	}
+	switch st.(type) {
+	case *ast.ExpressionStatement, *ast.VariableDeclaration, *ast.AssignStatement,
+		*ast.FieldAssignStatement, *ast.IndexAssignStatement, *ast.ReturnStatement:
+	default:
+		p.errorf("line %d: ref of an element is only allowed in a var, assignment, return or call statement", pend[0].line)
+		return nil
+	}
+	used := map[string]bool{}
+	stmtNames([]ast.Statement{st}, used)
+	roots := map[string]bool{}
+	for _, b := range pend {
+		if used[b.root] || roots[b.root] {
+			p.errorf("line %d: %s is borrowed by ref in this statement and cannot be used elsewhere in it", b.line, b.root)
+			return nil
+		}
+		roots[b.root] = true
+	}
+	var before, after []ast.Statement
+	for _, b := range pend {
+		before = append(before, &ast.VariableDeclaration{Name: b.name, Value: b.take, Line: b.line})
+		val := &ast.Identifier{Name: b.name, Line: b.line}
+		switch t := b.back.(type) {
+		case *ast.IndexExpression:
+			after = append(after, &ast.IndexAssignStatement{Target: t.Left, Index: t.Index, Value: val, Line: b.line})
+		case *ast.FieldAccess:
+			after = append(after, &ast.FieldAssignStatement{Target: t.Target, Field: t.Field, Value: val, Line: b.line})
+		}
+	}
+	if ret, ok := st.(*ast.ReturnStatement); ok && ret.Value != nil {
+		p.borrowN++
+		tmp := fmt.Sprintf("__ref%d", p.borrowN)
+		before = append(before, &ast.VariableDeclaration{Name: tmp, Value: ret.Value, Line: ret.Line})
+		before = append(before, after...)
+		return append(before, &ast.ReturnStatement{Value: &ast.Identifier{Name: tmp, Line: ret.Line}, Line: ret.Line})
+	}
+	return append(append(before, st), after...)
+}
+
+// stmtNames : noms lus, empruntés ou affectés dans des instructions (comme
+// cap_stmts dans check.zix).
+func stmtNames(list []ast.Statement, acc map[string]bool) {
+	var e func(ast.Expression)
+	e = func(x ast.Expression) {
+		switch n := x.(type) {
+		case *ast.Identifier:
+			acc[n.Name] = true
+		case *ast.BorrowExpression:
+			acc[n.Name] = true
+		case *ast.InfixExpression:
+			e(n.Left)
+			e(n.Right)
+		case *ast.PrefixExpression:
+			e(n.Right)
+		case *ast.IndexExpression:
+			e(n.Left)
+			e(n.Index)
+		case *ast.FieldAccess:
+			e(n.Target)
+		case *ast.CallExpression:
+			for _, a := range n.Arguments {
+				e(a)
+			}
+		case *ast.ArrayLiteral:
+			for _, y := range n.Elements {
+				e(y)
+			}
+		case *ast.StructLiteral:
+			for _, f := range n.Fields {
+				e(f.Value)
+			}
+		case *ast.FunctionLiteral:
+			stmtNames(n.Body.Statements, acc)
+		}
+	}
+	for _, s := range list {
+		switch n := s.(type) {
+		case *ast.VariableDeclaration:
+			e(n.Value)
+		case *ast.AssignStatement:
+			acc[n.Name] = true
+			e(n.Value)
+		case *ast.FieldAssignStatement:
+			e(n.Target)
+			e(n.Value)
+		case *ast.IndexAssignStatement:
+			e(n.Target)
+			e(n.Index)
+			e(n.Value)
+		case *ast.ReturnStatement:
+			if n.Value != nil {
+				e(n.Value)
+			}
+		case *ast.ExpressionStatement:
+			e(n.Expression)
+		}
+	}
 }
 
 func (p *Parser) parseIntegerLiteral() ast.Expression {

@@ -471,6 +471,9 @@ func scan_block() {
 // Instructions à placer en tête du prochain bloc (dans sa portée) : liaisons
 // des champs d'un cas de match.
 var PRE_HOOK = NULL;
+var PENDING = [];                  // emprunts d'éléments (ref t[i]) de l'instruction en cours
+var BORROW_N = 0;                  // compteur des variables __refN, par fichier
+var PARSE_TAKE = map();            // places retirées sans copie (ref t[i]) : voir oc_own
 var STRUCT_FIELDS = map();         // struct -> champs (motifs de match), par fichier
 var ENUM_OF = map();               // variante d'un enum à données -> l'enum
 var ENUM_VARIANTS = map();         // enum à données -> variantes
@@ -519,10 +522,59 @@ func parse_stmts() {
         if tk_kind[p] == "id" && tk_val[p] == "interface" && tk_kind[p + 1] == "id" {
             parse_interface();
         } else {
-            out = push(out, parse_stmt());
+            for s in parse_stmt_spliced() { out = push(out, s); }
         }
     }
     return out;
+}
+
+// Une instruction ; si elle emprunte des éléments (ref t[i]), entourée de
+// leur extraction et de leur remise en place (comme parser.parseStatements).
+func parse_stmt_spliced() {
+    var saved = PENDING;
+    PENDING = [];
+    var st = parse_stmt();
+    var pend = PENDING;
+    PENDING = saved;
+    if len(pend) == 0 { return [st]; }
+    var k = nk[st];
+    if !(k == 22 || k == 20 || k == 21 || k == 23) {
+        perr_at(pend[0][3], "ref of an element is only allowed in a var, assignment, return or call statement");
+    }
+    var used = map();
+    cap_stmts([st], used);
+    var roots = map();
+    for b in pend {
+        if has(used, b[2]) || has(roots, b[2]) {
+            perr_at(b[3], b[2] + " is borrowed by ref in this statement and cannot be used elsewhere in it");
+        }
+        roots[b[2]] = true;
+    }
+    var before = [];
+    var after = [];
+    for b in pend {
+        before = push(before, b[0]);
+        var val = mk_ident(clone(b[4]), b[3]);
+        var wb = node(21, b[1], val, 0, b[3]);
+        after = push(after, wb);
+    }
+    if k == 23 && na[st] >= 0 {
+        BORROW_N = BORROW_N + 1;
+        var tmp = "__ref" + str(BORROW_N);
+        var rvd = node(20, na[st], 0, 0, nl[st]);
+        ns[rvd] = clone(tmp);
+        nv[rvd] = "";
+        bind_decl(rvd, clone(tmp), 0);
+        before = push(before, rvd);
+        for a in after { before = push(before, a); }
+        var rid = mk_ident(clone(tmp), nl[st]);
+        var rnode = node(23, rid, 0, 0, nl[st]);
+        before = push(before, rnode);
+        return before;
+    }
+    before = push(before, st);
+    for a2 in after { before = push(before, a2); }
+    return before;
 }
 
 
@@ -959,7 +1011,7 @@ func parse_arm(binds, sname, fields, aline) int {
         j = j + 1;
     }
     var stmts = hook();
-    stmts = push(stmts, parse_stmt());
+    for s in parse_stmt_spliced() { stmts = push(stmts, s); }
     nx[b] = stmts;
     nf[b] = r_pop();
     return b;
@@ -1315,10 +1367,44 @@ func parse_unary() int {
         var is_mut = 0;
         if at("mut") { is_mut = 1; p = p + 1; }
         var tline = tk_line[p];
-        var target = mk_ident(expect_id(), tline);
-        var r = node(14, target, 0, 0, line);
-        nn[r] = is_mut;
-        return r;
+        var rname = expect_id();
+        if !(at("[") || at(".")) {
+            var target = mk_ident(rname, tline);
+            var r = node(14, target, 0, 0, line);
+            nn[r] = is_mut;
+            return r;
+        }
+        // Emprunt d'un élément ou d'un champ (comme le parseur hôte) :
+        // var __refN = place ; instruction ; place = __refN.
+        var place = mk_ident(clone(rname), tline);
+        while at("[") || at(".") {
+            var pl = tk_line[p];
+            if at("[") {
+                p = p + 1;
+                var idx = parse_expr();
+                eat("]");
+                place = node(9, place, idx, 0, pl);
+            } else {
+                p = p + 1;
+                var fa = node(10, place, 0, 0, pl);
+                ns[fa] = field_name(expect_id());
+                place = fa;
+            }
+        }
+        var back = copy_place(place);
+        if back < 0 || at("(") { perr_at(line, "ref of an element needs a simple place (no call in it)"); }
+        PARSE_TAKE[str(place)] = true;
+        BORROW_N = BORROW_N + 1;
+        var bname = "__ref" + str(BORROW_N);
+        var bvd = node(20, place, 0, 0, line);
+        ns[bvd] = clone(bname);
+        nv[bvd] = "";
+        bind_decl(bvd, clone(bname), 0);
+        PENDING = push(PENDING, [bvd, back, rname, line, bname]);
+        var bt = mk_ident(clone(bname), line);
+        var br = node(14, bt, 0, 0, line);
+        nn[br] = is_mut;
+        return br;
     }
     return parse_postfix();
 }
@@ -1527,8 +1613,9 @@ func parse_file(path, alias) {
     var saved_ifaces = IFACES;
     var saved_wrappers = WRAPPERS;
     WRAPPERS = map();
-    var saved_match = [MATCH_N, STRUCT_FIELDS, ENUM_OF, ENUM_VARIANTS];   // propres au fichier
+    var saved_match = [MATCH_N, STRUCT_FIELDS, ENUM_OF, ENUM_VARIANTS, BORROW_N];   // propres au fichier
     MATCH_N = 0;
+    BORROW_N = 0;
     STRUCT_FIELDS = map();
     ENUM_OF = map();
     ENUM_VARIANTS = map();
@@ -1572,6 +1659,7 @@ func parse_file(path, alias) {
     STRUCT_FIELDS = saved_match[1];
     ENUM_OF = saved_match[2];
     ENUM_VARIANTS = saved_match[3];
+    BORROW_N = saved_match[4];
     PF_DEPTH = PF_DEPTH - 1;
     p = saved_p;
     cur_dir = saved_dir;

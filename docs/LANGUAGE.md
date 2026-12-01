@@ -363,6 +363,22 @@ func vider(a ref mut array) {        // emprunt mutable
 }
 ```
 
+On peut aussi emprunter **un élément ou un champ** :
+
+```zix
+func ajoute(n ref mut int, k int) { n += k; }
+var scores = [10, 20, 30];
+ajoute(ref mut scores[1], 5);        // scores = [10, 25, 30]
+ajoute(ref mut joueur.score, 3);
+ajoute(ref mut equipe[0].score, 1);
+```
+
+L'élément est retiré du tableau (sans copie) pendant l'instruction, puis remis
+à sa place. Comme en Rust, le tableau ou la struct emprunté ne peut pas servir
+ailleurs dans la même instruction (`print(scores, f(ref mut scores[0]))` est
+refusé), l'indice ne contient pas d'appel, et l'emprunt d'un élément se fait
+dans une instruction simple (`var`, affectation, appel, `return`).
+
 ### Drop déterministe
 
 Une valeur possédée est **libérée automatiquement** à la fin de sa portée (RAII),
