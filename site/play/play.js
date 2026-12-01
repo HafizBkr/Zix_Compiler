@@ -57,13 +57,39 @@ print("carrés :", carres);
 		src.style.width = "100%";
 		if (src.scrollWidth > src.clientWidth) src.style.width = src.scrollWidth + 24 + "px";
 	}
+	// Garde le curseur visible dans l'éditeur. Le navigateur s'en charge mal :
+	// il fait défiler avant que render() agrandisse le textarea (la ligne tapée
+	// reste sous le bord) et ignore la gouttière collante qui cache le début
+	// des lignes.
+	const ed = $("editor");
+	const measure = document.createElement("canvas").getContext("2d");
+	function revealCaret() {
+		if (document.activeElement !== src) return;
+		const pos = src.selectionDirection === "backward" ? src.selectionStart : src.selectionEnd;
+		const before = src.value.slice(0, pos);
+		const row = before.split("\n").length - 1;
+		let col = "";
+		for (const ch of before.slice(before.lastIndexOf("\n") + 1)) col += ch === "\t" ? " ".repeat(4 - (col.length % 4)) : ch;
+		const cs = getComputedStyle(src);
+		measure.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+		const lh = parseFloat(cs.lineHeight), pt = parseFloat(cs.paddingTop), pl = parseFloat(cs.paddingLeft);
+		const code = src.parentNode;
+		const top = code.offsetTop + pt + row * lh, bottom = top + lh;
+		const x = code.offsetLeft + pl + measure.measureText(col).width;
+		const g = gutter.offsetWidth;
+		if (row === 0 || top - pt < ed.scrollTop) ed.scrollTop = row === 0 ? 0 : top - pt;
+		else if (bottom + pt > ed.scrollTop + ed.clientHeight) ed.scrollTop = bottom + pt - ed.clientHeight;
+		const m = 3 * measure.measureText("0").width; // marge de quelques caractères
+		if (!col || x - m < ed.scrollLeft + g) ed.scrollLeft = col ? Math.max(0, x - m - g) : 0;
+		else if (x + m > ed.scrollLeft + ed.clientWidth) ed.scrollLeft = x + m - ed.clientWidth;
+	}
 	function setCode(text) {
 		src.value = text;
 		badLines = new Set();
 		render();
 		src.focus();
 		src.setSelectionRange(0, 0);
-		$("editor").scrollTop = 0;
+		ed.scrollTop = ed.scrollLeft = 0;
 	}
 	function goToLine(n) {
 		const lines = src.value.split("\n");
@@ -71,11 +97,13 @@ print("carrés :", carres);
 		for (let i = 0; i < n - 1 && i < lines.length; i++) pos += lines[i].length + 1;
 		src.focus();
 		src.setSelectionRange(pos, pos + (lines[n - 1] || "").length);
-		const ed = $("editor");
 		ed.scrollTop = Math.max(0, (n - 4) * 21);
+		ed.scrollLeft = 0;
 	}
-	src.addEventListener("input", () => { badLines = new Set(); render(); saveLocal(); });
+	src.addEventListener("input", () => { badLines = new Set(); render(); revealCaret(); saveLocal(); });
 	src.addEventListener("keydown", (e) => {
+		if (/^(Arrow|Page|Home|End)/.test(e.key)) setTimeout(revealCaret); // après le défilement natif
+		if (e.isComposing) return;
 		if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
 			e.preventDefault();
 			run();
@@ -93,6 +121,17 @@ print("carrés :", carres);
 			if (/\{\s*$/.test(line)) ind += "    ";
 			e.preventDefault();
 			document.execCommand("insertText", false, "\n" + ind);
+			return;
+		}
+		// « } » en début de ligne indentée : retire un niveau d'indentation.
+		if (e.key === "}" && !e.ctrlKey && !e.metaKey && !e.altKey && src.selectionStart === src.selectionEnd) {
+			const pos = src.selectionStart;
+			const lead = src.value.slice(src.value.lastIndexOf("\n", pos - 1) + 1, pos);
+			if (/^ +$/.test(lead)) {
+				e.preventDefault();
+				src.setSelectionRange(pos - Math.min(4, lead.length), pos);
+				document.execCommand("insertText", false, "}");
+			}
 		}
 	});
 	gutter.addEventListener("click", (e) => {
@@ -139,6 +178,10 @@ print("carrés :", carres);
 		clearTimeout(stopTimer);
 		stopBtn.hidden = true;
 		runBtn.disabled = fmtBtn.disabled = false;
+		// Worker neuf : une minuterie ou une goroutine du programme terminé ne
+		// doit pas se réveiller pendant le suivant.
+		worker.terminate();
+		newWorker();
 		const errText = outOrder.filter((o) => o[0] === 2).map((o) => o[1]).join("");
 		badLines = new Set([...errText.matchAll(/line (\d+)/g)].map((m) => +m[1]));
 		render();
@@ -147,7 +190,7 @@ print("carrés :", carres);
 		timing.textContent = ms != null ? `${code === 0 ? t("terminé", "done") : t("erreur", "error")} ${t("en", "in")} ${ms < 1000 ? Math.round(ms) + " ms" : (ms / 1000).toFixed(2) + " s"}` : "";
 	}
 	function start(args, title) {
-		if (!module || running) return;
+		if (!module || running) return false;
 		if (api.onRun) api.onRun();
 		running = true;
 		outOrder = [];
@@ -156,13 +199,15 @@ print("carrés :", carres);
 		timing.textContent = "";
 		runBtn.disabled = fmtBtn.disabled = true;
 		stopTimer = setTimeout(() => { stopBtn.hidden = false; }, 400);
+		onDone = null;
 		worker.postMessage({ module, args, src: src.value, stdin: $("stdin").value, files: extraFiles });
+		return true;
 	}
 	function run() {
 		const mode = modeSel.value;
 		const titles = { "": t("Sortie", "Output"), "-vm": t("Sortie (machine virtuelle)", "Output (virtual machine)"),
 			"-check": t("Vérification", "Check"), "-c": t("C généré", "Generated C"), "-go": t("Go généré", "Generated Go") };
-		start(mode ? [mode] : [], titles[mode]);
+		if (!start(mode ? [mode] : [], titles[mode])) return;
 		if (mode === "-c" || mode === "-go") {
 			onDone = (code) => {
 				const text = outOrder.map((o) => o[1]).join("");
@@ -180,16 +225,14 @@ print("carrés :", carres);
 	}
 	runBtn.onclick = run;
 	stopBtn.onclick = () => {
-		worker.terminate();
-		newWorker();
-		onDone = null;
+		onDone = null; // finish() remplace le worker arrêté
 		outOrder.push([2, t("\n[arrêté]\n", "\n[stopped]\n")]);
 		showOutput();
 		finish(130);
 		timing.textContent = t("arrêté", "stopped");
 	};
 	fmtBtn.onclick = () => {
-		start(["-fmt"], t("Formatage", "Formatting"));
+		if (!start(["-fmt"], t("Formatage", "Formatting"))) return;
 		onDone = (code) => {
 			const text = outOrder.filter((o) => o[0] === 1).map((o) => o[1]).join("");
 			if (code === 0 && text) {
