@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -53,12 +54,20 @@ func main() {
 	version := flag.String("version", "dev", "version affichée")
 	wasm := flag.String("wasm", "", "zix.wasm construit (GOOS=js GOARCH=wasm)")
 	dist := flag.String("dist", "dist", "dossier des binaires (make dist)")
+	goat := flag.String("goatcounter", "", "code GoatCounter (statistiques de visite, sans cookie) ; vide : aucune")
 	flag.Parse()
 	if *url == "" || *feedback == "" || *wasm == "" {
 		fail(fmt.Errorf("-url, -feedback et -wasm sont obligatoires"))
 	}
 	*url = strings.TrimSuffix(*url, "/")
-	subst := strings.NewReplacer("@SITE_URL@", *url, "@FEEDBACK_URL@", *feedback, "@VERSION@", *version)
+	analytics := ""
+	if *goat != "" {
+		if !regexp.MustCompile(`^[a-z0-9-]+$`).MatchString(*goat) {
+			fail(fmt.Errorf("-goatcounter : code invalide %q", *goat))
+		}
+		analytics = `<script data-goatcounter="https://` + *goat + `.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>`
+	}
+	subst := strings.NewReplacer("@SITE_URL@", *url, "@FEEDBACK_URL@", *feedback, "@VERSION@", *version, "@ANALYTICS@", analytics)
 
 	// Vide le dossier de sortie, sauf .git (dépôt de publication, voir make deploy).
 	if entries, err := os.ReadDir(*out); err == nil {

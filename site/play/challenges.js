@@ -247,7 +247,13 @@
 				${nextAny >= 0 ? `<button class="btn primary next" type="button">${T("Défi suivant", "Next challenge")} →</button>` : `<p>🏆 <b>${T("30/30 : tu as tout relevé !", "30/30: you did them all!")}</b></p>`}</div></div>`;
 			const nb = res.querySelector(".next");
 			if (nb) nb.onclick = () => open(nextAny);
-			if (first) confetti(c.emoji);
+			if (first) {
+				confetti(c.emoji);
+				// Statistiques anonymes (si activées) : défi réussi pour la première fois.
+				if (window.goatcounter && window.goatcounter.count) {
+					try { window.goatcounter.count({ path: "defi-reussi/" + c.id, title: "Défi réussi : " + c[L].who, event: true }); } catch (e) { /* bloqué */ }
+				}
+			}
 			return;
 		}
 		let html;
