@@ -45,7 +45,7 @@
 			<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="${CH.length}" aria-valuenow="${n}"><span style="width:${(100 * n) / CH.length}%"></span></div>
 			<p class="muted small">${n}/${CH.length} ${T("réussis", "completed")}</p></div>`;
 		if (n === CH.length) {
-			html += `<div class="all-done">🏆 ${T("Tous les défis relevés ! Rex est fier de toi. Les autres aussi, mais ils le disent moins fort.", "All challenges completed! Rex is proud of you. So are the others, they just say it more quietly.")}</div>`;
+			html += `<div class="all-done">🏆 ${T("Tous les défis relevés ! Yao est fier de toi. Les autres aussi, mais ils le disent moins fort.", "All challenges completed! Yao is proud of you. So are the others, they just say it more quietly.")}</div>`;
 		}
 		html += `<div class="defis-grid">`;
 		CH.forEach((c, i) => {
