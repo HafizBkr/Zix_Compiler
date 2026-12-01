@@ -409,3 +409,7 @@ vite que sur l'interpréteur.
 
 - Intervalles (`for i in 0..n`), inférence des types de retour.
 - Libération récursive des éléments d'un tableau (drop en profondeur).
+
+## Licence
+
+Zix est distribué sous licence MIT : voir [LICENSE](LICENSE).
