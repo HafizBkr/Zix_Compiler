@@ -18,6 +18,7 @@
 		<a class="on" href="./">Playground</a>
 		<a href="../docs/">Documentation</a>
 		<a href="../#installer" data-en="Install">Installer</a>
+		<a class="gh" href="@REPO_URL@" aria-label="GitHub" title="Code source sur GitHub" data-en-title="Source code on GitHub"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
 	</nav>
 	<div class="spacer"></div>
 	<span id="status" class="status" data-en="Loading Zix…">Chargement de Zix…</span>
@@ -54,8 +55,8 @@
 			</div>
 		</div>
 		<details class="stdin">
-			<summary><span data-l="fr">Entrée du programme (lue par <code>input()</code>)</span><span data-l="en">Program input (read by <code>input()</code>)</span></summary>
-			<textarea id="stdin" spellcheck="false" placeholder="Une ligne par appel à input()" data-en-placeholder="One line per input() call"></textarea>
+			<summary><span data-l="fr">Réponses préremplies pour <code>input()</code> (facultatif)</span><span data-l="en">Prefilled answers for <code>input()</code> (optional)</span></summary>
+			<textarea id="stdin" spellcheck="false" placeholder="Une ligne par appel à input() (sinon le programme te demande)" data-en-placeholder="One line per input() call (otherwise the program asks you)"></textarea>
 		</details>
 	</section>
 	<section class="pane out">
@@ -84,7 +85,7 @@ ZixTour.setup("playground", [
 	{ el: "#run", side: "bottom", title: t("Exécuter", "Run"), text: t("Lance le programme. Raccourci : <kbd>Ctrl</kbd> + <kbd>Entrée</kbd>. Une boucle infinie ? Le bouton « Arrêter » apparaît.", "Runs the program. Shortcut: <kbd>Ctrl</kbd> + <kbd>Enter</kbd>. An infinite loop? The \"Stop\" button shows up.") },
 	{ el: "#mode", side: "bottom", title: t("Le mode", "The mode"), text: t("Interpréteur, machine virtuelle, vérification seule, ou le code C et Go que Zix génère.", "Interpreter, virtual machine, check only, or the C and Go code Zix generates.") },
 	{ el: ".pane.out", side: "left", title: t("La sortie", "The output"), text: t("Le résultat s'affiche ici. En cas d'erreur, clique sur « line N » pour aller à la ligne fautive, et lis l'indication en dessous.", "The result shows up here. On an error, click \"line N\" to jump to the faulty line, and read the hint below it.") },
-	{ el: ".stdin", side: "top", title: t("L'entrée du programme", "Program input"), text: t("Si ton programme appelle <code>input()</code>, écris ici ce qu'il doit lire, une ligne par appel.", "If your program calls <code>input()</code>, type here what it should read, one line per call.") },
+	{ el: ".stdin", side: "top", title: t("L'entrée du programme", "Program input"), text: t("Si ton programme appelle <code>input()</code>, il te pose la question dans la sortie : tape ta réponse puis Entrée. Tu peux aussi préremplir les réponses ici, une ligne par appel.", "If your program calls <code>input()</code>, it asks you in the output: type your answer, then Enter. You can also prefill the answers here, one line per call.") },
 	{ el: "#examples", side: "bottom", title: t("Des exemples", "Examples"), text: t("Structures, emprunts, concurrence, boucles rapides… Choisis-en un pour voir le langage en action.", "Structs, borrows, concurrency, fast loops… Pick one to see the language in action.") },
 	{ el: "#share", side: "bottom", title: t("Partager", "Share"), text: t("Copie un lien qui contient ton programme. Pratique pour nous montrer un bug !", "Copies a link that contains your program. Handy to show us a bug!") },
 	{ el: "#tab-defis", side: "bottom", title: t("30 défis, 30 personnages", "30 challenges, 30 characters"), text: t("Un chat, un dragon, une mamie, un T-Rex… Chacun te lance un petit défi, vérifié automatiquement. Idéal pour apprendre Zix en s'amusant.", "A cat, a dragon, a granny, a T-Rex… Each one gives you a small challenge, checked automatically. Perfect to learn Zix while having fun.") },

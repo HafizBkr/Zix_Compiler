@@ -4,7 +4,7 @@
 // construit avant zix.wasm et les binaires (dist/).
 //
 //	go run ./cmd/zix-site -out public -url https://exemple.org/zix \
-//	    -feedback https://exemple.org/retours -version 2.1.0 -wasm build/zix.wasm -dist dist
+//	    -feedback https://exemple.org/retours -repo https://exemple.org/code -version 2.1.0 -wasm build/zix.wasm -dist dist
 package main
 
 import (
@@ -51,13 +51,14 @@ func main() {
 	out := flag.String("out", "public", "dossier de sortie")
 	url := flag.String("url", "", "adresse publique du site (scripts d'installation)")
 	feedback := flag.String("feedback", "", "adresse où les testeurs donnent leur retour")
+	repo := flag.String("repo", "", "adresse du dépôt du code source")
 	version := flag.String("version", "dev", "version affichée")
 	wasm := flag.String("wasm", "", "zix.wasm construit (GOOS=js GOARCH=wasm)")
 	dist := flag.String("dist", "dist", "dossier des binaires (make dist)")
 	goat := flag.String("goatcounter", "", "code GoatCounter (statistiques de visite, sans cookie) ; vide : aucune")
 	flag.Parse()
-	if *url == "" || *feedback == "" || *wasm == "" {
-		fail(fmt.Errorf("-url, -feedback et -wasm sont obligatoires"))
+	if *url == "" || *feedback == "" || *repo == "" || *wasm == "" {
+		fail(fmt.Errorf("-url, -feedback, -repo et -wasm sont obligatoires"))
 	}
 	*url = strings.TrimSuffix(*url, "/")
 	analytics := ""
@@ -67,7 +68,7 @@ func main() {
 		}
 		analytics = `<script data-goatcounter="https://` + *goat + `.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>`
 	}
-	subst := strings.NewReplacer("@SITE_URL@", *url, "@FEEDBACK_URL@", *feedback, "@VERSION@", *version, "@ANALYTICS@", analytics)
+	subst := strings.NewReplacer("@SITE_URL@", *url, "@FEEDBACK_URL@", *feedback, "@REPO_URL@", *repo, "@VERSION@", *version, "@ANALYTICS@", analytics)
 
 	// Vide le dossier de sortie, sauf .git (dépôt de publication, voir make deploy).
 	if entries, err := os.ReadDir(*out); err == nil {

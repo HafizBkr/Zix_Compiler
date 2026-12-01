@@ -90,6 +90,9 @@ html { scroll-padding-top: calc(var(--top-h, 58px) + 12px); }
 .top nav a { color: var(--muted); text-decoration: none; font-size: 15px; }
 .top nav a:hover, .top nav a.on { color: var(--text); }
 .top .spacer { flex: 1; }
+.top nav a.gh { display: inline-flex; align-items: center; gap: 5px; }
+.top nav a.gh svg { flex: none; }
+footer.foot a { color: inherit; }
 
 .btn {
 	display: inline-flex;
@@ -196,6 +199,7 @@ footer.foot { border-top: 1px solid var(--line); color: var(--muted); font-size:
 	.top nav { order: 3; width: 100%; flex-wrap: nowrap; overflow-x: auto; gap: 16px; padding-bottom: 2px; scrollbar-width: none; }
 	.top nav::-webkit-scrollbar { display: none; }
 	.top nav a { white-space: nowrap; font-size: 14px; }
+	.top nav a.gh span { display: none; } /* icône seule : tient sur la ligne */
 	.top .btn { padding: 5px 10px; font-size: 13px; }
 	.page { padding: 26px 16px 64px; }
 	.page h1 { font-size: 31px; }

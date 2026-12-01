@@ -3,12 +3,26 @@
 "use strict";
 importScripts("wasm_exec.js", "zixrun.js");
 
+// Entrée interactive : le programme demande une ligne (« input »), la page
+// la renvoie (« stdin »).
+let pendingInput = null;
+const askInput = () => new Promise((resolve) => {
+	pendingInput = resolve;
+	self.postMessage({ type: "input" });
+});
+
 self.onmessage = async (e) => {
-	const { module, args, src, stdin, files } = e.data;
+	if (e.data.type === "stdin") {
+		const r = pendingInput;
+		pendingInput = null;
+		if (r) r(e.data.text);
+		return;
+	}
+	const { module, args, src, stdin, files, interactive } = e.data;
 	const t0 = performance.now();
 	try {
 		const all = Object.assign({}, files || {}, { "/play/main.zix": src });
-		const code = await runZix(module, args, { files: all, stdin },
+		const code = await runZix(module, args, { files: all, stdin, askInput: interactive ? askInput : null },
 			(fd, text) => self.postMessage({ type: "out", fd, text }));
 		self.postMessage({ type: "done", code, ms: performance.now() - t0 });
 	} catch (err) {

@@ -14,11 +14,13 @@
 	}
 
 	// Crée le système de fichiers attendu par le runtime Go (syscall/fs_js.go).
-	function makeFS(files, stdin, onOut) {
+	// askInput (facultatif) : () => Promise<texte | null>, appelé quand le
+	// programme lit l'entrée et qu'il n'y a plus rien à lire (null = fin).
+	function makeFS(files, stdin, onOut, askInput) {
 		const data = new Map(); // chemin -> Uint8Array
 		for (const [p, text] of Object.entries(files)) data.set(p, enc.encode(text));
 		const dirs = new Set(["/", "/play"]);
-		const input = enc.encode(stdin || "");
+		let input = enc.encode(stdin || "");
 		let inPos = 0;
 		const fds = new Map(); // fd -> {path, pos, write}
 		let nextFd = 10;
@@ -62,10 +64,26 @@
 			},
 			read(fd, buf, offset, length, position, cb) {
 				if (fd === 0) {
-					const n = Math.min(length, input.length - inPos);
-					buf.set(input.subarray(inPos, inPos + n), offset);
-					inPos += n;
-					return cb(null, n);
+					const serve = () => {
+						const n = Math.min(length, input.length - inPos);
+						buf.set(input.subarray(inPos, inPos + n), offset);
+						inPos += n;
+						cb(null, n);
+					};
+					if (inPos < input.length || !askInput) return serve();
+					// Entrée épuisée : on demande une ligne, le programme attend.
+					askInput().then((text) => {
+						if (text != null) {
+							const add = enc.encode(text);
+							const rest = input.subarray(inPos);
+							input = new Uint8Array(rest.length + add.length);
+							input.set(rest);
+							input.set(add, rest.length);
+							inPos = 0;
+						}
+						serve();
+					});
+					return;
 				}
 				const f = fds.get(fd);
 				if (!f) return cb(makeErr("EBADF"));
@@ -138,7 +156,7 @@
 	// args : options de zix sans le nom du fichier (ex. ["-vm"]).
 	async function runZix(module, args, opts, onOut) {
 		const files = Object.assign({ "/play/main.zix": "" }, opts.files || {});
-		globalThis.fs = makeFS(files, opts.stdin, onOut);
+		globalThis.fs = makeFS(files, opts.stdin, onOut, opts.askInput);
 		if (globalThis.process && typeof globalThis.process.cwd === "function") {
 			try { globalThis.process.cwd = () => "/play"; } catch (e) { /* Node : lecture seule */ }
 		}

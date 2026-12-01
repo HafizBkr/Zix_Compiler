@@ -146,12 +146,40 @@ print("carrés :", carres);
 		let html = "";
 		for (const [fd, text] of outOrder) {
 			if (fd === 1) { html += esc(text); continue; }
+			if (fd === 0) { html += `<span class="in">${esc(text)}</span>`; continue; } // réponse tapée
 			html += esc(text).replace(/^(.*)$/gm, (l) => {
 				if (/^\s*(hint:|\(former shared)/.test(l) || /^ {6}\S/.test(l)) return `<span class="hint">${l}</span>`;
 				return `<span class="err">${l.replace(/line (\d+)/g, '<a class="line" data-line="$1">line $1</a>')}</span>`;
 			});
 		}
-		output.innerHTML = html || `<span class="muted">${t("(aucune sortie)", "(no output)")}</span>`;
+		const focused = inputEl && document.activeElement === inputEl;
+		output.innerHTML = html || (inputEl ? "" : `<span class="muted">${t("(aucune sortie)", "(no output)")}</span>`);
+		if (inputEl) {
+			output.appendChild(inputEl);
+			if (focused) inputEl.focus({ preventScroll: true });
+		}
+	}
+	// input() sans entrée préremplie : un champ dans la sortie, Entrée envoie la ligne.
+	let inputEl = null;
+	function askLine() {
+		inputEl = document.createElement("input");
+		inputEl.type = "text";
+		inputEl.className = "ask";
+		inputEl.autocomplete = "off";
+		inputEl.spellcheck = false;
+		inputEl.placeholder = t("ta réponse, puis Entrée", "your answer, then Enter");
+		inputEl.setAttribute("aria-label", t("Réponse au programme", "Answer to the program"));
+		inputEl.addEventListener("keydown", (e) => {
+			if (e.key !== "Enter" || e.isComposing) return;
+			e.preventDefault();
+			const line = inputEl.value;
+			inputEl = null;
+			outOrder.push([0, line + "\n"]);
+			showOutput();
+			worker.postMessage({ type: "stdin", text: line + "\n" });
+		});
+		showOutput();
+		inputEl.focus();
 	}
 	output.addEventListener("click", (e) => {
 		if (e.target.classList.contains("line")) goToLine(+e.target.dataset.line);
@@ -168,6 +196,8 @@ print("carrés :", carres);
 				const last = outOrder[outOrder.length - 1];
 				if (last && last[0] === m.fd) last[1] += m.text; else outOrder.push([m.fd, m.text]);
 				showOutput();
+			} else if (m.type === "input") {
+				askLine();
 			} else if (m.type === "done") {
 				finish(m.code, m.ms);
 			}
@@ -175,6 +205,7 @@ print("carrés :", carres);
 	}
 	function finish(code, ms) {
 		running = false;
+		if (inputEl) { inputEl.remove(); inputEl = null; } // arrêté pendant une question
 		clearTimeout(stopTimer);
 		stopBtn.hidden = true;
 		runBtn.disabled = fmtBtn.disabled = false;
@@ -200,7 +231,9 @@ print("carrés :", carres);
 		runBtn.disabled = fmtBtn.disabled = true;
 		stopTimer = setTimeout(() => { stopBtn.hidden = false; }, 400);
 		onDone = null;
-		worker.postMessage({ module, args, src: src.value, stdin: $("stdin").value, files: extraFiles });
+		// Dernière réponse préremplie sans retour à la ligne : c'est quand même une ligne complète.
+		const stdin = $("stdin").value.replace(/([^\n])$/, "$1\n");
+		worker.postMessage({ module, args, src: src.value, stdin, files: extraFiles, interactive: true });
 		return true;
 	}
 	function run() {
