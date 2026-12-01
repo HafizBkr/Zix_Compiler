@@ -300,6 +300,39 @@ enum Couleur {
 var c = Couleur.ROUGE;
 ```
 
+### Enums à données et `match`
+
+Une variante peut porter des données. `match` choisit la branche selon la
+variante et lie ses champs :
+
+```zix
+enum Forme { Cercle(r float), Rect(l float, h float), Vide }
+
+func aire(f Forme) float {
+    match f {
+        Cercle(r) => return 3.14 * r * r;
+        Rect(l, h) => { return l * h; }
+        Vide => return 0.0;
+    }
+    return 0.0;
+}
+
+print(aire(Cercle(2.0)), aire(Rect(2.0, 3.0)), aire(Vide));
+match Rect(1.0, 5.0) {
+    Rect(_, h) => print("hauteur", h),   // _ : champ ignoré
+    _ => print("autre chose"),           // _ : toute autre valeur
+}
+```
+
+- `Cercle(2.0)` construit une variante ; une variante sans données (`Vide`) est
+  une valeur. Chaque variante est une struct (`print` affiche `Cercle{r: 2}`).
+- Le corps d'un cas est un bloc ou une instruction ; la virgule est facultative.
+- Le compilateur refuse un `match` qui oublie une variante (sans `_`), une
+  variante inconnue, un mauvais nombre de champs, un cas en double ou un cas
+  placé après `_`. L'enum doit être déclaré avant le `match`.
+- `match(texte, motif)` (expressions régulières) reste disponible : c'est une
+  instruction `match` seulement quand le mot n'est pas suivi d'une parenthèse.
+
 ---
 
 ## 9. Mémoire : ownership, move, emprunts, drop

@@ -298,6 +298,39 @@ enum Color {
 var c = Color.RED;
 ```
 
+### Enums with data and `match`
+
+A variant can carry data. `match` picks the branch by variant and binds its
+fields:
+
+```zix
+enum Shape { Circle(r float), Rect(w float, h float), Empty }
+
+func area(s Shape) float {
+    match s {
+        Circle(r) => return 3.14 * r * r;
+        Rect(w, h) => { return w * h; }
+        Empty => return 0.0;
+    }
+    return 0.0;
+}
+
+print(area(Circle(2.0)), area(Rect(2.0, 3.0)), area(Empty));
+match Rect(1.0, 5.0) {
+    Rect(_, h) => print("height", h),   // _: ignored field
+    _ => print("something else"),       // _: any other value
+}
+```
+
+- `Circle(2.0)` builds a variant; a variant without data (`Empty`) is a value.
+  Each variant is a struct (`print` shows `Circle{r: 2}`).
+- A case body is a block or a statement; the comma is optional.
+- The compiler rejects a `match` that misses a variant (without `_`), an
+  unknown variant, a wrong number of fields, a duplicate case or a case after
+  `_`. The enum must be declared before the `match`.
+- `match(text, pattern)` (regular expressions) is still available: it is a
+  `match` statement only when the word is not followed by a parenthesis.
+
 ---
 
 ## 9. Memory: ownership, move, borrows, drop

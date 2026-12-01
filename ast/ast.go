@@ -202,6 +202,7 @@ func (s *StructDeclaration) String() string {
 type EnumDeclaration struct {
 	Name    string
 	Members []string
+	Data    bool // au moins une variante porte des données (structs générées)
 }
 
 func (*EnumDeclaration) statementNode() {}

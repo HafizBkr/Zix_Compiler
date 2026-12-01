@@ -54,6 +54,10 @@ type Parser struct {
 	peek token.Token
 
 	structNames map[string]bool // noms de structures déclarées (pour les littéraux)
+	fieldsOf    map[string][]string // structure -> ses champs (motifs de match)
+	enumOf      map[string]string   // variante d'un enum à données -> l'enum
+	variants    map[string][]string // enum à données -> ses variantes
+	matchN      int                 // compteur des valeurs temporaires de match
 	errors      []string
 
 	aliases map[string]bool // alias de modules (`import "x" as m`) : m.nom -> m__nom
@@ -464,6 +468,9 @@ func (p *Parser) parseStatement() ast.Statement {
 			p.parseInterface()
 			return nil
 		}
+		if p.cur.Literal == "match" && matchStart[p.peek.Type] { // match(s, re) reste le builtin
+			return p.parseMatch()
+		}
 		return p.parseExpressionStatement()
 	case token.IMPORT:
 		if !p.expectPeek(token.STRING) {
@@ -505,11 +512,119 @@ func (p *Parser) parseEnumDeclaration() ast.Statement {
 		return nil
 	}
 	decl := &ast.EnumDeclaration{Name: p.cur.Literal}
+	line := p.cur.Pos.Line
 	if !p.expectPeek(token.LBRACE) {
 		return nil
 	}
-	decl.Members = p.parseNameList(false)
+	// Membres : NOM ou NOM(champ type, ...) ; virgule finale acceptée.
+	type variant struct {
+		name         string
+		fields, typs []string
+		data         bool
+	}
+	var vs []variant
+	for !p.peekIs(token.RBRACE) {
+		if !p.expectPeek(token.IDENT) {
+			return nil
+		}
+		v := variant{name: p.field(p.cur.Literal)}
+		if p.peekIs(token.LPAREN) {
+			p.next()
+			v.data = true
+			for !p.peekIs(token.RPAREN) {
+				if !p.expectPeek(token.IDENT) {
+					return nil
+				}
+				v.fields = append(v.fields, p.cur.Literal)
+				t := ""
+				if p.peekIs(token.IDENT) {
+					p.next()
+					t = p.chanType(p.cur.Literal)
+				}
+				v.typs = append(v.typs, t)
+				if !p.peekIs(token.COMMA) {
+					break
+				}
+				p.next()
+			}
+			if !p.expectPeek(token.RPAREN) {
+				return nil
+			}
+		}
+		vs = append(vs, v)
+		decl.Members = append(decl.Members, v.name)
+		if !p.peekIs(token.COMMA) {
+			break
+		}
+		p.next()
+	}
+	if !p.expectPeek(token.RBRACE) {
+		return nil
+	}
+	data := false
+	for _, v := range vs {
+		data = data || v.data
+	}
+	if !data {
+		return decl
+	}
+	// Enum à données : chaque variante devient une struct, avec un
+	// constructeur Variante(champs...) ; une variante sans données devient une
+	// valeur. Le texte généré est relu comme du source (même texte dans zix.zix).
+	decl.Data = true
+	if p.enumOf == nil {
+		p.enumOf, p.variants = map[string]string{}, map[string][]string{}
+	}
+	p.variants[decl.Name] = decl.Members
+	for _, m := range decl.Members {
+		p.enumOf[m] = decl.Name
+	}
+	var src strings.Builder
+	for _, v := range vs {
+		var fs []string
+		for k, f := range v.fields {
+			if v.typs[k] != "" {
+				f += " " + v.typs[k]
+			}
+			fs = append(fs, f)
+		}
+		src.WriteString("struct " + v.name + " { " + strings.Join(fs, ", ") + " } ")
+	}
+	for _, v := range vs {
+		if !v.data {
+			src.WriteString("var " + v.name + " = " + v.name + "{}; ")
+			continue
+		}
+		var ps, inits []string
+		for k, f := range v.fields {
+			pf := f
+			if v.typs[k] != "" {
+				pf += " " + v.typs[k]
+			}
+			ps = append(ps, pf)
+			inits = append(inits, f+": "+f)
+		}
+		src.WriteString("func " + v.name + "(" + strings.Join(ps, ", ") + ") " + v.name +
+			" { return " + v.name + "{" + strings.Join(inits, ", ") + "}; } ")
+	}
+	p.inject(src.String(), line)
 	return decl
+}
+
+// inject insère le texte src (relu comme du source, à la ligne line) juste
+// après le jeton courant.
+func (p *Parser) inject(src string, line int) {
+	var toks []token.Token
+	l := lexer.New(src)
+	for t := l.Next(); t.Type != token.EOF; t = l.Next() {
+		t.Pos = token.Position{Line: line, Column: t.Pos.Column}
+		toks = append(toks, t)
+	}
+	if len(toks) == 0 {
+		return
+	}
+	p.lex.Push(append(toks[1:], p.peek))
+	p.peek = toks[0]
 }
 
 // parseNameList lit `a, b, c }` (cur == '{' à l'entrée, cur == '}' à la
@@ -553,6 +668,10 @@ func (p *Parser) parseStructDeclaration() ast.Statement {
 		return nil
 	}
 	decl.Fields, decl.FieldTypes = p.parseTypedNames(true)
+	if p.fieldsOf == nil {
+		p.fieldsOf = map[string][]string{}
+	}
+	p.fieldsOf[decl.Name] = decl.Fields
 	return decl
 }
 
@@ -735,6 +854,11 @@ func (p *Parser) parseBlock() *ast.BlockStatement {
 	if !p.expectPeek(token.LBRACE) {
 		return block
 	}
+	return p.parseBlockBody(block)
+}
+
+// parseBlockBody : instructions jusqu'à « } » (cur == '{' à l'entrée).
+func (p *Parser) parseBlockBody(block *ast.BlockStatement) *ast.BlockStatement {
 	p.next()
 	for !p.curIs(token.RBRACE) && !p.curIs(token.EOF) {
 		if stmt := p.parseStatement(); stmt != nil {
@@ -746,6 +870,153 @@ func (p *Parser) parseBlock() *ast.BlockStatement {
 		p.errorf("line %d: expected '}' at end of block", p.cur.Pos.Line)
 	}
 	return block
+}
+
+// Jetons qui peuvent suivre le mot « match » d'une instruction match.
+var matchStart = map[token.Type]bool{token.IDENT: true, token.INT: true, token.FLOAT: true,
+	token.STRING: true, token.TRUE: true, token.FALSE: true, token.MINUS: true, token.BANG: true, token.LBRACKET: true}
+
+// parseMatch : `match valeur { Variante(a, b) => corps, Autre => corps, _ => corps }`.
+// Réécrit en if / else if sur type_name(valeur), les champs étant liés dans
+// chaque branche ; une valeur qui n'est pas une variable est d'abord rangée
+// dans une variable temporaire (if true { var __matchN = valeur; ... }).
+// Mêmes erreurs que zix.zix : variante inconnue, nombre de champs, cas en
+// double, cas après _, match non exhaustif sur un enum à données.
+func (p *Parser) parseMatch() ast.Statement {
+	line := p.cur.Pos.Line
+	p.next() // début de la valeur
+	name, bare := "", p.curIs(token.IDENT) && p.peekIs(token.LBRACE)
+	var subject ast.Expression
+	if bare {
+		name = p.cur.Literal
+	} else {
+		subject = p.parseExpression(LOWEST)
+		p.matchN++
+		name = fmt.Sprintf("__match%d", p.matchN)
+	}
+	if !p.expectPeek(token.LBRACE) {
+		return nil
+	}
+	type arm struct {
+		variant string
+		binds   []string
+		paren   bool
+		body    []ast.Statement
+		line    int
+	}
+	var arms []arm
+	var wild []ast.Statement
+	hasWild := false
+	seen := map[string]bool{}
+	for !p.peekIs(token.RBRACE) {
+		if !p.expectPeek(token.IDENT) {
+			return nil
+		}
+		a := arm{variant: p.cur.Literal, line: p.cur.Pos.Line}
+		if hasWild {
+			p.errorf("line %d: case after _ is never reached", a.line)
+			return nil
+		}
+		if p.peekIs(token.LPAREN) {
+			p.next()
+			a.paren = true
+			for !p.peekIs(token.RPAREN) {
+				if !p.expectPeek(token.IDENT) {
+					return nil
+				}
+				a.binds = append(a.binds, p.cur.Literal)
+				if !p.peekIs(token.COMMA) {
+					break
+				}
+				p.next()
+			}
+			if !p.expectPeek(token.RPAREN) {
+				return nil
+			}
+		}
+		if !p.expectPeek(token.ASSIGN) || !p.expectPeek(token.GT) {
+			return nil
+		}
+		if a.variant != "_" {
+			fields, ok := p.fieldsOf[a.variant]
+			switch {
+			case !ok:
+				p.errorf("line %d: unknown variant %s in match (declare its enum or struct before the match)", a.line, a.variant)
+				return nil
+			case seen[a.variant]:
+				p.errorf("line %d: duplicate case %s in match", a.line, a.variant)
+				return nil
+			case a.paren && len(a.binds) != len(fields):
+				p.errorf("line %d: %s has %d field(s), the pattern gives %d", a.line, a.variant, len(fields), len(a.binds))
+				return nil
+			}
+			seen[a.variant] = true
+		}
+		p.next() // début du corps
+		var body []ast.Statement
+		if p.curIs(token.LBRACE) {
+			body = p.parseBlockBody(&ast.BlockStatement{}).Statements
+		} else if st := p.parseStatement(); st != nil {
+			body = []ast.Statement{st}
+		}
+		if p.peekIs(token.COMMA) {
+			p.next()
+		}
+		if a.variant == "_" {
+			hasWild, wild = true, body
+			continue
+		}
+		a.body = body
+		arms = append(arms, a)
+	}
+	if !p.expectPeek(token.RBRACE) {
+		return nil
+	}
+	if !hasWild && len(arms) > 0 {
+		if e, ok := p.enumOf[arms[0].variant]; ok {
+			var missing []string
+			for _, m := range p.variants[e] {
+				if !seen[m] {
+					missing = append(missing, m)
+				}
+			}
+			if len(missing) > 0 {
+				p.errorf("line %d: match is not exhaustive: missing %s (add them or a _ case)", line, strings.Join(missing, ", "))
+				return nil
+			}
+		}
+	}
+	// Chaîne de if : du dernier cas au premier.
+	var chain ast.Statement
+	var alt *ast.BlockStatement
+	if hasWild {
+		alt = &ast.BlockStatement{Statements: wild}
+	}
+	for k := len(arms) - 1; k >= 0; k-- {
+		a := arms[k]
+		var stmts []ast.Statement
+		for i, b := range a.binds {
+			if b == "_" {
+				continue
+			}
+			stmts = append(stmts, &ast.VariableDeclaration{Name: b, Line: a.line,
+				Value: &ast.FieldAccess{Target: &ast.Identifier{Name: name, Line: a.line}, Field: p.fieldsOf[a.variant][i], Line: a.line}})
+		}
+		cond := &ast.InfixExpression{Operator: "==",
+			Left:  &ast.CallExpression{Callee: "type_name", Arguments: []ast.Expression{&ast.Identifier{Name: name, Line: a.line}}, Line: a.line},
+			Right: &ast.StringLiteral{Value: a.variant}}
+		ifs := &ast.IfStatement{Condition: cond, Consequence: &ast.BlockStatement{Statements: append(stmts, a.body...)}, Alternative: alt}
+		chain = ifs
+		alt = &ast.BlockStatement{Statements: []ast.Statement{ifs}}
+	}
+	if chain == nil { // seulement _ (ou rien)
+		chain = &ast.IfStatement{Condition: &ast.BooleanLiteral{Value: true}, Consequence: &ast.BlockStatement{Statements: wild}}
+	}
+	if subject == nil {
+		return chain
+	}
+	return &ast.IfStatement{Condition: &ast.BooleanLiteral{Value: true}, Consequence: &ast.BlockStatement{Statements: []ast.Statement{
+		&ast.VariableDeclaration{Name: name, Value: subject, Line: line}, chain}}}
 }
 
 func (p *Parser) parseFunctionDeclaration() ast.Statement {

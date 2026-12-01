@@ -158,7 +158,7 @@ func (c *Checker) own(e ast.Expression) (ast.Expression, types.Type) {
 			return e, types.Unknown // fonction de premier niveau, ou inconnu
 		}
 		c.useVar(n.Name, n.Line)
-		if copyType(b.typ) {
+		if copyType(b.typ) || c.empty[string(b.typ)] { // struct sans champ (valeur d'enum) : rien à protéger
 			return e, b.typ
 		}
 		if b.typ == types.Unknown && !b.borrowed && !b.ref && !outer && !b.pinned && b.frozenLine == 0 && c.lastUse[n] {

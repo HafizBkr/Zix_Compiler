@@ -468,6 +468,14 @@ func scan_block() {
     }
 }
 
+// Instructions à placer en tête du prochain bloc (dans sa portée) : liaisons
+// des champs d'un cas de match.
+var PRE_HOOK = NULL;
+var STRUCT_FIELDS = map();         // struct -> champs (motifs de match), par fichier
+var ENUM_OF = map();               // variante d'un enum à données -> l'enum
+var ENUM_VARIANTS = map();         // enum à données -> variantes
+var MATCH_N = 0;                   // valeurs temporaires de match, par fichier
+
 // Bloc `{ ... }`. Ouvre une portée si `force` ou si le bloc déclare quelque
 // chose ; `pre` = noms à déclarer d'abord (paramètres, variable de boucle...).
 func parse_scoped(force, pre, pre_ref) int {
@@ -485,7 +493,14 @@ func parse_scoped(force, pre, pre_ref) int {
         }
         for fname in funcs { r_declare(fname, 0); }
     }
-    var stmts = parse_stmts();
+    var head = [];
+    if opens && PRE_HOOK != NULL {
+        var hook = PRE_HOOK;
+        PRE_HOOK = NULL;
+        head = hook();
+    }
+    var stmts = head;
+    for st0 in parse_stmts() { stmts = push(stmts, st0); }
     if tk_kind[p] == "eof" { perr("expected '}' at end of block"); }
     eat("}");
     var b = node(35, 0, 0, 0, line);
@@ -630,6 +645,285 @@ func parse_names(with_types) {
     return names;
 }
 
+// `enum Nom { A, B(x T, y), C }` : comme le parseur hôte. Un enum à données
+// devient des structs, des constructeurs et des valeurs, écrits en texte puis
+// relus (inject_src) : même texte, donc même arbre que l'hôte.
+func parse_enum(ename, line) int {
+    eat("{");
+    var names = [];
+    var vfields = [];
+    var vtypes = [];
+    var vdata = [];
+    var any_data = false;
+    while !at("}") {
+        names = push(names, field_name(expect_id()));
+        var fs = [];
+        var ts = [];
+        var has_data = false;
+        if at("(") {
+            p = p + 1;
+            has_data = true;
+            any_data = true;
+            while !at(")") {
+                fs = push(fs, expect_id());
+                var ft = "";
+                if tk_kind[p] == "id" {
+                    ft = tk_val[p];
+                    p = p + 1;
+                    ft = chan_type(ft);
+                }
+                ts = push(ts, ft);
+                if !at(",") { break; }
+                p = p + 1;
+            }
+            eat(")");
+        }
+        vfields = push(vfields, fs);
+        vtypes = push(vtypes, ts);
+        vdata = push(vdata, has_data);
+        if !at(",") { break; }
+        p = p + 1;
+    }
+    eat("}");
+    var td = node(31, 0, 0, 0, line);
+    ns[td] = ename;
+    nx[td] = clone(names);
+    if !any_data { return td; }
+    nv[td] = 1;                          // enum à données
+    for vname in names {
+        STRUCT_NAMES[vname] = true;      // littéraux des variantes
+        ENUM_OF[vname] = ename;
+    }
+    ENUM_VARIANTS[ename] = clone(names);
+    var src = "";
+    var k = 0;
+    while k < len(names) {
+        var fl = [];
+        var j = 0;
+        while j < len(vfields[k]) {
+            var f = vfields[k][j];
+            if vtypes[k][j] != "" { f = f + " " + vtypes[k][j]; }
+            fl = push(fl, f);
+            j = j + 1;
+        }
+        src = src + "struct " + names[k] + " { " + join(fl, ", ") + " } ";
+        k = k + 1;
+    }
+    k = 0;
+    while k < len(names) {
+        var vn = names[k];
+        if !vdata[k] {
+            src = src + "var " + vn + " = " + vn + "{}; ";
+        } else {
+            var ps = [];
+            var inits = [];
+            var j2 = 0;
+            while j2 < len(vfields[k]) {
+                var f2 = vfields[k][j2];
+                var pf = f2;
+                if vtypes[k][j2] != "" { pf = pf + " " + vtypes[k][j2]; }
+                ps = push(ps, pf);
+                inits = push(inits, f2 + ": " + f2);
+                j2 = j2 + 1;
+            }
+            src = src + "func " + vn + "(" + join(ps, ", ") + ") " + vn + " { return " + vn + "{" + join(inits, ", ") + "}; } ";
+        }
+        k = k + 1;
+    }
+    inject_src(src, line);
+    return td;
+}
+
+// Insère les jetons de src (tous à la ligne line) à la position courante p.
+func inject_src(src, line) {
+    var n0 = len(tk_kind);
+    lex_part(src, line);
+    var nk2 = [];
+    var nv2 = [];
+    var nl2 = [];
+    var i = 0;
+    while i < len(tk_kind) {
+        if i == p {                      // les jetons générés, puis la suite
+            var j = n0;
+            while j < len(tk_kind) {
+                nk2 = push(nk2, tk_kind[j]);
+                nv2 = push(nv2, tk_val[j]);
+                nl2 = push(nl2, line);
+                j = j + 1;
+            }
+        }
+        if i >= n0 { break; }
+        nk2 = push(nk2, tk_kind[i]);
+        nv2 = push(nv2, tk_val[i]);
+        nl2 = push(nl2, tk_line[i]);
+        i = i + 1;
+    }
+    tk_kind = nk2;
+    tk_val = nv2;
+    tk_line = nl2;
+}
+
+// Jeton q : peut-il suivre le mot « match » d'une instruction match ?
+// (sinon match(s, re) reste le builtin)
+func match_start(q) bool {
+    var k = tk_kind[q];
+    var v = tk_val[q];
+    if k == "id" || k == "num" || k == "float" || k == "str" { return true; }
+    if k == "kw" { return v == "true" || v == "false"; }
+    return k == "op" && (v == "-" || v == "!" || v == "[");
+}
+
+// `match valeur { Variante(a, b) => corps, _ => corps }` : comme le parseur
+// hôte, réécrit en if / else if sur type_name(valeur).
+func parse_match(line) int {
+    p = p + 1;                           // début de la valeur
+    var bare = tk_kind[p] == "id" && tk_kind[p + 1] == "op" && tk_val[p + 1] == "{";
+    var sname = "";
+    var wrapped = false;
+    var vd = -1;
+    if bare {
+        sname = tk_val[p];
+        p = p + 1;
+    } else {
+        r_push();                        // portée de la valeur temporaire
+        wrapped = true;
+        var subj = parse_expr();
+        MATCH_N = MATCH_N + 1;
+        sname = "__match" + str(MATCH_N);
+        vd = node(20, subj, 0, 0, line);
+        ns[vd] = clone(sname);
+        nv[vd] = "";
+        bind_decl(vd, clone(sname), 0);
+    }
+    eat("{");
+    var arms = [];                       // [variante, liaisons, corps (bloc), ligne]
+    var wild = -1;
+    var has_wild = false;
+    var seen = map();
+    while !at("}") {
+        var aline = tk_line[p];
+        var variant = expect_id();
+        if has_wild { perr_at(aline, "case after _ is never reached"); }
+        var binds = [];
+        var paren = false;
+        if at("(") {
+            p = p + 1;
+            paren = true;
+            while !at(")") {
+                binds = push(binds, expect_id());
+                if !at(",") { break; }
+                p = p + 1;
+            }
+            eat(")");
+        }
+        eat("=");
+        eat(">");
+        var fields = [];
+        if variant != "_" {
+            if !has(STRUCT_FIELDS, variant) {
+                perr_at(aline, "unknown variant " + variant + " in match (declare its enum or struct before the match)");
+            }
+            fields = STRUCT_FIELDS[variant];
+            if has(seen, variant) { perr_at(aline, "duplicate case " + variant + " in match"); }
+            if paren && len(binds) != len(fields) {
+                perr_at(aline, format("{} has {} field(s), the pattern gives {}", variant, len(fields), len(binds)));
+            }
+            seen[variant] = true;
+        }
+        var body = parse_arm(clone(binds), clone(sname), clone(fields), aline);
+        if at(",") { p = p + 1; }
+        if variant == "_" {
+            has_wild = true;
+            wild = body;
+        } else {
+            arms = push(arms, [variant, binds, body, aline]);
+        }
+    }
+    eat("}");
+    if !has_wild && len(arms) > 0 && has(ENUM_OF, arms[0][0]) {
+        var missing = [];
+        for m in ENUM_VARIANTS[ENUM_OF[arms[0][0]]] { if !has(seen, m) { missing = push(missing, m); } }
+        if len(missing) > 0 {
+            perr_at(line, "match is not exhaustive: missing " + join(missing, ", ") + " (add them or a _ case)");
+        }
+    }
+    var chain = -1;
+    var alt = wild;
+    var k = len(arms) - 1;
+    while k >= 0 {
+        var a = arms[k];
+        var tcall = node(8, mk_ident("type_name", a[3]), 1, 0, a[3]);
+        ns[tcall] = "type_name";
+        var targ = mk_ident(clone(sname), a[3]);   // créé avant : node() remplace nx
+        nx[tcall] = [targ];
+        nn[tcall] = BUILTINS["type_name"];
+        var cond = mk_bin(OPS["=="], tcall, mk_const(a[0], a[3]), a[3]);
+        var ifs = node(24, cond, a[2], alt, a[3]);
+        chain = ifs;
+        alt = node(35, 0, 0, 0, a[3]);
+        nx[alt] = [ifs];
+        k = k - 1;
+    }
+    if chain < 0 {                       // seulement _ (ou rien)
+        var wb = wild;
+        if wb < 0 {
+            wb = node(35, 0, 0, 0, line);
+            nx[wb] = [];
+        }
+        chain = node(24, mk_const(true, line), wb, -1, line);
+    }
+    if !wrapped { return chain; }
+    var wblock = node(35, 0, 0, 0, line);
+    nx[wblock] = [vd, chain];
+    nf[wblock] = r_pop();
+    return node(24, mk_const(true, line), wblock, -1, line);
+}
+
+// Corps d'un cas : bloc ou instruction seule, les champs liés en tête.
+func parse_arm(binds, sname, fields, aline) int {
+    var pre = [];
+    var refs = [];
+    for b in binds {
+        if b != "_" {
+            pre = push(pre, b);
+            refs = push(refs, 0);
+        }
+    }
+    var hook = func() {
+        var out = [];
+        var i = 0;
+        while i < len(binds) {
+            if binds[i] != "_" {
+                var fa = node(10, mk_ident(clone(sname), aline), 0, 0, aline);
+                ns[fa] = fields[i];
+                var bd = node(20, fa, 0, 0, aline);
+                ns[bd] = binds[i];
+                nv[bd] = "";
+                bind_decl(bd, clone(binds[i]), 0);
+                out = push(out, bd);
+            }
+            i = i + 1;
+        }
+        return out;
+    };
+    if at("{") {
+        PRE_HOOK = hook;
+        return parse_scoped(true, pre, refs);
+    }
+    var b = node(35, 0, 0, 0, tk_line[p]);
+    r_push();
+    var j = 0;
+    while j < len(pre) {
+        r_declare(pre[j], 0);
+        j = j + 1;
+    }
+    var stmts = hook();
+    stmts = push(stmts, parse_stmt());
+    nx[b] = stmts;
+    nf[b] = r_pop();
+    return b;
+}
+
 // Liaison d'une déclaration : emplacement local (nc = 0) ou global (nc = 1).
 func bind_decl(st, name, is_ref) {
     var slot = r_declare(name, is_ref);
@@ -768,6 +1062,10 @@ func parse_stmt() int {
         }
         if w == "break" { p = p + 1; skip_semi(); return node(27, 0, 0, 0, line); }
         if w == "continue" { p = p + 1; skip_semi(); return node(28, 0, 0, 0, line); }
+        if w == "enum" {
+            p = p + 1;
+            return parse_enum(expect_id(), line);
+        }
         if w == "struct" || w == "enum" {
             p = p + 1;
             var tname = expect_id();
@@ -777,7 +1075,10 @@ func parse_stmt() int {
             var td = node(kind, 0, 0, 0, line);
             ns[td] = tname;
             nx[td] = names;
-            if kind == 30 { nv[td] = FIELD_TYPES; }
+            if kind == 30 {
+                nv[td] = FIELD_TYPES;
+                STRUCT_FIELDS[tname] = clone(names);     // motifs de match
+            }
             return td;
         }
         if w == "switch" {
@@ -841,6 +1142,7 @@ func parse_stmt() int {
             return ib;
         }
     }
+    if tk_kind[p] == "id" && tk_val[p] == "match" && match_start(p + 1) { return parse_match(line); }
     var ex = parse_expr();
     if at("+=") || at("-=") || at("*=") || at("/=") || at("%=") || at("++") || at("--") {
         // x op= v, x++, x-- : réécrits en x = x op v (comme le parseur hôte)
@@ -1183,6 +1485,11 @@ func parse_file(path, alias) {
     var saved_ifaces = IFACES;
     var saved_wrappers = WRAPPERS;
     WRAPPERS = map();
+    var saved_match = [MATCH_N, STRUCT_FIELDS, ENUM_OF, ENUM_VARIANTS];   // propres au fichier
+    MATCH_N = 0;
+    STRUCT_FIELDS = map();
+    ENUM_OF = map();
+    ENUM_VARIANTS = map();
     PF_DEPTH = PF_DEPTH + 1;
     METHODS = map();
     METHOD_NAMES = [];
@@ -1219,6 +1526,10 @@ func parse_file(path, alias) {
     METHOD_NAMES = saved_mnames;
     IFACES = saved_ifaces;
     WRAPPERS = saved_wrappers;
+    MATCH_N = saved_match[0];
+    STRUCT_FIELDS = saved_match[1];
+    ENUM_OF = saved_match[2];
+    ENUM_VARIANTS = saved_match[3];
     PF_DEPTH = PF_DEPTH - 1;
     p = saved_p;
     cur_dir = saved_dir;

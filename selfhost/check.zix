@@ -668,6 +668,7 @@ func new_binding(t, is_ref, is_mut) {
     return b;
 }
 var OC_FNREADS = map();            // strict : noms utilisés dans les fonctions
+var OC_EMPTY = map();              // structs sans champ (valeurs d'enum) : copiables
 func oc_define(name, t) {
     var top = OC_SC[len(OC_SC) - 1];
     top[name] = new_binding(t, false, false);
@@ -933,6 +934,7 @@ func oc_check(stmts) bool {
     var top = flatten(stmts);
     for st in top {
         if nk[st] == 29 { oc_register(st); }
+        if nk[st] == 30 && len(nx[st]) == 0 { OC_EMPTY[ns[st]] = true; }   // struct sans champ : copiable
         if nk[st] == 30 {                       // types annotés des champs
             var ft = map();
             var typs = nv[st];
@@ -1382,7 +1384,7 @@ func oc_own(e) {
         var b = ro[0];
         if b == NULL { return "unknown"; }
         oc_use(ns[e], nl[e]);
-        if copy_type(b["t"]) { return b["t"]; }
+        if copy_type(b["t"]) || (type_of(b["t"]) == "string" && has(OC_EMPTY, b["t"])) { return b["t"]; }
         if b["t"] == "unknown" && !b["borrowed"] && !b["ref"] && !ro[1] && !has(b, "pin") && b["frozen"] == 0 && has(OC_LAST, str(e)) {
             b["st"] = 1;                         // dernière utilisation : déplacée
             b["ml"] = nl[e];

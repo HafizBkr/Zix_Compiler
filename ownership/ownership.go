@@ -80,6 +80,7 @@ type Checker struct {
 	funcs     map[string]sig
 	fieldTyps map[string]map[string]types.Type // structure -> champ -> type annoté
 	fnReads   map[string]bool                  // strict : noms utilisés dans les fonctions
+	empty     map[string]bool                  // structs sans champ (valeurs d'enum) : copiables
 	builtins  map[string]bool
 	errors    []string
 }
@@ -129,6 +130,12 @@ func (c *Checker) Check(prog *ast.Program) bool {
 				}
 			}
 			c.fieldTyps[s.Name] = ft
+			if len(s.Fields) == 0 {
+				if c.empty == nil {
+					c.empty = map[string]bool{}
+				}
+				c.empty[s.Name] = true
+			}
 		}
 	}
 	if c.Strict {

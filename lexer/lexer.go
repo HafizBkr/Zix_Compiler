@@ -266,6 +266,12 @@ func (l *Lexer) readString() string {
 	return string(sb)
 }
 
+// Push remet des jetons en tête : ils seront rendus avant la suite du source
+// (code généré par le parseur, ex. enums à données).
+func (l *Lexer) Push(toks []token.Token) {
+	l.queue = append(append([]token.Token{}, toks...), l.queue...)
+}
+
 // fstring lit f"…" (l.ch sur le guillemet) et renvoie les jetons de
 // ("texte" + str(expr) + "texte" …) : f"Bonjour {nom} !" devient
 // ("Bonjour " + str(nom) + " !"). {{ et }} donnent des accolades ; une
