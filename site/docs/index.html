@@ -75,6 +75,16 @@
 	document.getElementById("toc").addEventListener("click", () => {
 		if (matchMedia("(max-width: 860px)").matches) document.getElementById("toc-box").open = false;
 	});
+	// Changement de langue : le même document dans l'autre langue (les ancres
+	// diffèrent d'une langue à l'autre, on les retire).
+	window.ZIX_LANG_URL = (u, l) => {
+		const d = u.searchParams.get("doc");
+		if (d) {
+			const other = l === "en" ? d.replace(/\.en$/, "") + ".en" : d.replace(/\.en$/, "");
+			if (other !== d) { u.searchParams.set("doc", other); u.hash = ""; }
+		}
+		return u;
+	};
 	const DOCS = { "LANGUAGE": "LANGUAGE.md", "LANGUAGE.en": "LANGUAGE.en.md", "TESTER": "TESTER.md", "TESTER.en": "TESTER.en.md" };
 	const EN = window.ZIX_LANG === "en";
 	let name = new URLSearchParams(location.search).get("doc") || (EN ? "LANGUAGE.en" : "LANGUAGE");
@@ -85,7 +95,9 @@
 	const link = (u) => {
 		if (/^https?:|^#|^mailto:/.test(u)) return u;
 		const base = u.split("#")[0].split("/").pop().replace(/\.md$/, "");
-		if (DOCS[base]) return "?doc=" + base + (u.includes("#") ? "#" + u.split("#")[1] : "");
+		// Le guide de test suit la langue du site : son lien « autre version » change la langue.
+		const lang = base === "TESTER" ? "&lang=fr" : base === "TESTER.en" ? "&lang=en" : "";
+		if (DOCS[base]) return "?doc=" + base + lang + (u.includes("#") ? "#" + u.split("#")[1] : "");
 		return "#";
 	};
 	try {
