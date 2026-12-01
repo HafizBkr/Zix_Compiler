@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title data-en="Zix — one value, one owner">Zix — une valeur, un propriétaire</title>
-<meta name="description" content="Zix : un petit langage qui se lit comme une recette et range sa mémoire tout seul. Garanti sans ramasse-miettes." data-en-content="Zix: a small language that reads like a recipe and tidies up its own memory. Guaranteed garbage-collector free.">
+<meta name="description" content="Zix : un langage complet, avec ses propres compilateurs, qui se lit comme une recette et range sa mémoire tout seul. Garanti sans ramasse-miettes." data-en-content="Zix: a complete language, with its own compilers, that reads like a recipe and tidies up its own memory. Guaranteed garbage-collector free.">
 <link rel="icon" href="favicon.svg">
 <link rel="stylesheet" href="style.css">
 <script src="i18n.js"></script>
@@ -44,11 +44,11 @@
 <main class="page">
 	<h1 data-l="fr">Une valeur, un propriétaire.<br>Fini la garde alternée.</h1>
 	<h1 data-l="en">One value, one owner.<br>No more shared custody.</h1>
-	<p class="lead" data-l="fr">Zix est un petit langage qui se lit comme une recette et range sa
-	mémoire tout seul. Il refuse tes bêtises à la compilation, pour que tu puisses
+	<p class="lead" data-l="fr">Zix est un langage complet, avec ses propres compilateurs, qui se lit
+	comme une recette et range sa mémoire tout seul. Il refuse tes bêtises à la compilation, pour que tu puisses
 	en faire ailleurs.</p>
-	<p class="lead" data-l="en">Zix is a small language that reads like a recipe and tidies up its
-	own memory. It rejects your mistakes at compile time, so you can make them
+	<p class="lead" data-l="en">Zix is a complete language, with its own compilers, that reads like a
+	recipe and tidies up its own memory. It rejects your mistakes at compile time, so you can make them
 	somewhere else.</p>
 	<p class="muted" data-l="fr">Garanti sans ramasse-miettes : chez nous, on ne mange pas au-dessus du clavier.</p>
 	<p class="muted" data-l="en">Guaranteed garbage-collector free: around here, nobody eats over the keyboard.</p>
@@ -70,6 +70,18 @@
 		<div class="card"><h3 data-en="Safe">Sûr</h3><p data-l="fr">Le compilateur dit « non » avant que ta prod dise « aïe ». Propriété unique, emprunts <code>ref</code> et <code>ref mut</code>.</p><p data-l="en">The compiler says "no" before production says "ouch". Single ownership, <code>ref</code> and <code>ref mut</code> borrows.</p></div>
 		<div class="card"><h3 data-en="Fast">Rapide</h3><p data-l="fr">Compilé en C, il finit ses boucles avant que ton café refroidisse.</p><p data-l="en">Compiled to C, it finishes its loops before your coffee gets cold.</p></div>
 		<div class="card"><h3 data-en="Concurrent">Concurrent</h3><p data-l="fr"><code>spawn</code>, canaux, <code>select</code> : des tâches qui avancent en parallèle. Contrairement à certaines réunions.</p><p data-l="en"><code>spawn</code>, channels, <code>select</code>: tasks that move forward in parallel. Unlike some meetings.</p></div>
+	</div>
+
+	<h2 data-en="Under the hood">Sous le capot</h2>
+	<p data-l="fr">Simple à écrire ne veut pas dire simple à construire. Derrière chaque <code>print</code>, il y a :</p>
+	<p data-l="en">Simple to write doesn't mean simple to build. Behind every <code>print</code> there is:</p>
+	<div class="cols">
+		<div class="card"><h3 data-en="5 engines, 1 answer">5 moteurs, 1 réponse</h3><p data-l="fr">Interpréteur, machine virtuelle à bytecode, compilation native par deux chemins, et un compilateur de Zix écrit en Zix. Chaque exemple passe dans tous, et ils doivent tous répondre la même chose, au caractère près.</p><p data-l="en">Interpreter, bytecode virtual machine, native compilation through two paths, and a Zix compiler written in Zix. Every example runs through all of them, and they must all answer the same thing, down to the character.</p></div>
+		<div class="card"><h3 data-en="An ownership checker">Un vérificateur de propriété</h3><p data-l="fr">Déplacements, emprunts, copies : tout est décidé à la compilation, paramètres empruntés déduits automatiquement, sans annotation de durée de vie à écrire.</p><p data-l="en">Moves, borrows, copies: everything is decided at compile time, with borrowed parameters inferred automatically and no lifetime annotations to write.</p></div>
+		<div class="card"><h3 data-en="A hand-made runtime">Un runtime fait main</h3><p data-l="fr">Le code C généré gère sa mémoire avec un comptage de références et un collecteur de cycles, et ses boucles typées tournent en C pur.</p><p data-l="en">The generated C manages its memory with reference counting and a cycle collector, and its typed loops run as plain C.</p></div>
+		<div class="card"><h3 data-en="A real type system">Un vrai système de types</h3><p data-l="fr">Tableaux et maps typés, enums avec données, <code>match</code> exhaustif, <code>Option</code> / <code>Result</code>, interfaces, chaînes formatées <code>f"…"</code>.</p><p data-l="en">Typed arrays and maps, data enums, exhaustive <code>match</code>, <code>Option</code> / <code>Result</code>, interfaces, formatted strings <code>f"…"</code>.</p></div>
+		<div class="card"><h3 data-en="All the tooling">Tout l'outillage</h3><p data-l="fr">REPL, formateur qui garde tes commentaires, serveur LSP pour ton éditeur, messages d'erreur avec la ligne, et ce playground qui fait tourner le compilateur entier dans ton navigateur.</p><p data-l="en">REPL, a formatter that keeps your comments, an LSP server for your editor, error messages with the line number, and this playground running the entire compiler in your browser.</p></div>
+		<div class="card"><h3 data-en="~30,000 lines">~30 000 lignes</h3><p data-l="fr">De compilateur, de runtime et de tests, plus de 5 000 écrites en Zix lui-même. Le tout tient dans un seul fichier d’une dizaine de Mo.</p><p data-l="en">Of compiler, runtime and tests, more than 5,000 of them written in Zix itself. All of it fits in a single file of about ten MB.</p></div>
 	</div>
 
 	<h2 id="installer" data-en="Install">Installer</h2>
