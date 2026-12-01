@@ -70,8 +70,13 @@ pre {
 .b { color: var(--hl-b); }
 .f { color: var(--hl-f); }
 
-/* En-tête commun */
+/* En-tête commun, fixé en haut (navigation et langue toujours à portée).
+   --top-h : sa hauteur, mesurée par i18n.js (deux lignes sur mobile). */
+html { scroll-padding-top: calc(var(--top-h, 58px) + 12px); }
 .top {
+	position: sticky;
+	top: 0;
+	z-index: 50;
 	display: flex;
 	align-items: center;
 	gap: 22px;

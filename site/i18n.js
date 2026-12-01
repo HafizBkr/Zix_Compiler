@@ -62,6 +62,12 @@
 			const anchor = top.querySelector(".spacer");
 			if (anchor) anchor.after(box); else top.appendChild(box);
 		}
+		// Hauteur de l'en-tête fixe (CSS --top-h) : ancres et sommaire de la doc se placent dessous.
+		if (top) {
+			const setH = () => html.style.setProperty("--top-h", top.offsetHeight + "px");
+			setH();
+			if (window.ResizeObserver) new ResizeObserver(setH).observe(top);
+		}
 	}
 	if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", apply);
 	else apply();

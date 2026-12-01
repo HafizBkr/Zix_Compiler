@@ -9,7 +9,7 @@
 <script src="../i18n.js"></script>
 <style>
 	.docs { display: grid; grid-template-columns: 250px minmax(0, 1fr); max-width: 1180px; margin: 0 auto; }
-	.side { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow: auto; padding: 28px 18px; font-size: 14px; border-right: 1px solid var(--line); }
+	.side { position: sticky; top: var(--top-h, 58px); align-self: start; max-height: calc(100vh - var(--top-h, 58px)); overflow: auto; padding: 28px 18px; font-size: 14px; border-right: 1px solid var(--line); }
 	.side h4 { margin: 0 0 8px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
 	.side a { display: block; color: var(--muted); text-decoration: none; padding: 3px 0; }
 	.side a:hover, .side a.on { color: var(--text); }
