@@ -48,8 +48,8 @@
 	<p class="lead" data-l="en">Zix is a language that reads like a recipe and tidies up its own memory.</p>
 	<p class="muted" data-l="fr">Garanti sans ramasse-miettes : chez nous, on ne mange pas au-dessus du clavier.</p>
 	<p class="muted" data-l="en">Guaranteed garbage-collector free: around here, nobody eats over the keyboard.</p>
-	<p class="bench-hl" data-l="fr">Compilé en C : <b>fib(35) en 0,01 s</b>, <b>100 millions de tours de boucle en 0,06 s</b>, 1,5 Mo de mémoire. La vitesse du C. <a href="#benchmarks">Voir les mesures</a></p>
-	<p class="bench-hl" data-l="en">Compiled to C: <b>fib(35) in 0.01 s</b>, <b>100 million loop iterations in 0.06 s</b>, 1.5 MB of memory. C speed. <a href="#benchmarks">See the numbers</a></p>
+	<p class="bench-hl" data-l="fr">Compilé en C : <b>fib(40) en 0,10 s</b>, à égalité avec le C, devant Rust (0,17 s) et Go (0,30 s). 1,5 Mo de mémoire. <a href="#benchmarks">Voir les mesures</a></p>
+	<p class="bench-hl" data-l="en">Compiled to C: <b>fib(40) in 0.10 s</b>, level with C, ahead of Rust (0.17 s) and Go (0.30 s). 1.5 MB of memory. <a href="#benchmarks">See the numbers</a></p>
 	<div class="cta">
 		<a class="btn primary" id="cta-play" href="play/" data-en="Try it in your browser">Essayer dans le navigateur</a>
 		<a class="btn" href="#installer" data-en="Install Zix">Installer Zix</a>
@@ -63,21 +63,21 @@
 		<pre class="term-body" id="term"></pre>
 	</div>
 
-	<h2 id="benchmarks" data-en="Benchmarks">Benchmarks</h2>
-	<p data-l="fr">Mesurés le 1<sup>er</sup> décembre 2026 sur Linux x86-64 (gcc 13 <code>-O2</code>), meilleur temps sur 3 exécutions, pic mémoire entre parenthèses.</p>
-	<p data-l="en">Measured on December 1, 2026 on Linux x86-64 (gcc 13 <code>-O2</code>), best time out of 3 runs, peak memory in parentheses.</p>
+	<h2 id="benchmarks" data-en="Benchmarks: Zix vs C, Rust and Go">Benchmarks : Zix face à C, Rust et Go</h2>
+	<p data-l="fr">Mesurés le 1<sup>er</sup> décembre 2026 sur Linux x86-64 (gcc 13 <code>-O2</code>, rustc <code>-O</code>, go 1.23), meilleur temps sur 3 exécutions, pic mémoire entre parenthèses. Même programme dans chaque langage.</p>
+	<p data-l="en">Measured on December 1, 2026 on Linux x86-64 (gcc 13 <code>-O2</code>, rustc <code>-O</code>, go 1.23), best time out of 3 runs, peak memory in parentheses. Same program in every language.</p>
 	<table id="bench">
-		<thead><tr><th data-en="Engine">Moteur</th><th data-en="fib(35), recursive">fib(35), récursif</th><th data-en="Loop, 100 M iterations"><code>while</code>, 100 M tours</th></tr></thead>
+		<thead><tr><th data-en="Language">Langage</th><th data-en="fib(40), recursive (331 M calls)">fib(40), récursif (331 M appels)</th><th data-en="Loop, 100 M iterations">Boucle, 100 M tours</th></tr></thead>
 		<tbody>
-			<tr><td><code>zix -build -c</code></td><td>0,01 s (1,5 Mo)</td><td>0,06 s (1,6 Mo)</td></tr>
-			<tr><td><code>zix -build</code></td><td>0,04 s (1,9 Mo)</td><td>3,0 s (13 Mo)</td></tr>
-			<tr><td><code>zix -vm</code></td><td>1,2 s (8 Mo)</td><td data-en="~7.8 s (16 MB)*">~7,8 s (16 Mo)*</td></tr>
-			<tr><td><code>zix</code> <span data-en="(interpreter)">(interpréteur)</span></td><td>2,5 s (8 Mo)</td><td data-en="~12 s (13 MB)*">~12 s (13 Mo)*</td></tr>
-			<tr class="muted"><td data-en="C reference">Référence C</td><td>0,01 s (1,5 Mo)</td><td>0,07 s (1,5 Mo)</td></tr>
+			<tr class="zix"><td><b>Zix</b> <code>-build -c</code></td><td><b>0,10 s</b> (1,5 Mo)</td><td><b>0,05 s</b> (1,7 Mo)</td></tr>
+			<tr><td>C <code>gcc -O2</code></td><td>0,10 s (1,5 Mo)</td><td>0,06 s (1,5 Mo)</td></tr>
+			<tr><td>Rust <code>-O</code></td><td>0,17 s (2,0 Mo)</td><td>0,06 s (1,9 Mo)</td></tr>
+			<tr><td>Go</td><td>0,30 s (1,8 Mo)</td><td>0,05 s (1,9 Mo)</td></tr>
+			<tr class="zix"><td><b>Zix</b> <code>-build</code> <span data-en="(via Go)">(via Go)</span></td><td>0,38 s (1,7 Mo)</td><td>3,0 s (13 Mo)</td></tr>
 		</tbody>
 	</table>
-	<p class="muted" data-l="fr">* extrapolé à partir de 10 M tours. Compilé en C, Zix tourne à la vitesse du C sur ces deux tests.</p>
-	<p class="muted" data-l="en">* extrapolated from 10 M iterations. Compiled to C, Zix runs at C speed on both tests.</p>
+	<p data-l="fr">Sans compilation, sur fib(35) (30 M appels) : machine virtuelle <code>zix -vm</code> 1,2 s, interpréteur <code>zix</code> 2,5 s, 8 Mo de mémoire.</p>
+	<p data-l="en">Without compiling, on fib(35) (30 M calls): virtual machine <code>zix -vm</code> 1.2 s, interpreter <code>zix</code> 2.5 s, 8 MB of memory.</p>
 
 	<div class="cols">
 		<div class="card"><h3 data-en="Readable">Lisible</h3><p data-l="fr">Si tu sais lire une recette, tu sais lire du Zix. Structs, méthodes, interfaces, closures, <code>try</code>/<code>catch</code>.</p><p data-l="en">If you can read a recipe, you can read Zix. Structs, methods, interfaces, closures, <code>try</code>/<code>catch</code>.</p></div>
