@@ -11,7 +11,7 @@ sur le site (section « Où en est Zix »).
 Ce dépôt contient son site public : le code de Zix lui-même n’est pas ici.
 
 - **Essayer dans le navigateur** (rien à installer) : @SITE_URL@/play/
-- **10 défis avec des personnages** : @SITE_URL@/play/?defis
+- **30 défis avec des personnages** : @SITE_URL@/play/?defis
 - **Documentation** : @SITE_URL@/docs/
 - **Installer** :
   ```bash

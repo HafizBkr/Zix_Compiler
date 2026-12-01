@@ -48,13 +48,13 @@
 	<p class="lead" data-l="en">Zix is a language that reads like a recipe and tidies up its own memory.</p>
 	<p class="muted" data-l="fr">Garanti sans ramasse-miettes : chez nous, on ne mange pas au-dessus du clavier.</p>
 	<p class="muted" data-l="en">Guaranteed garbage-collector free: around here, nobody eats over the keyboard.</p>
-	<p class="bench-hl" data-l="fr">Compilé en C : <b>fib(40) en 0,10 s</b>, à égalité avec le C, devant Rust (0,17 s) et Go (0,30 s). 1,5 Mo de mémoire. <a href="#benchmarks">Voir les mesures</a></p>
-	<p class="bench-hl" data-l="en">Compiled to C: <b>fib(40) in 0.10 s</b>, level with C, ahead of Rust (0.17 s) and Go (0.30 s). 1.5 MB of memory. <a href="#benchmarks">See the numbers</a></p>
+	<p class="bench-hl" data-l="fr">Compilé en C : <b>fib(40) en 0,09 s</b>, au niveau du C (0,10 s), devant Rust (0,21 s) et Go (0,38 s). 1,5 Mo de mémoire. <a href="#benchmarks">Voir les mesures</a></p>
+	<p class="bench-hl" data-l="en">Compiled to C: <b>fib(40) in 0.09 s</b>, on par with C (0.10 s), ahead of Rust (0.21 s) and Go (0.38 s). 1.5 MB of memory. <a href="#benchmarks">See the numbers</a></p>
 	<div class="cta">
 		<a class="btn primary" id="cta-play" href="play/" data-en="Try it in your browser">Essayer dans le navigateur</a>
 		<a class="btn" href="#installer" data-en="Install Zix">Installer Zix</a>
 		<a class="btn" href="docs/" data-en="Read the guide">Lire le guide</a>
-		<a class="btn" href="play/?defis" data-en="🏆 10 challenges">🏆 10 défis</a>
+		<a class="btn" href="play/?defis" data-en="🏆 30 challenges">🏆 30 défis</a>
 	</div>
 	<p class="muted" style="font-size:14px">Version @VERSION@</p>
 
@@ -64,16 +64,16 @@
 	</div>
 
 	<h2 id="benchmarks" data-en="Benchmarks: Zix vs C, Rust and Go">Benchmarks : Zix face à C, Rust et Go</h2>
-	<p data-l="fr">Mesurés le 1<sup>er</sup> décembre 2026 sur Linux x86-64 (gcc 13 <code>-O2</code>, rustc <code>-O</code>, go 1.23), meilleur temps sur 3 exécutions, pic mémoire entre parenthèses. Même programme dans chaque langage.</p>
-	<p data-l="en">Measured on December 1, 2026 on Linux x86-64 (gcc 13 <code>-O2</code>, rustc <code>-O</code>, go 1.23), best time out of 3 runs, peak memory in parentheses. Same program in every language.</p>
+	<p data-l="fr">Mesurés le 1<sup>er</sup> décembre 2026 sur un ordinateur portable Lenovo ThinkPad E14 Gen 7 : processeur Intel Core Ultra 7 255H (16 cœurs), 32 Go de mémoire, Ubuntu 24.04 (noyau Linux 7.0), programmes lancés l’un après l’autre. Compilateurs : gcc 13.3 <code>-O2</code>, rustc 1.97 <code>-O</code>, go 1.23. Meilleur temps sur 10 exécutions, pic mémoire entre parenthèses. Même programme dans chaque langage, classé par temps sur fib(40).</p>
+	<p data-l="en">Measured on December 1, 2026 on a Lenovo ThinkPad E14 Gen 7 laptop: Intel Core Ultra 7 255H processor (16 cores), 32 GB of memory, Ubuntu 24.04 (Linux kernel 7.0), programs run one after another. Compilers: gcc 13.3 <code>-O2</code>, rustc 1.97 <code>-O</code>, go 1.23. Best time out of 10 runs, peak memory in parentheses. Same program in every language, ranked by fib(40) time.</p>
 	<table id="bench">
-		<thead><tr><th data-en="Language">Langage</th><th data-en="fib(40), recursive (331 M calls)">fib(40), récursif (331 M appels)</th><th data-en="Loop, 100 M iterations">Boucle, 100 M tours</th></tr></thead>
+		<thead><tr><th>#</th><th data-en="Language">Langage</th><th data-en="fib(40), recursive (331 M calls)">fib(40), récursif (331 M appels)</th><th data-en="Loop, 100 M iterations">Boucle, 100 M tours</th></tr></thead>
 		<tbody>
-			<tr class="zix"><td><b>Zix</b> <code>-build -c</code></td><td><b>0,10 s</b> (1,5 Mo)</td><td><b>0,05 s</b> (1,7 Mo)</td></tr>
-			<tr><td>C <code>gcc -O2</code></td><td>0,10 s (1,5 Mo)</td><td>0,06 s (1,5 Mo)</td></tr>
-			<tr><td>Rust <code>-O</code></td><td>0,17 s (2,0 Mo)</td><td>0,06 s (1,9 Mo)</td></tr>
-			<tr><td>Go</td><td>0,30 s (1,8 Mo)</td><td>0,05 s (1,9 Mo)</td></tr>
-			<tr class="zix"><td><b>Zix</b> <code>-build</code> <span data-en="(via Go)">(via Go)</span></td><td>0,37 s (1,7 Mo)</td><td>0,06 s (1,8 Mo)</td></tr>
+			<tr class="zix"><td>1</td><td><b>Zix</b> <code>-build -c</code></td><td><b>0,09 s</b> (1,5 Mo)</td><td><b>0,06 s</b> (1,7 Mo)</td></tr>
+			<tr><td>2</td><td>C <code>gcc -O2</code></td><td>0,10 s (1,5 Mo)</td><td>0,07 s (1,5 Mo)</td></tr>
+			<tr><td>3</td><td>Rust <code>-O</code></td><td>0,21 s (1,9 Mo)</td><td>0,09 s (2,0 Mo)</td></tr>
+			<tr class="zix"><td>4</td><td><b>Zix</b> <code>-build</code> <span data-en="(via Go)">(via Go)</span></td><td>0,37 s (1,7 Mo)</td><td>0,07 s (1,8 Mo)</td></tr>
+			<tr><td>5</td><td>Go</td><td>0,38 s (1,9 Mo)</td><td>0,07 s (1,8 Mo)</td></tr>
 		</tbody>
 	</table>
 	<p data-l="fr">Compilé en C, Zix tient le rythme du C ; compilé via Go, celui de Go.</p>

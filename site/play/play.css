@@ -39,12 +39,25 @@ body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 	padding: 14px 16px 14px 8px;
 	font: 14px/21px var(--mono);
 	tab-size: 4;
+	-moz-tab-size: 4;
 	white-space: pre;
+	overflow-wrap: normal;
+	word-break: normal;
+	letter-spacing: 0;
+	font-kerning: none;
+	font-variant-ligatures: none;
+	font-feature-settings: "liga" 0, "calt" 0;
+	text-rendering: optimizeSpeed;
+	box-sizing: border-box;
 	overflow: hidden;
 	background: transparent;
 	border-radius: 0;
 }
 .code pre.hl { position: absolute; inset: 0; pointer-events: none; color: var(--text); }
+/* Le texte coloré doit occuper exactement les mêmes cases que le textarea :
+   pas de taille réduite (code { 0.92em } global), pas de gras ni d'italique,
+   pas de ligatures ni de crénage. */
+.code pre.hl code, .code pre.hl span { font: inherit; font-size: inherit; font-weight: inherit; font-style: inherit; }
 .code pre.hl .badline { background: color-mix(in srgb, var(--danger) 14%, transparent); display: inline-block; min-width: 100%; }
 .code textarea {
 	position: relative;
@@ -55,6 +68,8 @@ body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 	outline: none;
 	color: transparent;
 	caret-color: var(--text);
+	-webkit-appearance: none;
+	appearance: none;
 	-webkit-text-fill-color: transparent;
 }
 .code textarea::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); -webkit-text-fill-color: transparent; }
@@ -187,3 +202,11 @@ body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 	.defis-grid { grid-template-columns: 1fr; }
 	.out-head { padding: 0 10px 0 4px; }
 }
+
+.save-box { margin: 18px 0 0; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 10px; background: var(--panel-2); }
+.save-box p { margin: 0 0 10px; }
+.save-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.save-actions .reset-all { margin-left: auto; }
+.my-sol { margin: 14px 0 0; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; background: var(--panel); }
+.my-sol summary { cursor: pointer; font-weight: 600; }
+.my-sol pre { margin: 10px 0; max-height: 260px; overflow: auto; font-size: 13px; }

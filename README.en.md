@@ -133,3 +133,7 @@ counting in the C binary; cycles are not freed there). Details:
 - VS Code: syntax highlighting and a minimal language server (`zix-lsp`,
   diagnostics and completion) in [`editors/vscode/`](editors/vscode/).
 - Tests: `go test ./...`
+
+## License
+
+Zix is released under the MIT License: see [LICENSE](LICENSE).

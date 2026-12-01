@@ -10,7 +10,9 @@ Mesure Zix face à C, Go et Rust sur un workload identique, pour **situer** Zix 
 
 ## Mesures du 1er décembre 2026 (tous les moteurs)
 
-Linux x86-64, gcc 13 `-O2`, meilleur temps sur 3, pic RSS.
+Machine : Lenovo ThinkPad E14 Gen 7, Intel Core Ultra 7 255H (16 cœurs), 32 Go,
+Ubuntu 24.04.5 (noyau 7.0.0), gcc 13.3 `-O2`, rustc 1.97.1 `-O`, go 1.23.2.
+Meilleur temps sur 3 (10 pour le tableau du site), pic RSS.
 
 | Moteur | fib(35) | `while` 100 M tours |
 |---|---|---|
