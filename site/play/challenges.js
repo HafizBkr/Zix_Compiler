@@ -11,7 +11,11 @@
 	const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 	const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-	let st = { done: {}, codes: {} };
+	// st.done : défis réussis ; st.codes : brouillons ; st.solutions : code de
+	// la première réussite et des suivantes ({ code, date }), jamais effacé
+	// par « Recommencer ». Tout reste dans ce navigateur (localStorage).
+	const fresh = () => ({ done: {}, codes: {}, solutions: {} });
+	let st = fresh();
 	try { st = Object.assign(st, JSON.parse(localStorage.getItem("zix-defis") || "{}")); } catch (e) { /* neuf */ }
 	const save = () => { try { localStorage.setItem("zix-defis", JSON.stringify(st)); } catch (e) { /* privé */ } };
 	let current = -1, freeCode = null, hints = 0, checking = false;
@@ -52,19 +56,60 @@
 				<b>${esc(t.title)}</b><span class="who">${esc(t.who)}</span></span></button>`;
 		});
 		html += `</div>`;
-		if (n > 0) html += `<button class="link reset-all" type="button">${T("Effacer ma progression", "Reset my progress")}</button>`;
+		html += `<div class="save-box"><p class="small">💾 ${T("Ta progression et tes solutions sont sauvegardées <b>dans ce navigateur</b>, rien n'est envoyé. Pour les retrouver ailleurs, exporte-les puis importe le fichier.", "Your progress and solutions are saved <b>in this browser</b>; nothing is sent anywhere. To get them elsewhere, export them and import the file.")}</p>
+			<div class="save-actions"><button class="btn export" type="button">⬇ ${T("Exporter ma progression", "Export my progress")}</button>
+			<button class="btn import" type="button">⬆ ${T("Importer", "Import")}</button>
+			<input type="file" accept="application/json,.json" class="import-file" hidden>
+			${n > 0 ? `<button class="link reset-all" type="button">${T("Effacer ma progression", "Reset my progress")}</button>` : ""}</div></div>`;
 		panel.innerHTML = html;
+		panel.querySelector(".export").onclick = exportProgress;
+		const file = panel.querySelector(".import-file");
+		panel.querySelector(".import").onclick = () => file.click();
+		file.onchange = () => { if (file.files[0]) importProgress(file.files[0]); };
 		panel.querySelectorAll(".defi-card").forEach((b) => (b.onclick = () => open(+b.dataset.i)));
 		const ra = panel.querySelector(".reset-all");
 		if (ra) ra.onclick = () => {
-			if (!confirm(T("Effacer la progression et les brouillons des défis ?", "Erase your progress and challenge drafts?"))) return;
-			st = { done: {}, codes: {} };
+			if (!confirm(T("Effacer la progression, les solutions et les brouillons des défis ?", "Erase your progress, solutions and challenge drafts?"))) return;
+			st = fresh();
 			save();
 			updateCount();
 			renderList();
 		};
 		panel.scrollTop = 0;
 	}
+
+	// ------------------------------------------------------------ sauvegarde
+	function exportProgress() {
+		const data = JSON.stringify({ zix: "defis", version: 1, date: new Date().toISOString(), ...st }, null, 1);
+		const a = document.createElement("a");
+		a.href = URL.createObjectURL(new Blob([data], { type: "application/json" }));
+		a.download = "zix-defis-" + new Date().toISOString().slice(0, 10) + ".json";
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+		setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+	}
+	// Fusionne un export : rien de ce qui est déjà ici n'est perdu.
+	async function importProgress(f) {
+		let d;
+		try { d = JSON.parse(await f.text()); } catch (e) { d = null; }
+		if (!d || d.zix !== "defis" || typeof d.done !== "object") {
+			alert(T("Ce fichier n'est pas un export de progression Zix.", "This file is not a Zix progress export."));
+			return;
+		}
+		const ids = new Set(CH.map((c) => c.id));
+		let added = 0;
+		for (const id of Object.keys(d.done || {})) if (ids.has(id) && d.done[id] && !st.done[id]) { st.done[id] = true; added++; }
+		for (const [id, s] of Object.entries(d.solutions || {})) {
+			if (ids.has(id) && s && typeof s.code === "string" && (!st.solutions[id] || (s.date || "") > (st.solutions[id].date || ""))) st.solutions[id] = { code: s.code, date: String(s.date || "") };
+		}
+		for (const [id, code] of Object.entries(d.codes || {})) if (ids.has(id) && typeof code === "string" && st.codes[id] == null) st.codes[id] = code;
+		save();
+		updateCount();
+		renderList();
+		alert(T(`Import terminé : ${added} défi(s) réussi(s) ajouté(s).`, `Import done: ${added} completed challenge(s) added.`));
+	}
+	const fmtDate = (iso) => { try { return new Date(iso).toLocaleDateString(L === "en" ? "en-GB" : "fr-FR", { day: "numeric", month: "long", year: "numeric" }); } catch (e) { return ""; } };
 
 	// ------------------------------------------------------------ un défi
 	function open(i) {
@@ -109,8 +154,10 @@
 			</div>
 			<div class="hints"></div>
 			<div class="result" aria-live="polite"></div>
+			${mySolution(c)}
 		</div>`;
 		const q = (s) => panel.querySelector(s);
+		bindSolution(c);
 		q(".back").onclick = quit;
 		q(".verify").onclick = verify;
 		q(".hint").onclick = () => {
@@ -126,6 +173,33 @@
 			q(".result").innerHTML = "";
 		};
 		panel.scrollTop = 0;
+	}
+
+	// Bloc « Ma solution » d'un défi réussi.
+	function mySolution(c) {
+		const s = st.solutions[c.id];
+		if (!s) return st.done[c.id] ? `<p class="muted small my-sol-none">${T("Réussi avant la sauvegarde des solutions : vérifie-le à nouveau pour garder ta solution.", "Solved before solutions were saved: check it again to keep your solution.")}</p>` : "";
+		return `<details class="my-sol"><summary>📜 ${T("Ma solution", "My solution")}${s.date ? " · " + T("réussie le", "solved on") + " " + esc(fmtDate(s.date)) : ""}</summary>
+			<pre>${window.zixHighlight ? window.zixHighlight(s.code) : esc(s.code)}</pre>
+			<button class="btn load-sol" type="button">${T("Remettre ma solution dans l'éditeur", "Put my solution back in the editor")}</button></details>`;
+	}
+	function bindSolution(c) {
+		const b = panel.querySelector(".load-sol");
+		if (b) b.onclick = () => {
+			const s = st.solutions[c.id];
+			if (!s) return;
+			if (window.ZixPlay.getCode() !== s.code && !confirm(T("Remplacer le code de l'éditeur par ta solution ?", "Replace the editor code with your solution?"))) return;
+			window.ZixPlay.setCode(s.code);
+			st.codes[c.id] = s.code;
+			save();
+		};
+	}
+	function refreshSolution(c) {
+		const old = panel.querySelector(".my-sol, .my-sol-none");
+		const html = mySolution(c);
+		if (old) old.outerHTML = html || "";
+		else if (html) panel.querySelector(".defi").insertAdjacentHTML("beforeend", html);
+		bindSolution(c);
 	}
 
 	// Exécute le programme dans un Web Worker à part (sortie capturée).
@@ -155,13 +229,16 @@
 		btn.disabled = true;
 		res.innerHTML = `<p class="muted">${c.emoji} ${T("Je regarde ça…", "Let me look at that…")}</p>`;
 		let r;
-		try { r = await window.zixCheckChallenge(t, window.ZixPlay.getCode(), runCapture); }
+		const code = window.ZixPlay.getCode();
+		try { r = await window.zixCheckChallenge(t, code, runCapture); }
 		finally { checking = false; btn.disabled = false; }
 		if (current < 0 || CH[current] !== c) return;
 		if (r.ok) {
 			const first = !st.done[c.id];
 			st.done[c.id] = true;
+			st.solutions[c.id] = { code, date: new Date().toISOString() };
 			save();
+			refreshSolution(c);
 			updateCount();
 			const next = CH.findIndex((x, k) => k > current && !st.done[x.id]);
 			const nextAny = next >= 0 ? next : CH.findIndex((x) => !st.done[x.id]);
