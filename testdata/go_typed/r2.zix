@@ -1,0 +1,6 @@
+var n = 0;
+var t = 0;
+for i in range(
+   10 / n) {
+    t = t + i;
+}

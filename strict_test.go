@@ -139,7 +139,7 @@ var noGCPrograms = map[string]bool{
 	"examples/scripting.zix": false, "examples/stdlib2.zix": false, "examples/nogc_erreurs.zix": false,
 	"examples/concurrence.zix": false, "examples/parallele.zix": false,
 	"examples/methods.zix": false, "examples/interfaces.zix": false, "selfhost/full.zix": false,
-	"selfhost/demo.zix": false, "examples/copies.zix": false, "examples/tableaux_types.zix": false, "examples/boucles_natives.zix": false, "examples/emprunts.zix": false, "examples/affectations.zix": false,
+	"selfhost/demo.zix": false, "examples/copies.zix": false, "examples/tableaux_types.zix": false, "examples/boucles_natives.zix": false, "examples/emprunts.zix": false, "examples/affectations.zix": false, "examples/chaines.zix": false, "examples/maps_typees.zix": false, "examples/enums.zix": false, "examples/option_result.zix": false, "examples/emprunts_elements.zix": false,
 	"examples/cycles.zix": false, "examples/cycles_strict.zix": false,
 }
 

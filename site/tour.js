@@ -8,6 +8,7 @@
 // dans l'adresse ; un bouton « ? » la relance.
 "use strict";
 (function (root) {
+	const tr = (fr, en) => (root.t ? root.t(fr, en) : fr);
 	const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 	let state = null;
 
@@ -71,14 +72,14 @@
 		const s = state.steps[i];
 		const last = i === state.steps.length - 1;
 		const done = state.opts.done;
-		const nextLabel = last ? (done ? done.label : "Terminer") : "Suivant →";
+		const nextLabel = last ? (done ? done.label : tr("Terminer", "Done")) : tr("Suivant →", "Next →");
 		state.pop.innerHTML =
 			`<div class="tour-step">${i + 1} / ${state.steps.length}</div>` +
 			`<h3 id="tour-title">${s.title}</h3><p>${s.text}</p>` +
 			`<div class="tour-btns">` +
-			(last ? "" : `<button class="tour-skip" type="button">Passer la visite</button>`) +
+			(last ? "" : `<button class="tour-skip" type="button">${tr("Passer la visite", "Skip the tour")}</button>`) +
 			`<span></span>` +
-			(i > 0 ? `<button class="tour-prev" type="button">← Précédent</button>` : "") +
+			(i > 0 ? `<button class="tour-prev" type="button">${tr("← Précédent", "← Back")}</button>` : "") +
 			`<button class="tour-next" type="button">${nextLabel}</button></div>` +
 			`<div class="tour-arrow"></div>`;
 		const q = (c) => state.pop.querySelector(c);
@@ -144,8 +145,8 @@
 		opts = opts || {};
 		const btn = el("button", "tour-help", "?");
 		btn.type = "button";
-		btn.title = "Visite guidée";
-		btn.setAttribute("aria-label", "Lancer la visite guidée");
+		btn.title = tr("Visite guidée", "Guided tour");
+		btn.setAttribute("aria-label", tr("Lancer la visite guidée", "Start the guided tour"));
 		btn.onclick = () => start(name, steps, opts);
 		document.body.appendChild(btn);
 		let seen = false;

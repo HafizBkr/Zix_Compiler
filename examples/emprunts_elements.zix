@@ -1,0 +1,25 @@
+// Emprunter un élément ou un champ : ref t[i], ref mut p.x, ref t[i].f.
+// L'élément est retiré sans copie pendant l'appel, puis remis à sa place.
+struct Joueur { nom string, score int, bonus array }
+func ajoute(n ref mut int, k int) { n += k; }
+func renomme(j ref mut Joueur, nom string) { j.nom = nom; j.score += 1; }
+func taille(t ref array) int { return len(t); }
+func double(x ref mut int) int { x *= 2; return x; }
+var scores = [10, 20, 30];
+ajoute(ref mut scores[1], 5);
+print(scores);
+var equipe = [Joueur{nom: "ada", score: 1, bonus: [1, 2]}, Joueur{nom: "bob", score: 2, bonus: []}];
+renomme(ref mut equipe[0], "Ada");
+ajoute(ref mut equipe[1].score, 40);
+var nb = taille(ref equipe[0].bonus);
+print(equipe[0].nom, equipe[0].score, equipe[1].score, nb);
+var j = Joueur{nom: "cy", score: 0, bonus: [7]};
+ajoute(ref mut j.score, 3);
+var d = double(ref mut scores[2]);
+print(j.score, d, scores);
+func premier(t ref mut array) int { return double(ref mut t[0]); }
+var tab = [4, 5];
+print(premier(ref mut tab), tab);
+var i = 1;
+ajoute(ref mut scores[i], 1);
+print(scores);

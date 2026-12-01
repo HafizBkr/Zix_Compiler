@@ -1,0 +1,45 @@
+// Enums à données et match : chaque variante est une struct ; match teste la
+// variante et lie ses champs ; un match qui oublie une variante est refusé.
+enum Forme { Cercle(r float), Rect(l float, h float), Vide }
+func aire(f Forme) float {
+    match f {
+        Cercle(r) => { return 3.14 * r * r; }
+        Rect(l, h) => return l * h;
+        Vide => return 0.0;
+    }
+    return -1.0;
+}
+func decris(f) string {
+    var s = "";
+    match f {
+        Cercle(_) => s = "un cercle",
+        Rect(l, _) => { s = f"un rectangle de largeur {l}"; }
+        _ => s = "rien",
+    }
+    return s;
+}
+var formes = [Cercle(1.0), Rect(2.0, 3.0), Vide, Cercle(2.0)];
+var total = 0.0;
+for f in formes {
+    total += aire(f);
+    print(decris(f), "->", aire(f));
+}
+print("total :", total);
+func fabrique(n int) { if n == 0 { return Vide; } return Rect(1.0, float(n)); }
+match fabrique(3) {
+    Rect(l, h) => print("rect", l, h),
+    _ => print("autre"),
+}
+print(match("abc", "b"));
+
+// Un match peut précéder la déclaration de son enum.
+func nom(f) string {
+    match f {
+        Chat(n) => return "chat " + n,
+        Chien(n, _) => return "chien " + n,
+        Poisson => return "poisson",
+    }
+    return "?";
+}
+enum Animal { Chat(nom string), Chien(nom string, age int), Poisson }
+print(nom(Chat("Félix")), nom(Chien("Rex", 3)), nom(Poisson));

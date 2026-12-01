@@ -289,3 +289,42 @@ func walkStmts(list []ast.Statement, e func(ast.Expression), decl func(string)) 
 		}
 	}
 }
+
+// capturedNames ajoute à acc les noms utilisés (lus, empruntés, affectés)
+// dans list, fonctions imbriquées comprises (comme cap_stmts dans check.zix).
+func capturedNames(list []ast.Statement, acc map[string]bool) {
+	var e func(ast.Expression)
+	e = func(x ast.Expression) {
+		switch n := x.(type) {
+		case *ast.Identifier:
+			acc[n.Name] = true
+		case *ast.BorrowExpression:
+			acc[n.Name] = true
+		case *ast.InfixExpression:
+			e(n.Left)
+			e(n.Right)
+		case *ast.PrefixExpression:
+			e(n.Right)
+		case *ast.IndexExpression:
+			e(n.Left)
+			e(n.Index)
+		case *ast.FieldAccess:
+			e(n.Target)
+		case *ast.CallExpression:
+			for _, a := range n.Arguments {
+				e(a)
+			}
+		case *ast.ArrayLiteral:
+			for _, y := range n.Elements {
+				e(y)
+			}
+		case *ast.StructLiteral:
+			for _, f := range n.Fields {
+				e(f.Value)
+			}
+		case *ast.FunctionLiteral:
+			capturedNames(n.Body.Statements, acc)
+		}
+	}
+	walkStmts(list, e, func(name string) { acc[name] = true })
+}

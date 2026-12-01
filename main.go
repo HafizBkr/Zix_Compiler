@@ -27,6 +27,7 @@ import (
 	"hafizbkrcompiler/checker"
 	"hafizbkrcompiler/compiler"
 	"hafizbkrcompiler/ctranspile"
+	"hafizbkrcompiler/format"
 	"hafizbkrcompiler/interp"
 	"hafizbkrcompiler/lexer"
 	"hafizbkrcompiler/object"
@@ -139,19 +140,25 @@ func main() {
 	}
 
 	// -- Formateur : reparse puis réaffiche à partir de l'AST --------------
-	if *doFmt {
+	if *doFmt { // garde commentaires et syntaxe ; seuls l'indentation et les espaces changent
 		names := map[string]bool{}
 		collectStructNames(filename, map[string]bool{}, names)
 		p := parser.New(lexer.New(string(src)))
 		for n := range names {
 			p.RegisterStruct(n)
 		}
-		prog := p.ParseProgram()
+		p.RegisterDecls(collectDecls(filename))
+		p.ParseProgram()
 		if errs := p.Errors(); len(errs) > 0 {
 			reportErrors("Syntax errors", errs)
 			os.Exit(1)
 		}
-		fmt.Print(prog.String())
+		out, err := format.Format(string(src))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Print(out)
 		return
 	}
 
@@ -430,6 +437,46 @@ func collectStructNames(path string, scanned, names map[string]bool) {
 	}
 }
 
+// collectDecls : déclarations struct / enum d'un fichier et de ses imports.
+func collectDecls(path string) parser.Decls {
+	all := parser.Decls{Fields: map[string][]string{}, Variants: map[string][]string{}}
+	var walk func(string, map[string]bool)
+	walk = func(path string, seen map[string]bool) {
+		abs, _ := filepath.Abs(path)
+		if seen[abs] {
+			return
+		}
+		seen[abs] = true
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return
+		}
+		d := parser.ScanDecls(string(src))
+		for k, v := range d.Fields {
+			if _, ok := all.Fields[k]; !ok {
+				all.Fields[k] = v
+			}
+		}
+		for k, v := range d.Variants {
+			if _, ok := all.Variants[k]; !ok {
+				all.Variants[k] = v
+			}
+		}
+		l := lexer.New(string(src))
+		var prev token.Token
+		for t := l.Next(); t.Type != token.EOF; t = l.Next() {
+			if prev.Type == token.IMPORT && t.Type == token.STRING {
+				if ip, err := resolveImport(filepath.Dir(path), t.Literal); err == nil {
+					walk(ip, seen)
+				}
+			}
+			prev = t
+		}
+	}
+	walk(path, map[string]bool{})
+	return all
+}
+
 // resolveImport : `import "x.zix"` est relatif au fichier importateur ;
 // `import "nom"` (sans .zix) désigne un paquet installé par `zix get`.
 func resolveImport(dir, path string) (string, error) {
@@ -542,6 +589,7 @@ func loadFileReg(path string, seen, structNames map[string]bool, reg *parser.Reg
 	for n := range structNames {
 		p.RegisterStruct(n)
 	}
+	p.RegisterDecls(collectDecls(path)) // enums et structs des fichiers importés
 	p.UseRegistry(reg)
 	prog := p.ParseProgram()
 	if errs := p.Errors(); len(errs) > 0 {

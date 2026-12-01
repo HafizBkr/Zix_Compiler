@@ -1,0 +1,4 @@
+// ref d'un élément : le tableau ne peut pas servir ailleurs dans la même instruction.
+var scores = [1, 2];
+func f(x ref mut int) int { return x; }
+print(scores, f(ref mut scores[0]));

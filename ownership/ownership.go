@@ -47,6 +47,7 @@ type binding struct {
 	borrowed   bool // strict : variable de boucle (emprunte un élément)
 	frozenLine int  // strict : lue par une closure (ligne) : plus modifiable
 	reported   int  // déplacement (ligne) déjà signalé : une seule erreur par déplacement
+	pinned     bool // strict : globale lue par une fonction, jamais déplacée (copiée)
 }
 
 // scope est une portée lexicale chaînée (pas de shadowing dans cette version).
@@ -78,6 +79,8 @@ type Checker struct {
 	cur       *scope
 	funcs     map[string]sig
 	fieldTyps map[string]map[string]types.Type // structure -> champ -> type annoté
+	fnReads   map[string]bool                  // strict : noms utilisés dans les fonctions
+	empty     map[string]bool                  // structs sans champ (valeurs d'enum) : copiables
 	builtins  map[string]bool
 	errors    []string
 }
@@ -99,7 +102,7 @@ func New() *Checker {
 			"random": true, "random_int": true, "now": true, "getenv": true, "exit": true,
 			"format": true, "json_parse": true, "json_str": true,
 			"exists": true, "list_dir": true, "match": true, "find_all": true, "http_get": true,
-			"type_of": true, "type_name": true, "select": true, "parallel_map": true, "clone": true, "spawn": true, "channel": true, "send": true, "recv": true, "close": true, "yield": true, "starts_with": true, "ends_with": true, "is_dir": true, "matches": true, "json_pretty": true, "raise": true, "exec": true, "date": true, "sleep": true,
+			"type_of": true, "type_name": true, "select": true, "parallel_map": true, "clone": true, "try_int": true, "try_float": true, "spawn": true, "channel": true, "send": true, "recv": true, "close": true, "yield": true, "starts_with": true, "ends_with": true, "is_dir": true, "matches": true, "json_pretty": true, "raise": true, "exec": true, "date": true, "sleep": true,
 			"path_join": true, "path_base": true, "path_dir": true, "path_ext": true,
 			"mkdir": true, "remove": true, "date_format": true, "parse_flags": true,
 		},
@@ -127,10 +130,20 @@ func (c *Checker) Check(prog *ast.Program) bool {
 				}
 			}
 			c.fieldTyps[s.Name] = ft
+			if len(s.Fields) == 0 {
+				if c.empty == nil {
+					c.empty = map[string]bool{}
+				}
+				c.empty[s.Name] = true
+			}
 		}
 	}
 	if c.Strict {
 		c.inferBorrows(fns)
+		c.fnReads = map[string]bool{}
+		for _, fn := range fns {
+			capturedNames(fn.Body.Statements, c.fnReads)
+		}
 	}
 	c.push()
 	if c.Strict {
@@ -169,7 +182,11 @@ func (c *Checker) push() { c.cur = &scope{vars: map[string]*binding{}, outer: c.
 func (c *Checker) pop()  { c.cur = c.cur.outer }
 
 func (c *Checker) define(name string, t types.Type) {
-	c.cur.vars[name] = &binding{typ: t, st: live}
+	b := &binding{typ: t, st: live}
+	if c.Strict && c.funcScope == nil && c.cur.outer == nil && c.fnReads[name] {
+		b.pinned = true // une fonction la lit : la déplacer la viderait pour elle
+	}
+	c.cur.vars[name] = b
 }
 
 func (c *Checker) resolve(name string) *binding {
@@ -775,6 +792,11 @@ func (c *Checker) typeOf(e ast.Expression) types.Type {
 		if s, ok := c.funcs[n.Callee]; ok {
 			return s.ret
 		}
+		if c.Strict && n.Callee == "get" && len(n.Arguments) == 2 && c.builtins["get"] {
+			if v, ok := mapValueType(c.typeOf(n.Arguments[0])); ok {
+				return v // get(m, k) d'une map typée
+			}
+		}
 		if c.Strict {
 			if t, ok := builtinType[n.Callee]; ok && c.builtins[n.Callee] {
 				return t
@@ -787,6 +809,9 @@ func (c *Checker) typeOf(e ast.Expression) types.Type {
 		case *ast.IndexExpression:
 			if el, ok := elemType(c.typeOf(n.Left)); ok {
 				return el
+			}
+			if v, ok := mapValueType(c.typeOf(n.Left)); ok {
+				return v
 			}
 		case *ast.FieldAccess:
 			if ft, ok := c.fieldTyps[string(c.typeOf(n.Target))][n.Field]; ok {

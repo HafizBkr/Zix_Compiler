@@ -58,11 +58,24 @@ Every statement ends with `;`. Comments start with `//`.
 | `int`    | `42`, `-7`             | copied (Copy)      |
 | `float`  | `3.14`, `2.0`          | copied (Copy)      |
 | `bool`   | `true`, `false`        | copied (Copy)      |
-| `string` | `"hi"`                 | **moved (Move)**   |
+| `string` | `"hi"`                 | copied (immutable) |
 | `array`  | `[1, 2, 3]`            | **moved (Move)**   |
 | struct   | `Point{x: 1, y: 2}`    | **moved (Move)**   |
 
 Strings support the escape sequences `\"`, `\n`, `\t`, `\r`, `\\`.
+
+**Formatted strings**: `f"…"` inserts the value of expressions between braces
+(like `str(…)`):
+
+```zix
+var name = "Ada";
+var age = 36;
+print(f"{name} is {age}, next year {age + 1}.");   // Ada is 36, next year 37.
+print(f"{{braces}}");                              // {braces}
+```
+
+An expression between braces cannot contain a quote: use a variable for a
+string.
 
 Mixed arithmetic: an `int` is promoted to `float` when combined with a `float`
 (`7 / 2` gives `3`, `7.0 / 2` gives `3.5`).
@@ -235,6 +248,21 @@ In strict mode a typed array is a known type: it is **moved** (pass it by `ref`
 to lend it), and reading a copyable element or field (`int`, `float`, `bool`)
 never copies it. Types do not change execution: they are erased after checking.
 
+### Typed maps: `map[string, V]`
+
+```zix
+var stock map[string, int] = map();
+stock["apples"] = 3;
+put(stock, "pears", 5);
+print(stock["apples"] + get(stock, "pears"));   // 8: values are ints
+for k in keys(stock) { print(k); }              // k: string
+```
+
+The checker verifies stored values (`stock["x"] = "three"`, `put`), the type
+of reads (`stock[k]`, `get`), and that keys are strings (`map[int, V]` is
+rejected: Zix map keys are always strings). In strict mode, reading a copyable
+value (`int`, `float`, `bool`, `string`) does not copy it.
+
 ### Maps (dictionaries)
 
 ```zix
@@ -270,6 +298,39 @@ enum Color {
 var c = Color.RED;
 ```
 
+### Enums with data and `match`
+
+A variant can carry data. `match` picks the branch by variant and binds its
+fields:
+
+```zix
+enum Shape { Circle(r float), Rect(w float, h float), Empty }
+
+func area(s Shape) float {
+    match s {
+        Circle(r) => return 3.14 * r * r;
+        Rect(w, h) => { return w * h; }
+        Empty => return 0.0;
+    }
+    return 0.0;
+}
+
+print(area(Circle(2.0)), area(Rect(2.0, 3.0)), area(Empty));
+match Rect(1.0, 5.0) {
+    Rect(_, h) => print("height", h),   // _: ignored field
+    _ => print("something else"),       // _: any other value
+}
+```
+
+- `Circle(2.0)` builds a variant; a variant without data (`Empty`) is a value.
+  Each variant is a struct (`print` shows `Circle{r: 2}`).
+- A case body is a block or a statement; the comma is optional.
+- The compiler rejects a `match` that misses a variant (without `_`), an
+  unknown variant, a wrong number of fields, a duplicate case or a case after
+  `_`. The enum may be declared further down the file, or imported.
+- `match(text, pattern)` (regular expressions) is still available: it is a
+  `match` statement only when the word is not followed by a parenthesis.
+
 ---
 
 ## 9. Memory: ownership, move, borrows, drop
@@ -299,6 +360,23 @@ func clear(a ref mut array) {        // mutable borrow
     // modifies a in place
 }
 ```
+
+
+You can also borrow **an element or a field**:
+
+```zix
+func add(n ref mut int, k int) { n += k; }
+var scores = [10, 20, 30];
+add(ref mut scores[1], 5);           // scores = [10, 25, 30]
+add(ref mut player.score, 3);
+add(ref mut team[0].score, 1);
+```
+
+The element is taken out of the array (without a copy) during the statement,
+then put back. As in Rust, the borrowed array or struct cannot be used
+elsewhere in the same statement (`print(scores, f(ref mut scores[0]))` is
+rejected), the index contains no call, and an element borrow happens in a
+simple statement (`var`, assignment, call, `return`).
 
 ### Deterministic drop
 
@@ -380,6 +458,40 @@ former GC: 1.6 to 3.5 MB of memory instead of 13 to 15 MB on the stress tests,
 run on the garbage collector of Go, their host language.
 
 ## 10. Error handling
+
+### Option and Result
+
+For an **expected** error (a conversion that may fail, a missing key), return
+a value instead of raising an error: `Some(v)` or `None`, `Ok(v)` or `Err(e)`.
+They are enums with data, read with `match`:
+
+```zix
+func divide(a int, b int) {
+    if b == 0 { return Err("division by zero"); }
+    return Ok(a / b);
+}
+match divide(7, 2) {
+    Ok(q) => print("quotient", q),
+    Err(e) => print("error:", e),
+}
+match parse_int("4x2") { Ok(n) => print(n), Err(e) => print("not a number") }
+match lookup(stock, "kiwis") { Some(n) => print(n), None => print("missing") }
+print(unwrap_or(parse_int("?"), 0));   // 0
+```
+
+| Function | Purpose |
+|----------|---------|
+| `parse_int(s)`, `parse_float(s)` | `Ok(number)` or `Err(message)` |
+| `try_int(s)`, `try_float(s)` | `[true, number]` or `[false, message]` (no `try`) |
+| `lookup(m, k)` | `Some(m[k])` or `None` if the key is missing |
+| `unwrap(x)` | the value of `Some` / `Ok`; error on `None` / `Err` |
+| `unwrap_or(x, default)` | the value, or `default` |
+| `is_some`, `is_none`, `is_ok`, `is_err` | test the variant |
+
+These definitions (the "prelude") are added automatically to a program that
+uses one of their names; a program can define its own instead.
+
+### try / catch
 
 ```zix
 try {
@@ -594,7 +706,7 @@ Other options:
 
 | Option | Effect |
 |--------|--------|
-| `zix -fmt prog.zix`      | reformats the source |
+| `zix -fmt prog.zix`      | reformats the source (indentation, spaces; comments kept) |
 | `zix -tokens prog.zix`   | prints the token stream |
 | `zix -ast prog.zix`      | prints the syntax tree |
 | `zix -check prog.zix`    | stops after semantic + ownership analysis |

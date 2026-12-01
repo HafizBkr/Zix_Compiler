@@ -7,38 +7,39 @@
 <link rel="icon" href="../favicon.svg">
 <link rel="stylesheet" href="../style.css">
 <link rel="stylesheet" href="play.css">
+<script src="../i18n.js"></script>
 </head>
 <body>
 <header class="top">
 	<a class="brand" href="../">Zi<span>x</span></a>
 	<nav>
-		<a href="../">Accueil</a>
+		<a href="../" data-en="Home">Accueil</a>
 		<a class="on" href="./">Playground</a>
 		<a href="../docs/">Documentation</a>
-		<a href="../#installer">Installer</a>
+		<a href="../#installer" data-en="Install">Installer</a>
 	</nav>
 	<div class="spacer"></div>
-	<span id="status" class="status">Chargement de Zix…</span>
+	<span id="status" class="status" data-en="Loading Zix…">Chargement de Zix…</span>
 </header>
 
 <div class="bar">
-	<button id="run" class="btn primary" disabled title="Ctrl+Entrée">▶ Exécuter</button>
-	<label class="sel">Mode
+	<button id="run" class="btn primary" disabled title="Ctrl+Entrée" data-en-title="Ctrl+Enter" data-en="▶ Run">▶ Exécuter</button>
+	<label class="sel"><span>Mode</span>
 		<select id="mode" class="btn">
-			<option value="">Interpréteur</option>
-			<option value="-vm">Machine virtuelle (-vm)</option>
-			<option value="-check">Vérifier seulement (-check)</option>
-			<option value="-c">Voir le C généré (-c)</option>
-			<option value="-go">Voir le Go généré (-go)</option>
+			<option value="" data-en="Interpreter">Interpréteur</option>
+			<option value="-vm" data-en="Virtual machine (-vm)">Machine virtuelle (-vm)</option>
+			<option value="-check" data-en="Check only (-check)">Vérifier seulement (-check)</option>
+			<option value="-c" data-en="Show generated C (-c)">Voir le C généré (-c)</option>
+			<option value="-go" data-en="Show generated Go (-go)">Voir le Go généré (-go)</option>
 		</select>
 	</label>
-	<button id="stop" class="btn danger" hidden>■ Arrêter</button>
-	<button id="fmt" class="btn" disabled title="Reformater le code (zix -fmt)">Formater</button>
+	<button id="stop" class="btn danger" hidden data-en="■ Stop">■ Arrêter</button>
+	<button id="fmt" class="btn" disabled title="Reformater le code (zix -fmt)" data-en-title="Reformat the code (zix -fmt)" data-en="Format">Formater</button>
 	<span class="gap"></span>
-	<label class="sel">Exemples
-		<select id="examples" class="btn"><option value="">Choisir un exemple…</option></select>
+	<label class="sel"><span data-en="Examples">Exemples</span>
+		<select id="examples" class="btn"><option value="" data-en="Pick an example…">Choisir un exemple…</option></select>
 	</label>
-	<button id="share" class="btn" title="Copier un lien vers ce programme">Partager</button>
+	<button id="share" class="btn" title="Copier un lien vers ce programme" data-en-title="Copy a link to this program" data-en="Share">Partager</button>
 </div>
 
 <main class="play">
@@ -48,39 +49,46 @@
 			<div class="code">
 				<pre class="hl" id="hl" aria-hidden="true"><code></code></pre>
 				<textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off"
-					aria-label="Code Zix"></textarea>
+					aria-label="Code Zix" data-en-aria-label="Zix code"></textarea>
 			</div>
 		</div>
 		<details class="stdin">
-			<summary>Entrée du programme (lue par <code>input()</code>)</summary>
-			<textarea id="stdin" spellcheck="false" placeholder="Une ligne par appel à input()"></textarea>
+			<summary><span data-l="fr">Entrée du programme (lue par <code>input()</code>)</span><span data-l="en">Program input (read by <code>input()</code>)</span></summary>
+			<textarea id="stdin" spellcheck="false" placeholder="Une ligne par appel à input()" data-en-placeholder="One line per input() call"></textarea>
 		</details>
 	</section>
 	<section class="pane out">
 		<div class="out-head">
-			<span id="out-title">Sortie</span>
+			<div class="out-tabs" role="tablist">
+				<button id="tab-out" class="on" type="button" role="tab"><span id="out-title" data-en="Output">Sortie</span></button>
+				<button id="tab-defis" type="button" role="tab"><span data-en="🏆 Challenges">🏆 Défis</span> <span id="defis-count" class="count"></span></button>
+			</div>
 			<span id="timing" class="muted"></span>
 		</div>
-		<pre id="output" class="output" aria-live="polite"><span class="muted">Clique sur « Exécuter » (ou Ctrl+Entrée).</span></pre>
+		<pre id="output" class="output" aria-live="polite"><span class="muted" data-l="fr">Clique sur « Exécuter » (ou Ctrl+Entrée).</span><span class="muted" data-l="en">Click "Run" (or Ctrl+Enter).</span></pre>
+		<div id="defis" class="defis" hidden></div>
 	</section>
 </main>
 
 <script src="../zixhl.js"></script>
 <script src="examples.js"></script>
 <script src="play.js"></script>
+<script src="challenges-data.js"></script>
+<script src="challenges.js"></script>
 <script src="../tour.js"></script>
 <script>
 ZixTour.setup("playground", [
-	{ title: "Le playground", text: "Ici tu écris et tu exécutes du Zix sans rien installer. Voici les commandes en 8 étapes." },
-	{ el: "#editor", side: "right", title: "L'éditeur", text: "Écris ton programme ici. Un exemple est déjà prêt : modifie-le librement, il est gardé dans ton navigateur." },
-	{ el: "#run", side: "bottom", title: "Exécuter", text: "Lance le programme. Raccourci : <kbd>Ctrl</kbd> + <kbd>Entrée</kbd>. Une boucle infinie ? Le bouton « Arrêter » apparaît." },
-	{ el: "#mode", side: "bottom", title: "Le mode", text: "Interpréteur, machine virtuelle, vérification seule, ou le code C et Go que Zix génère." },
-	{ el: ".pane.out", side: "left", title: "La sortie", text: "Le résultat s'affiche ici. En cas d'erreur, clique sur « line N » pour aller à la ligne fautive, et lis l'indication en dessous." },
-	{ el: ".stdin", side: "top", title: "L'entrée du programme", text: "Si ton programme appelle <code>input()</code>, écris ici ce qu'il doit lire, une ligne par appel." },
-	{ el: "#examples", side: "bottom", title: "Des exemples", text: "Structures, emprunts, concurrence, boucles rapides… Choisis-en un pour voir le langage en action." },
-	{ el: "#share", side: "bottom", title: "Partager", text: "Copie un lien qui contient ton programme. Pratique pour nous montrer un bug !" },
-	{ title: "À toi de jouer", text: "Essaie : change l'âge d'Alice, puis exécute. Ensuite, provoque une erreur exprès pour voir ce que dit le compilateur. Le « ? » relance la visite." },
-], { auto: true, delay: 900, done: { label: "C'est parti" } });
+	{ title: t("Le playground", "The playground"), text: t("Ici tu écris et tu exécutes du Zix sans rien installer. Voici les commandes, en quelques étapes.", "Here you write and run Zix without installing anything. Here are the controls, in a few steps.") },
+	{ el: "#editor", side: "right", title: t("L'éditeur", "The editor"), text: t("Écris ton programme ici. Un exemple est déjà prêt : modifie-le librement, il est gardé dans ton navigateur.", "Write your program here. An example is ready: change it freely, it is kept in your browser.") },
+	{ el: "#run", side: "bottom", title: t("Exécuter", "Run"), text: t("Lance le programme. Raccourci : <kbd>Ctrl</kbd> + <kbd>Entrée</kbd>. Une boucle infinie ? Le bouton « Arrêter » apparaît.", "Runs the program. Shortcut: <kbd>Ctrl</kbd> + <kbd>Enter</kbd>. An infinite loop? The \"Stop\" button shows up.") },
+	{ el: "#mode", side: "bottom", title: t("Le mode", "The mode"), text: t("Interpréteur, machine virtuelle, vérification seule, ou le code C et Go que Zix génère.", "Interpreter, virtual machine, check only, or the C and Go code Zix generates.") },
+	{ el: ".pane.out", side: "left", title: t("La sortie", "The output"), text: t("Le résultat s'affiche ici. En cas d'erreur, clique sur « line N » pour aller à la ligne fautive, et lis l'indication en dessous.", "The result shows up here. On an error, click \"line N\" to jump to the faulty line, and read the hint below it.") },
+	{ el: ".stdin", side: "top", title: t("L'entrée du programme", "Program input"), text: t("Si ton programme appelle <code>input()</code>, écris ici ce qu'il doit lire, une ligne par appel.", "If your program calls <code>input()</code>, type here what it should read, one line per call.") },
+	{ el: "#examples", side: "bottom", title: t("Des exemples", "Examples"), text: t("Structures, emprunts, concurrence, boucles rapides… Choisis-en un pour voir le langage en action.", "Structs, borrows, concurrency, fast loops… Pick one to see the language in action.") },
+	{ el: "#share", side: "bottom", title: t("Partager", "Share"), text: t("Copie un lien qui contient ton programme. Pratique pour nous montrer un bug !", "Copies a link that contains your program. Handy to show us a bug!") },
+	{ el: "#tab-defis", side: "bottom", title: t("10 défis, 10 personnages", "10 challenges, 10 characters"), text: t("Un chat, un dragon, une mamie, un T-Rex… Chacun te lance un petit défi, vérifié automatiquement. Idéal pour apprendre Zix en s'amusant.", "A cat, a dragon, a granny, a T-Rex… Each one gives you a small challenge, checked automatically. Perfect to learn Zix while having fun.") },
+	{ title: t("À toi de jouer", "Your turn"), text: t("Essaie : change l'âge d'Alice, puis exécute. Ensuite, provoque une erreur exprès pour voir ce que dit le compilateur. Le « ? » relance la visite.", "Try it: change Alice's age, then run. Then cause an error on purpose to see what the compiler says. The \"?\" replays the tour.") },
+], { auto: true, delay: 900, done: { label: t("C'est parti", "Let's go") } });
 </script>
 </body>
 </html>

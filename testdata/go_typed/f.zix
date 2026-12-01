@@ -1,0 +1,8 @@
+var s = 0;
+var i = 0;
+while i < 20 {
+    i = i + 1;
+    if i % 3 == 0 { continue; }
+    s = s + i / 2;
+}
+print(s, -9223372036854775807 / -1);

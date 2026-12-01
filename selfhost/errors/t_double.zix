@@ -1,0 +1,3 @@
+// Une fonction ne peut être déclarée qu'une fois.
+func f() { }
+func f() { }

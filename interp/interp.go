@@ -202,6 +202,8 @@ func (i *Interpreter) initBuiltins() {
 		"remove":      {Name: "remove", Fn: builtinRemove},
 		"date_format": {Name: "date_format", Fn: builtinDateFormat},
 		"parse_flags": {Name: "parse_flags", Fn: builtinParseFlags},
+		"try_int":     {Name: "try_int", Fn: builtinTry("try_int", builtinInt)},
+		"try_float":   {Name: "try_float", Fn: builtinTry("try_float", builtinFloat)},
 		"type_name":   {Name: "type_name", Fn: builtinTypeName},
 		"spawn":       {Name: "spawn", Fn: i.builtinSpawn},
 		"channel":     {Name: "channel", Fn: builtinChannel},
@@ -418,6 +420,21 @@ func builtinStr(args ...object.Object) object.Object {
 		return newError("str expects 1 argument, got %d", len(args))
 	}
 	return &object.String{Value: args[0].Inspect()}
+}
+
+// builtinTry : try_int / try_float renvoient [true, valeur] ou [false,
+// message] au lieu d'une erreur (base de parse_int / parse_float).
+func builtinTry(name string, conv func(...object.Object) object.Object) func(...object.Object) object.Object {
+	return func(args ...object.Object) object.Object {
+		if len(args) != 1 {
+			return newError("%s expects 1 argument(s), got %d", name, len(args))
+		}
+		r := conv(args...)
+		if e, ok := r.(*object.Error); ok {
+			return &object.Array{Elements: []object.Object{FALSE, &object.String{Value: StripLine(e.Message)}}}
+		}
+		return &object.Array{Elements: []object.Object{TRUE, r}}
+	}
 }
 
 func builtinInt(args ...object.Object) object.Object {

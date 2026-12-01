@@ -22,23 +22,28 @@ import (
 
 // Exemples proposés dans le playground (fichier, titre, fichiers importés).
 var examples = []struct {
-	file, title string
-	extra       []string
+	file, title, titleEn string
+	extra                []string
 }{
-	{"emprunts.zix", "Propriété et emprunts", nil},
-	{"structs.zix", "Structures", nil},
-	{"methods.zix", "Méthodes", nil},
-	{"interfaces.zix", "Interfaces", []string{"formes.zix"}},
-	{"tableaux_types.zix", "Tableaux typés", nil},
-	{"affectations.zix", "Affectations composées (+=, ++)", nil},
-	{"features.zix", "Énumérations, maps, logique", nil},
-	{"loops.zix", "Boucles", nil},
-	{"concurrence.zix", "Concurrence : tâches et canaux", nil},
-	{"parallele.zix", "Parallélisme (parallel_map)", nil},
-	{"boucles_natives.zix", "Boucles numériques", nil},
-	{"copies.zix", "Moins de copies", nil},
-	{"mini_lexer.zix", "Un lexer écrit en Zix", nil},
-	{"showcase.zix", "Vitrine", nil},
+	{"emprunts.zix", "Propriété et emprunts", "Ownership and borrows", nil},
+	{"structs.zix", "Structures", "Structs", nil},
+	{"methods.zix", "Méthodes", "Methods", nil},
+	{"interfaces.zix", "Interfaces", "Interfaces", []string{"formes.zix"}},
+	{"tableaux_types.zix", "Tableaux typés", "Typed arrays", nil},
+	{"enums.zix", "Enums à données et match", "Enums with data and match", nil},
+	{"option_result.zix", "Option et Result", "Option and Result", nil},
+	{"chaines.zix", "Chaînes formatées f\"…\"", "Formatted strings f\"…\"", nil},
+	{"maps_typees.zix", "Maps typées", "Typed maps", nil},
+	{"emprunts_elements.zix", "Emprunter un élément (ref t[i])", "Borrowing an element (ref t[i])", nil},
+	{"affectations.zix", "Affectations composées (+=, ++)", "Compound assignments (+=, ++)", nil},
+	{"features.zix", "Énumérations, maps, logique", "Enums, maps, logic", nil},
+	{"loops.zix", "Boucles", "Loops", nil},
+	{"concurrence.zix", "Concurrence : tâches et canaux", "Concurrency: tasks and channels", nil},
+	{"parallele.zix", "Parallélisme (parallel_map)", "Parallelism (parallel_map)", nil},
+	{"boucles_natives.zix", "Boucles numériques", "Numeric loops", nil},
+	{"copies.zix", "Moins de copies", "Fewer copies", nil},
+	{"mini_lexer.zix", "Un lexer écrit en Zix", "A lexer written in Zix", nil},
+	{"showcase.zix", "Vitrine", "Showcase", nil},
 }
 
 func main() {
@@ -55,7 +60,14 @@ func main() {
 	*url = strings.TrimSuffix(*url, "/")
 	subst := strings.NewReplacer("@SITE_URL@", *url, "@FEEDBACK_URL@", *feedback, "@VERSION@", *version)
 
-	check(os.RemoveAll(*out))
+	// Vide le dossier de sortie, sauf .git (dépôt de publication, voir make deploy).
+	if entries, err := os.ReadDir(*out); err == nil {
+		for _, e := range entries {
+			if e.Name() != ".git" {
+				check(os.RemoveAll(filepath.Join(*out, e.Name())))
+			}
+		}
+	}
 	// Fichiers statiques du site (avec les adresses et la version).
 	check(filepath.WalkDir("site", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || strings.HasSuffix(p, "test.js") {
@@ -66,13 +78,13 @@ func main() {
 		if err != nil {
 			return err
 		}
-		if ext := filepath.Ext(p); ext == ".html" || ext == ".sh" || ext == ".ps1" || ext == ".js" {
+		if ext := filepath.Ext(p); ext == ".html" || ext == ".sh" || ext == ".ps1" || ext == ".js" || ext == ".md" {
 			data = []byte(subst.Replace(string(data)))
 		}
 		return write(filepath.Join(*out, rel), data, d.Name() == "install.sh")
 	}))
 	// Documentation (Markdown, rendue dans le navigateur).
-	for _, d := range []string{"docs/LANGUAGE.md", "docs/LANGUAGE.en.md", "TESTER.md"} {
+	for _, d := range []string{"docs/LANGUAGE.md", "docs/LANGUAGE.en.md", "TESTER.md", "TESTER.en.md"} {
 		data, err := os.ReadFile(d)
 		check(err)
 		check(write(filepath.Join(*out, "docs", filepath.Base(d)), []byte(subst.Replace(string(data))), false))
@@ -82,16 +94,17 @@ func main() {
 	check(err)
 	check(write(filepath.Join(*out, "play", "zix.wasm"), data, false))
 	type ex struct {
-		File  string            `json:"file"`
-		Title string            `json:"title"`
-		Code  string            `json:"code"`
-		Files map[string]string `json:"files,omitempty"`
+		File    string            `json:"file"`
+		Title   string            `json:"title"`
+		TitleEn string            `json:"title_en"`
+		Code    string            `json:"code"`
+		Files   map[string]string `json:"files,omitempty"`
 	}
 	var list []ex
 	for _, e := range examples {
 		code, err := os.ReadFile(filepath.Join("examples", e.file))
 		check(err)
-		item := ex{File: e.file, Title: e.title, Code: string(code)}
+		item := ex{File: e.file, Title: e.title, TitleEn: e.titleEn, Code: string(code)}
 		for _, x := range e.extra {
 			extra, err := os.ReadFile(filepath.Join("examples", x))
 			check(err)

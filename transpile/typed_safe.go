@@ -9,12 +9,17 @@ package transpile
 
 import "hafizbkrcompiler/ast"
 
-func init() { typedSafe = isTypedSafe }
+func init() {
+	typedSafe = func(prog *ast.Program) (bool, bool) {
+		c := checkTyped(prog, true)
+		return c.ok, c.usesDiv
+	}
+}
 
 // TypedSafe : le programme n'utilise que des scalaires de types connus (int,
 // bool, string) et des constructions que les modes typés (Go, C) traduisent
 // à l'identique. Partagé avec le transpileur C.
-func TypedSafe(prog *ast.Program) bool { return isTypedSafe(prog) }
+func TypedSafe(prog *ast.Program) bool { return checkTyped(prog, false).ok }
 
 // Noms interdits dans le Go généré : mots-clés et identifiants prédéclarés.
 var goReserved = map[string]bool{
@@ -39,14 +44,18 @@ type typedCheck struct {
 	funcs  map[string]*ast.FunctionDeclaration
 	scopes []map[string]string // nom -> "int" | "string" | "bool"
 	inFunc *ast.FunctionDeclaration
+	// allowDiv : / et % entiers acceptés (Go : division par zéro vérifiée
+	// avec la ligne de l'interpréteur) ; usesDiv : le programme en contient.
+	allowDiv, usesDiv bool
 }
 
-func isTypedSafe(prog *ast.Program) bool {
-	c := &typedCheck{ok: true, funcs: map[string]*ast.FunctionDeclaration{}}
+func checkTyped(prog *ast.Program, allowDiv bool) *typedCheck {
+	c := &typedCheck{ok: true, funcs: map[string]*ast.FunctionDeclaration{}, allowDiv: allowDiv}
+	no := &typedCheck{}
 	for _, s := range prog.Statements {
 		if fn, ok := s.(*ast.FunctionDeclaration); ok {
 			if !c.validSignature(fn) {
-				return false
+				return no
 			}
 			c.funcs[fn.Name] = fn
 		}
@@ -60,7 +69,7 @@ func isTypedSafe(prog *ast.Program) bool {
 		c.inFunc = fn
 		c.stmts(fn.Body.Statements)
 		if fn.ReturnType != "" && !endsWithReturn(fn.Body) {
-			return false // Go exige une instruction terminale
+			return no // Go exige une instruction terminale
 		}
 	}
 	// Programme principal.
@@ -71,7 +80,10 @@ func isTypedSafe(prog *ast.Program) bool {
 			c.stmt(s)
 		}
 	}
-	return c.ok
+	if goReserved["zl"] || c.funcs["zl"] != nil || c.funcs["zdiv"] != nil || c.funcs["zmod"] != nil || c.funcs["zfail"] != nil {
+		return no
+	}
+	return c
 }
 
 func endsWithReturn(b *ast.BlockStatement) bool {
@@ -162,6 +174,22 @@ func (c *typedCheck) stmt(s ast.Statement) {
 			return
 		}
 		c.stmts(n.Body.Statements)
+	case *ast.ForStatement: // for i in range(…) : boucle compteur, sans tableau
+		call, ok := n.Iterable.(*ast.CallExpression)
+		if !ok || call.Callee != "range" || c.funcs["range"] != nil || c.lookup("range") != "" ||
+			len(call.Arguments) < 1 || len(call.Arguments) > 2 || goReserved[n.Var] {
+			c.ok = false
+			return
+		}
+		for _, a := range call.Arguments {
+			if c.expr(a) != "int" {
+				c.ok = false
+				return
+			}
+		}
+		c.scopes = append(c.scopes, map[string]string{n.Var: "int"})
+		c.stmts(n.Body.Statements)
+		c.scopes = c.scopes[:len(c.scopes)-1]
 	case *ast.BreakStatement, *ast.ContinueStatement:
 	default:
 		c.ok = false
@@ -200,8 +228,13 @@ func (c *typedCheck) expr(e ast.Expression) string {
 			if l == "int" || l == "string" {
 				return l
 			}
-		case "-", "*": // pas / ni % : la division par zéro y serait traitée autrement
+		case "-", "*":
 			if l == "int" {
+				return "int"
+			}
+		case "/", "%": // Go seulement : zdiv / zmod vérifient la division par zéro
+			if l == "int" && c.allowDiv {
+				c.usesDiv = true
 				return "int"
 			}
 		case "==", "!=":

@@ -1,0 +1,11 @@
+// Maps typées : map[string, V] (les clés sont des chaînes).
+var stock map[string, int] = map();
+stock["pommes"] = 3;
+stock["poires"] = stock["pommes"] + 2;
+put(stock, "kiwis", 7);
+var total = 0;
+for k in sort(keys(stock)) { total += stock[k]; print(k, stock[k]); }
+print(total, get(stock, "poires") * 2, has(stock, "kiwis"));
+var notes map[string, array[int]] = map();
+notes["ada"] = [18, 17];
+print(len(notes["ada"]), notes);

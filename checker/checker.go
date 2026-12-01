@@ -45,7 +45,7 @@ func New() *Checker {
 			"random": 0, "random_int": 1, "now": 0, "getenv": 1, "exit": -1,
 			"format": -1, "json_parse": 1, "json_str": 1,
 			"exists": 1, "list_dir": 1, "match": 2, "find_all": 2, "http_get": 1,
-			"type_of": 1, "type_name": 1, "select": 1, "parallel_map": 2, "clone": 1, "spawn": -1, "channel": -1, "send": 2, "recv": 1, "close": 1, "yield": 0, "starts_with": 2, "ends_with": 2, "is_dir": 1, "matches": 2, "json_pretty": 1, "raise": 1, "exec": 1, "date": 1, "sleep": 1,
+			"type_of": 1, "type_name": 1, "select": 1, "parallel_map": 2, "clone": 1, "try_int": 1, "try_float": 1, "spawn": -1, "channel": -1, "send": 2, "recv": 1, "close": 1, "yield": 0, "starts_with": 2, "ends_with": 2, "is_dir": 1, "matches": 2, "json_pretty": 1, "raise": 1, "exec": 1, "date": 1, "sleep": 1,
 			"path_join": 2, "path_base": 1, "path_dir": 1, "path_ext": 1,
 			"mkdir": 1, "remove": 1, "date_format": 2, "parse_flags": 1,
 		},
@@ -67,9 +67,15 @@ func (c *Checker) errorf(format string, args ...any) {
 // Première passe : enregistrer les fonctions top-level (permet les appels avant
 // définition). Seconde passe : analyser chaque instruction.
 func (c *Checker) Check(prog *ast.Program) bool {
+	declaredFn := map[string]bool{}
 	for _, stmt := range prog.Statements {
 		switch s := stmt.(type) {
 		case *ast.FunctionDeclaration:
+			if declaredFn[s.Name] {
+				c.line = s.Line
+				c.errorf("function %s is already declared", s.Name)
+			}
+			declaredFn[s.Name] = true
 			c.scope.Define(funcSymbol(s))
 		case *ast.StructDeclaration:
 			c.registerStruct(s)
@@ -122,6 +128,7 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 		if s.Type != "" {
 			want := types.Type(s.Type)
 			c.line = line
+			c.checkMapKeys(want)
 			if mismatch(want, t) {
 				c.errorf("cannot assign %s to %s (%s)", t, s.Name, want)
 			}
@@ -231,11 +238,19 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 		}
 	case *ast.IndexAssignStatement:
 		tt := c.checkExpression(s.Target)
-		c.checkExpression(s.Index)
+		it := c.checkExpression(s.Index)
 		vt := c.checkExpression(s.Value)
 		c.line = line
 		if el, ok := ElemType(tt); ok && mismatch(el, vt) {
 			c.errorf("cannot store %s in %s", vt, tt)
+		}
+		if _, v, ok := MapTypes(tt); ok {
+			if scalarType(it) && it != types.String {
+				c.errorf("map key must be a string, got %s", it)
+			}
+			if mismatch(v, vt) {
+				c.errorf("cannot store %s in %s", vt, tt)
+			}
 		}
 	}
 }
@@ -346,9 +361,16 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 	case *ast.IndexExpression:
 		c.line = e.Line
 		lt := c.checkExpression(e.Left)
-		c.checkExpression(e.Index)
+		it := c.checkExpression(e.Index)
 		if el, ok := ElemType(lt); ok {
 			return el // tableau typé : type de ses éléments
+		}
+		if _, v, ok := MapTypes(lt); ok {
+			c.line = e.Line
+			if scalarType(it) && it != types.String {
+				c.errorf("map key must be a string, got %s", it)
+			}
+			return v // map typée : type de ses valeurs
 		}
 		return types.Unknown
 	case *ast.StructLiteral:
@@ -422,6 +444,16 @@ func ElemType(t types.Type) (types.Type, bool) {
 // mismatch : want et got sont connus et incompatibles. Un tableau non typé
 // (array) est compatible avec tout tableau typé ; un entier va dans un flottant.
 func mismatch(want, got types.Type) bool {
+	_, wv, wm := MapTypes(want)
+	_, gv, gm := MapTypes(got)
+	switch {
+	case wm && gm:
+		return wv != gv && wv != types.Unknown && gv != types.Unknown && checkable(wv) && checkable(gv)
+	case wm:
+		return checkable(got)
+	case gm:
+		return checkable(want)
+	}
 	we, wok := ElemType(want)
 	ge, gok := ElemType(got)
 	switch {
@@ -438,7 +470,50 @@ func mismatch(want, got types.Type) bool {
 // checkable : type dont la compatibilité est vérifiée (scalaire ou tableau).
 func checkable(t types.Type) bool {
 	_, arr := ElemType(t)
-	return scalarType(t) || arr
+	_, _, m := MapTypes(t)
+	return scalarType(t) || arr || m
+}
+
+func firstArg(ts []types.Type) types.Type {
+	if len(ts) == 0 {
+		return types.Unknown
+	}
+	return ts[0]
+}
+
+// MapTypes : clé et valeurs d'une map typée map[K, V].
+func MapTypes(t types.Type) (key, val types.Type, ok bool) {
+	s, ok := strings.CutPrefix(string(t), "map[")
+	if !ok || !strings.HasSuffix(s, "]") {
+		return "", "", false
+	}
+	s = strings.TrimSuffix(s, "]")
+	depth := 0
+	for i, ch := range s {
+		switch ch {
+		case '[':
+			depth++
+		case ']':
+			depth--
+		case ',':
+			if depth == 0 {
+				return types.Type(strings.TrimSpace(s[:i])), types.Type(strings.TrimSpace(s[i+1:])), true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// checkMapKeys : les clés d'une map sont des chaînes (map[string, V]).
+func (c *Checker) checkMapKeys(t types.Type) {
+	if k, v, ok := MapTypes(t); ok {
+		if k != types.String {
+			c.errorf("map keys are strings: use map[string, %s]", v)
+		}
+		c.checkMapKeys(v)
+	} else if el, ok := ElemType(t); ok {
+		c.checkMapKeys(el)
+	}
 }
 
 // checkElems : un littéral [a, b] destiné à un array[T] ne contient que des T.
@@ -539,6 +614,18 @@ func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
 		}
 		if t, ok := c.chanCall(e, argTypes); ok {
 			return t
+		}
+		if _, v, ok := MapTypes(firstArg(argTypes)); ok {
+			switch e.Callee {
+			case "get":
+				return v
+			case "keys":
+				return "array[string]"
+			case "put":
+				if len(argTypes) == 3 && mismatch(v, argTypes[2]) {
+					c.errorf("put: map of %s, got %s", v, argTypes[2])
+				}
+			}
 		}
 		if e.Callee == "push" && len(argTypes) == 2 {
 			if el, ok := ElemType(argTypes[0]); ok {

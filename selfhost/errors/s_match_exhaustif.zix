@@ -1,0 +1,4 @@
+// Match : un enum à données doit être couvert entièrement (ou avoir _).
+enum Forme { Cercle(r float), Rect(l float, h float), Vide }
+var f = Cercle(1.0);
+match f { Cercle(r) => print(r), Rect(l, h) => print(l) }

@@ -27,6 +27,11 @@ type Transpiler struct {
 	enums       map[string]bool                   // noms des énums (Nom.MEMBRE -> "MEMBRE")
 	usesMaps    bool                              // le programme utilise map() : émettre le helper
 	refParams   map[string]bool                   // paramètres référence (pointeurs Go) à déréférencer
+	// lines : le programme divise (zdiv / zmod) ; la ligne courante zl est
+	// alors tenue exactement comme dans le mode dynamique (zrt.L), pour que
+	// « line N: division by zero » soit identique.
+	lines bool
+	ntmp  int // temporaires générés (bornes de range)
 }
 
 // Generate renvoie le source Go d'un programme et la liste d'erreurs.
@@ -36,8 +41,8 @@ type Transpiler struct {
 // runtime zrt) pour tout le reste. Le résultat a toujours la sémantique de
 // l'interpréteur.
 func Generate(prog *ast.Program) (string, []string) {
-	if typedSafe(prog) {
-		return generateTyped(prog)
+	if ok, div := typedSafe(prog); ok {
+		return generateTyped(prog, div)
 	}
 	return generateDynamic(prog)
 }
@@ -47,10 +52,11 @@ func GenerateDynamic(prog *ast.Program) (string, []string) { return generateDyna
 
 // typedSafe : le mode typé est réservé aux programmes qu'il traduit à
 // l'identique (pour l'instant : aucun ; voir typed_safe.go).
-var typedSafe = func(prog *ast.Program) bool { return false }
+var typedSafe = func(prog *ast.Program) (ok, div bool) { return false, false }
 
-func generateTyped(prog *ast.Program) (string, []string) {
+func generateTyped(prog *ast.Program, div bool) (string, []string) {
 	t := &Transpiler{
+		lines:      div,
 		structs:    map[string]*ast.StructDeclaration{},
 		fieldTypes: map[string]map[string]string{},
 		enums:      map[string]bool{},
@@ -72,10 +78,61 @@ func generateTyped(prog *ast.Program) (string, []string) {
 
 	t.line(0, "package main")
 	t.line(0, "")
-	t.line(0, `import "fmt"`)
+	if t.lines {
+		t.line(0, `import (`)
+		t.line(1, `"fmt"`)
+		t.line(1, `"os"`)
+		t.line(0, `)`)
+	} else {
+		t.line(0, `import "fmt"`)
+	}
 	t.line(0, "")
 	t.line(0, "var _ = fmt.Println")
 	t.line(0, "")
+	if t.lines {
+		t.line(0, "var zl int // ligne courante (messages d'erreur)")
+		t.line(0, "")
+		t.line(0, "// Pile d'appels, pour la trace d'erreur de l'interpréteur.")
+		t.line(0, "type zframe struct {")
+		t.line(1, "name string")
+		t.line(1, "line int")
+		t.line(0, "}")
+		t.line(0, "")
+		t.line(0, "var zst []zframe")
+		t.line(0, "")
+		t.line(0, "func zpop() { zst = zst[:len(zst)-1] }")
+		t.line(0, "")
+		t.line(0, "func zfail(msg string) {")
+		t.line(1, "if zl > 0 {")
+		t.line(2, `msg = fmt.Sprintf("line %d: %s", zl, msg)`)
+		t.line(1, "}")
+		t.line(1, "if len(zst) > 0 {")
+		t.line(2, "line := zl")
+		t.line(2, "for k := len(zst) - 1; k >= 0; k-- {")
+		t.line(3, `msg += fmt.Sprintf("\n  in %s, line %d", zst[k].name, line)`)
+		t.line(3, "line = zst[k].line")
+		t.line(2, "}")
+		t.line(2, `msg += fmt.Sprintf("\n  in main, line %d", line)`)
+		t.line(1, "}")
+		t.line(1, "fmt.Fprintln(os.Stderr, msg)")
+		t.line(1, "os.Exit(1)")
+		t.line(0, "}")
+		t.line(0, "")
+		t.line(0, "func zdiv(a, b int) int {")
+		t.line(1, "if b == 0 {")
+		t.line(2, `zfail("division by zero")`)
+		t.line(1, "}")
+		t.line(1, "return a / b")
+		t.line(0, "}")
+		t.line(0, "")
+		t.line(0, "func zmod(a, b int) int {")
+		t.line(1, "if b == 0 {")
+		t.line(2, `zfail("modulo by zero")`)
+		t.line(1, "}")
+		t.line(1, "return a % b")
+		t.line(0, "}")
+		t.line(0, "")
+	}
 	if t.usesMaps {
 		t.emitMapHelper()
 	}
@@ -306,7 +363,15 @@ func (t *Transpiler) genFunc(fn *ast.FunctionDeclaration) {
 	if ret != "" {
 		ret = " " + ret
 	}
+	if t.lines { // zrt.Call fixe la ligne de l'appel, arguments évalués
+		params = append([]string{"zl0 int"}, params...)
+	}
 	t.line(0, fmt.Sprintf("func %s(%s)%s {", fn.Name, strings.Join(params, ", "), ret))
+	if t.lines {
+		t.line(1, fmt.Sprintf("zst = append(zst, zframe{%q, zl0})", fn.Name))
+		t.line(1, "defer zpop()")
+		t.line(1, "zl = zl0")
+	}
 	t.genBody(fn.Body.Statements, 1)
 	for _, p := range fn.Parameters {
 		if p.Ref {
@@ -472,9 +537,11 @@ func (t *Transpiler) genStmt(s ast.Statement, depth int) {
 			return
 		}
 		t.scope()[n.Name] = t.inferType(n.Value)
+		t.setl(depth, n.Line)
 		t.line(depth, n.Name+" := "+t.genExpr(n.Value))
 		t.line(depth, "_ = "+n.Name) // Go refuse une variable déclarée mais inutilisée
 	case *ast.AssignStatement:
+		t.setl(depth, n.Line)
 		if t.refParams[n.Name] { // écriture à travers la référence mutable
 			t.line(depth, "*"+n.Name+" = "+t.genExpr(n.Value))
 		} else {
@@ -484,11 +551,16 @@ func (t *Transpiler) genStmt(s ast.Statement, depth int) {
 		if n.Value == nil {
 			t.line(depth, "return")
 		} else {
+			t.setl(depth, trackedLine(n.Value))
 			t.line(depth, "return "+t.genExpr(n.Value))
 		}
 	case *ast.ExpressionStatement:
-		if _, ok := n.Expression.(*ast.CallExpression); ok {
+		t.setl(depth, trackedLine(n.Expression))
+		if call, ok := n.Expression.(*ast.CallExpression); ok {
 			t.line(depth, t.genExpr(n.Expression))
+			if call.Callee == "print" {
+				t.setl(depth, call.Line) // zrt.CallB : ligne fixée après les arguments
+			}
 		} else {
 			t.line(depth, "_ = "+t.genExpr(n.Expression))
 		}
@@ -497,6 +569,7 @@ func (t *Transpiler) genStmt(s ast.Statement, depth int) {
 	case *ast.ContinueStatement:
 		t.line(depth, "continue")
 	case *ast.IfStatement:
+		t.setl(depth, trackedLine(n.Condition))
 		t.line(depth, "if "+t.genExpr(n.Condition)+" {")
 		t.push()
 		t.genBody(n.Consequence.Statements, depth+1)
@@ -509,7 +582,16 @@ func (t *Transpiler) genStmt(s ast.Statement, depth int) {
 		}
 		t.line(depth, "}")
 	case *ast.WhileStatement:
-		t.line(depth, "for "+t.genExpr(n.Condition)+" {")
+		t.setl(depth, n.Line)
+		if cl := trackedLine(n.Condition); t.lines && cl > 0 {
+			t.line(depth, "for {")
+			t.setl(depth+1, cl)
+			t.line(depth+1, "if !("+t.genExpr(n.Condition)+") {")
+			t.line(depth+2, "break")
+			t.line(depth+1, "}")
+		} else {
+			t.line(depth, "for "+t.genExpr(n.Condition)+" {")
+		}
 		t.push()
 		t.genBody(n.Body.Statements, depth+1)
 		t.pop()
@@ -530,6 +612,10 @@ func (t *Transpiler) genStmt(s ast.Statement, depth int) {
 // genFor traduit `for v in it` en `for _, v := range it`. Pour une chaîne, la
 // variable de boucle est convertie en chaîne d'un caractère (sémantique Zix).
 func (t *Transpiler) genFor(n *ast.ForStatement, depth int) {
+	if call, ok := n.Iterable.(*ast.CallExpression); ok && call.Callee == "range" {
+		t.genRange(n, call, depth)
+		return
+	}
 	it := t.inferType(n.Iterable)
 	t.push()
 	if it == "string" {
@@ -582,6 +668,13 @@ func (t *Transpiler) genExpr(e ast.Expression) string {
 	case *ast.PrefixExpression:
 		return "(" + n.Operator + t.genExpr(n.Right) + ")"
 	case *ast.InfixExpression:
+		if t.lines && (n.Operator == "/" || n.Operator == "%") {
+			f := "zdiv"
+			if n.Operator == "%" {
+				f = "zmod"
+			}
+			return f + "(" + t.genExpr(n.Left) + ", " + t.genExpr(n.Right) + ")"
+		}
 		return "(" + t.genExpr(n.Left) + " " + n.Operator + " " + t.genExpr(n.Right) + ")"
 	case *ast.ArrayLiteral:
 		if len(n.Elements) == 0 {
@@ -642,7 +735,44 @@ func (t *Transpiler) genCall(n *ast.CallExpression) string {
 		}
 		return t.genExpr(n.Arguments[0]) + "[" + t.genExpr(n.Arguments[1]) + ":" + t.genExpr(n.Arguments[2]) + "]"
 	default:
+		if t.lines {
+			args := t.exprList(n.Arguments)
+			if args != "" {
+				args = ", " + args
+			}
+			return fmt.Sprintf("%s(%d%s)", n.Callee, n.Line, args)
+		}
 		return n.Callee + "(" + t.exprList(n.Arguments) + ")"
+	}
+}
+
+// genRange : for v in range(a, b) devient une boucle compteur (même ordre
+// d'évaluation que l'interpréteur : bornes une fois, puis le corps). La
+// variable de boucle est une copie : la modifier ne change pas l'itération.
+func (t *Transpiler) genRange(n *ast.ForStatement, call *ast.CallExpression, depth int) {
+	t.setl(depth, n.Line)
+	t.ntmp++
+	a, b := fmt.Sprintf("zra%d", t.ntmp), fmt.Sprintf("zrb%d", t.ntmp)
+	start, end := "0", t.genExpr(call.Arguments[0])
+	if len(call.Arguments) == 2 {
+		start, end = t.genExpr(call.Arguments[0]), t.genExpr(call.Arguments[1])
+	}
+	t.line(depth, fmt.Sprintf("%s, %s := %s, %s", a, b, start, end))
+	t.setl(depth, call.Line) // zrt.CallB(range) : ligne fixée après les arguments
+	t.line(depth, fmt.Sprintf("for ; %s < %s; %s++ {", a, b, a))
+	t.push()
+	t.scope()[n.Var] = "int"
+	t.line(depth+1, n.Var+" := "+a)
+	t.line(depth+1, "_ = "+n.Var)
+	t.genBody(n.Body.Statements, depth+1)
+	t.pop()
+	t.line(depth, "}")
+}
+
+// setl reproduit zrt.L du mode dynamique (mode typé avec divisions).
+func (t *Transpiler) setl(depth, line int) {
+	if t.lines && line > 0 {
+		t.line(depth, fmt.Sprintf("zl = %d", line))
 	}
 }
 

@@ -1,0 +1,8 @@
+func h(n int) int {
+    return n;
+}
+var k = 0;
+print("x");
+if 3 % h(k) == 1 {
+    print("y");
+}

@@ -146,7 +146,7 @@ var programs = []string{
 	"examples/features.zix", "examples/loops.zix", // mathlib.zix : module (importé par scripting.zix)
 	"examples/mini_lexer.zix", "examples/scripting.zix", "examples/script.zix",
 	"examples/selfhost_calc.zix", "examples/showcase.zix",
-	"examples/stdlib2.zix", "examples/structs.zix", "examples/vm.zix", "examples/methods.zix", "examples/interfaces.zix", "examples/concurrence.zix", "examples/parallele.zix", "examples/stdlib3.zix", "examples/copies.zix", "examples/tableaux_types.zix", "examples/boucles_natives.zix", "examples/emprunts.zix", "examples/affectations.zix",
+	"examples/stdlib2.zix", "examples/structs.zix", "examples/vm.zix", "examples/methods.zix", "examples/interfaces.zix", "examples/concurrence.zix", "examples/parallele.zix", "examples/stdlib3.zix", "examples/copies.zix", "examples/tableaux_types.zix", "examples/boucles_natives.zix", "examples/emprunts.zix", "examples/affectations.zix", "examples/chaines.zix", "examples/maps_typees.zix", "examples/enums.zix", "examples/option_result.zix", "examples/emprunts_elements.zix",
 }
 
 // TestVMParity : la VM produit exactement la sortie de l'interpréteur.
@@ -402,4 +402,53 @@ func TestCBackendParity(t *testing.T) {
 			t.Fatalf("auto-vérification : %q", got)
 		}
 	})
+}
+
+// TestGoTypedParity : programmes traduits par le mode typé du backend Go
+// (divisions, range) : même sortie, même message d'erreur (ligne et pile)
+// et même code de sortie que l'interpréteur.
+func TestGoTypedParity(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compilation Go : ignoré en mode -short")
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go toolchain not found")
+	}
+	dir := t.TempDir()
+	zix := filepath.Join(dir, "zix")
+	if out, err := exec.Command("go", "build", "-o", zix, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	exec3 := func(name string, args ...string) (string, string, int) {
+		var o, e strings.Builder
+		cmd := exec.Command(name, args...)
+		cmd.Stdout, cmd.Stderr = &o, &e
+		code := 0
+		if err := cmd.Run(); err != nil {
+			ee, ok := err.(*exec.ExitError)
+			if !ok {
+				t.Fatalf("%s: %v", name, err)
+			}
+			code = ee.ExitCode()
+		}
+		return o.String(), e.String(), code
+	}
+	files, _ := filepath.Glob("testdata/go_typed/*.zix")
+	if len(files) == 0 {
+		t.Fatal("aucun programme dans testdata/go_typed")
+	}
+	for _, f := range files {
+		if code, _ := transpile.Generate(load(t, f)); !strings.Contains(code, "func zdiv") && !strings.Contains(code, "zra1") {
+			t.Fatalf("%s : le mode typé n'est pas utilisé", f)
+		}
+		o1, e1, c1 := exec3(zix, f)
+		exe := filepath.Join(dir, filepath.Base(f)+".bin")
+		if _, e, c := exec3(zix, "-build", f, "-o", exe); c != 0 {
+			t.Fatalf("%s : -build : %s", f, e)
+		}
+		o2, e2, c2 := exec3(exe)
+		if o1 != o2 || e1 != e2 || c1 != c2 {
+			t.Fatalf("%s diffère\n--- interpréteur (%d) ---\n%s%s\n--- Go (%d) ---\n%s%s", f, c1, o1, e1, c2, o2, e2)
+		}
+	}
 }

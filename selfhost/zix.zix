@@ -58,12 +58,104 @@ func is_ident_start(c) bool {
 }
 
 func lex(src) {
+    var body = src;
+    if len(src) > 1 && src[0] == "#" && src[1] == "!" {   // shebang : ligne ignorée
+        var k = 0;
+        while k < len(src) && src[k] != "\n" { k = k + 1; }
+        body = slice(src, k, len(src));
+    }
+    var last = lex_part(body, 1);
+    add_tok("eof", "", last);
+}
+
+// Échappements d'une chaîne : \n \t \r, sinon le caractère lui-même.
+func unescape_str(raw) {
+    var out = "";
+    var i = 0;
+    while i < len(raw) {
+        var d = raw[i];
+        if d == "\\" && i + 1 < len(raw) {
+            i = i + 1;
+            var esc = raw[i];
+            if esc == "n" { out = out + "\n"; }
+            else if esc == "t" { out = out + "\t"; }
+            else if esc == "r" { out = out + "\r"; }
+            else { out = out + esc; }
+        } else {
+            out = out + d;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// Chaîne formatée f"… {expr} …" : jetons de ("texte" + str(expr) + …),
+// exactement comme le lexer hôte (lexer.FStringTokens).
+func fstring_tokens(rs, line) {
+    add_tok("op", "(", line);
+    var lit = "";
+    var first = true;
+    var i = 0;
+    var n = len(rs);
+    while i < n {
+        var c = rs[i];
+        if c == "\\" && i + 1 < n {
+            lit = lit + c + rs[i + 1];
+            i = i + 2;
+            continue;
+        }
+        if (c == "{" || c == "}") && i + 1 < n && rs[i + 1] == c {
+            lit = lit + c;
+            i = i + 2;
+            continue;
+        }
+        if c == "{" {
+            var j = i;
+            var depth = 0;
+            while j < n {
+                if rs[j] == "{" { depth = depth + 1; }
+                else if rs[j] == "}" {
+                    depth = depth - 1;
+                    if depth == 0 { break; }
+                }
+                j = j + 1;
+            }
+            var expr = "";
+            if j < n { expr = slice(rs, i + 1, j); }
+            if j >= n || trim(expr) == "" {
+                lit = lit + c;
+                i = i + 1;
+                continue;
+            }
+            if lit != "" || first {
+                if !first { add_tok("op", "+", line); }
+                add_tok("str", unescape_str(lit), line);
+                first = false;
+                lit = "";
+            }
+            add_tok("op", "+", line);
+            add_tok("id", "str", line);
+            add_tok("op", "(", line);
+            lex_part(expr, line);
+            add_tok("op", ")", line);
+            i = j + 1;
+            continue;
+        }
+        lit = lit + c;
+        i = i + 1;
+    }
+    if lit != "" || first {
+        if !first { add_tok("op", "+", line); }
+        add_tok("str", unescape_str(lit), line);
+    }
+    add_tok("op", ")", line);
+}
+
+// Découpe src en jetons (sans « eof ») ; renvoie la dernière ligne.
+func lex_part(src, line0) int {
     var n = len(src);
     var i = 0;
-    var line = 1;
-    if n > 1 && src[0] == "#" && src[1] == "!" {          // shebang
-        while i < n && src[i] != "\n" { i = i + 1; }
-    }
+    var line = line0;
     while i < n {
         var c = src[i];
         if c == "\n" {
@@ -87,7 +179,23 @@ func lex(src) {
             var start2 = i;
             while i < n && (is_ident_start(src[i]) || is_digit(src[i])) { i = i + 1; }
             var word = slice(src, start2, i);
-            if has(KEYWORDS, word) { add_tok("kw", word, line); } else { add_tok("id", word, line); }
+            if word == "f" && i < n && src[i] == "\"" {   // chaîne formatée
+                var fline = line;
+                i = i + 1;
+                var raw = "";
+                while i < n && src[i] != "\"" {
+                    if src[i] == "\\" {
+                        raw = raw + src[i];
+                        i = i + 1;
+                        if i >= n { break; }
+                    }
+                    if src[i] == "\n" { line = line + 1; }
+                    raw = raw + src[i];
+                    i = i + 1;
+                }
+                i = i + 1;
+                fstring_tokens(raw, fline);
+            } else if has(KEYWORDS, word) { add_tok("kw", word, line); } else { add_tok("id", word, line); }
         } else if c == "\"" {
             var sline = line;
             var s = "";
@@ -121,7 +229,7 @@ func lex(src) {
             }
         }
     }
-    add_tok("eof", "", line);
+    return line;
 }
 
 
@@ -194,7 +302,7 @@ for b in ["print", "len", "push", "str", "int", "float", "slice", "map",
     "type_of", "raise", "exec", "date", "sleep", "path_join", "path_base",
     "path_dir", "path_ext", "mkdir", "remove", "date_format", "parse_flags", "type_name",
     "starts_with", "ends_with", "is_dir", "matches", "json_pretty",
-    "spawn", "channel", "send", "recv", "close", "yield", "select", "parallel_map", "clone"] {
+    "spawn", "channel", "send", "recv", "close", "yield", "select", "parallel_map", "clone", "try_int", "try_float"] {
     b_code = b_code + 1;
     BUILTINS[b] = b_code;
 }
@@ -360,6 +468,17 @@ func scan_block() {
     }
 }
 
+// Instructions à placer en tête du prochain bloc (dans sa portée) : liaisons
+// des champs d'un cas de match.
+var PRE_HOOK = NULL;
+var PENDING = [];                  // emprunts d'éléments (ref t[i]) de l'instruction en cours
+var BORROW_N = 0;                  // compteur des variables __refN, par fichier
+var PARSE_TAKE = map();            // places retirées sans copie (ref t[i]) : voir oc_own
+var STRUCT_FIELDS = map();         // struct -> champs (motifs de match), tout le programme
+var ENUM_OF = map();               // variante d'un enum à données -> l'enum
+var ENUM_VARIANTS = map();         // enum à données -> variantes
+var MATCH_N = 0;                   // valeurs temporaires de match, par fichier
+
 // Bloc `{ ... }`. Ouvre une portée si `force` ou si le bloc déclare quelque
 // chose ; `pre` = noms à déclarer d'abord (paramètres, variable de boucle...).
 func parse_scoped(force, pre, pre_ref) int {
@@ -377,7 +496,14 @@ func parse_scoped(force, pre, pre_ref) int {
         }
         for fname in funcs { r_declare(fname, 0); }
     }
-    var stmts = parse_stmts();
+    var head = [];
+    if opens && PRE_HOOK != NULL {
+        var hook = PRE_HOOK;
+        PRE_HOOK = NULL;
+        head = hook();
+    }
+    var stmts = head;
+    for st0 in parse_stmts() { stmts = push(stmts, st0); }
     if tk_kind[p] == "eof" { perr("expected '}' at end of block"); }
     eat("}");
     var b = node(35, 0, 0, 0, line);
@@ -396,10 +522,59 @@ func parse_stmts() {
         if tk_kind[p] == "id" && tk_val[p] == "interface" && tk_kind[p + 1] == "id" {
             parse_interface();
         } else {
-            out = push(out, parse_stmt());
+            for s in parse_stmt_spliced() { out = push(out, s); }
         }
     }
     return out;
+}
+
+// Une instruction ; si elle emprunte des éléments (ref t[i]), entourée de
+// leur extraction et de leur remise en place (comme parser.parseStatements).
+func parse_stmt_spliced() {
+    var saved = PENDING;
+    PENDING = [];
+    var st = parse_stmt();
+    var pend = PENDING;
+    PENDING = saved;
+    if len(pend) == 0 { return [st]; }
+    var k = nk[st];
+    if !(k == 22 || k == 20 || k == 21 || k == 23) {
+        perr_at(pend[0][3], "ref of an element is only allowed in a var, assignment, return or call statement");
+    }
+    var used = map();
+    cap_stmts([st], used);
+    var roots = map();
+    for b in pend {
+        if has(used, b[2]) || has(roots, b[2]) {
+            perr_at(b[3], b[2] + " is borrowed by ref in this statement and cannot be used elsewhere in it");
+        }
+        roots[b[2]] = true;
+    }
+    var before = [];
+    var after = [];
+    for b in pend {
+        before = push(before, b[0]);
+        var val = mk_ident(clone(b[4]), b[3]);
+        var wb = node(21, b[1], val, 0, b[3]);
+        after = push(after, wb);
+    }
+    if k == 23 && na[st] >= 0 {
+        BORROW_N = BORROW_N + 1;
+        var tmp = "__ref" + str(BORROW_N);
+        var rvd = node(20, na[st], 0, 0, nl[st]);
+        ns[rvd] = clone(tmp);
+        nv[rvd] = "";
+        bind_decl(rvd, clone(tmp), 0);
+        before = push(before, rvd);
+        for a in after { before = push(before, a); }
+        var rid = mk_ident(clone(tmp), nl[st]);
+        var rnode = node(23, rid, 0, 0, nl[st]);
+        before = push(before, rnode);
+        return before;
+    }
+    before = push(before, st);
+    for a2 in after { before = push(before, a2); }
+    return before;
 }
 
 
@@ -408,11 +583,17 @@ func parse_stmts() {
 //
 // La signature complète est conservée pour l'analyse statique :
 // nv[f] = [types, refs, muts, type_retour] (comme ast.Param côté hôte).
-// Type composé `chan[T]` ou `array[T]` (p juste après le nom du type).
+// Type composé `chan[T]`, `array[T]` ou `map[K, V]` (p juste après le nom).
 func chan_type(t) {
-    if (t != "chan" && t != "array") || !at("[") { return t; }
+    if (t != "chan" && t != "array" && t != "map") || !at("[") { return t; }
     p = p + 1;
     var elem = chan_type(expect_id());
+    if t == "map" {
+        eat(",");
+        var val = chan_type(expect_id());
+        eat("]");
+        return "map[" + elem + ", " + val + "]";
+    }
     eat("]");
     return t + "[" + elem + "]";
 }
@@ -514,6 +695,389 @@ func parse_names(with_types) {
     }
     eat("}");
     return names;
+}
+
+// `enum Nom { A, B(x T, y), C }` : comme le parseur hôte. Un enum à données
+// devient des structs, des constructeurs et des valeurs, écrits en texte puis
+// relus (inject_src) : même texte, donc même arbre que l'hôte.
+func parse_enum(ename, line) int {
+    eat("{");
+    var names = [];
+    var vfields = [];
+    var vtypes = [];
+    var vdata = [];
+    var any_data = false;
+    while !at("}") {
+        names = push(names, field_name(expect_id()));
+        var fs = [];
+        var ts = [];
+        var has_data = false;
+        if at("(") {
+            p = p + 1;
+            has_data = true;
+            any_data = true;
+            while !at(")") {
+                fs = push(fs, expect_id());
+                var ft = "";
+                if tk_kind[p] == "id" {
+                    ft = tk_val[p];
+                    p = p + 1;
+                    ft = chan_type(ft);
+                }
+                ts = push(ts, ft);
+                if !at(",") { break; }
+                p = p + 1;
+            }
+            eat(")");
+        }
+        vfields = push(vfields, fs);
+        vtypes = push(vtypes, ts);
+        vdata = push(vdata, has_data);
+        if !at(",") { break; }
+        p = p + 1;
+    }
+    eat("}");
+    var td = node(31, 0, 0, 0, line);
+    ns[td] = ename;
+    nx[td] = clone(names);
+    if !any_data { return td; }
+    nv[td] = 1;                          // enum à données
+    for vname in names {
+        STRUCT_NAMES[vname] = true;      // littéraux des variantes
+        ENUM_OF[vname] = ename;
+    }
+    ENUM_VARIANTS[ename] = clone(names);
+    var src = "";
+    var k = 0;
+    while k < len(names) {
+        var fl = [];
+        var j = 0;
+        while j < len(vfields[k]) {
+            var f = vfields[k][j];
+            if vtypes[k][j] != "" { f = f + " " + vtypes[k][j]; }
+            fl = push(fl, f);
+            j = j + 1;
+        }
+        src = src + "struct " + names[k] + " { " + join(fl, ", ") + " } ";
+        k = k + 1;
+    }
+    k = 0;
+    while k < len(names) {
+        var vn = names[k];
+        if !vdata[k] {
+            src = src + "var " + vn + " = " + vn + "{}; ";
+        } else {
+            var ps = [];
+            var inits = [];
+            var j2 = 0;
+            while j2 < len(vfields[k]) {
+                var f2 = vfields[k][j2];
+                var pf = f2;
+                if vtypes[k][j2] != "" { pf = pf + " " + vtypes[k][j2]; }
+                ps = push(ps, pf);
+                inits = push(inits, f2 + ": " + f2);
+                j2 = j2 + 1;
+            }
+            src = src + "func " + vn + "(" + join(ps, ", ") + ") " + vn + " { return " + vn + "{" + join(inits, ", ") + "}; } ";
+        }
+        k = k + 1;
+    }
+    inject_src(src, line);
+    return td;
+}
+
+// Insère les jetons de src (tous à la ligne line) à la position courante p.
+func inject_src(src, line) {
+    var n0 = len(tk_kind);
+    lex_part(src, line);
+    var nk2 = [];
+    var nv2 = [];
+    var nl2 = [];
+    var i = 0;
+    while i < len(tk_kind) {
+        if i == p {                      // les jetons générés, puis la suite
+            var j = n0;
+            while j < len(tk_kind) {
+                nk2 = push(nk2, tk_kind[j]);
+                nv2 = push(nv2, tk_val[j]);
+                nl2 = push(nl2, line);
+                j = j + 1;
+            }
+        }
+        if i >= n0 { break; }
+        nk2 = push(nk2, tk_kind[i]);
+        nv2 = push(nv2, tk_val[i]);
+        nl2 = push(nl2, tk_line[i]);
+        i = i + 1;
+    }
+    tk_kind = nk2;
+    tk_val = nv2;
+    tk_line = nl2;
+}
+
+// Pré-balayage des déclarations struct / enum du fichier (comme
+// parser.ScanDecls) : un match peut précéder la déclaration de son enum.
+func scan_names(j, close_tok) {          // [noms, position de la fermeture]
+    var out = [];
+    var depth = 0;
+    var k = j;
+    while k < len(tk_kind) && tk_kind[k] != "eof" {
+        var v = tk_val[k];
+        if tk_kind[k] == "op" && (v == "{" || v == "(" || v == "[") { depth = depth + 1; }
+        else if tk_kind[k] == "op" && (v == "}" || v == ")" || v == "]") {
+            if depth == 0 { return [out, k]; }
+            depth = depth - 1;
+        } else if tk_kind[k] == "id" && depth == 0 && (k == j || (tk_kind[k - 1] == "op" && tk_val[k - 1] == ",")) {
+            out = push(out, v);
+        }
+        k = k + 1;
+    }
+    return [out, k];
+}
+func scan_decls(start) {
+    var i = start;
+    while i + 2 < len(tk_kind) && tk_kind[i] != "eof" {
+        if tk_kind[i] == "kw" && (tk_val[i] == "struct" || tk_val[i] == "enum") && tk_kind[i + 1] == "id" &&
+            tk_kind[i + 2] == "op" && tk_val[i + 2] == "{" {
+            var name = tk_val[i + 1];
+            if tk_val[i] == "struct" {
+                if !has(STRUCT_FIELDS, name) { STRUCT_FIELDS[name] = scan_names(i + 3, "}")[0]; }
+            } else {
+                var members = [];
+                var fields = map();
+                var data = false;
+                var depth = 0;
+                var k = i + 3;
+                while k < len(tk_kind) && tk_kind[k] != "eof" {
+                    var v = tk_val[k];
+                    var isop = tk_kind[k] == "op";
+                    if isop && v == "}" && depth == 0 { break; }
+                    if isop && (v == "(" || v == "[" || v == "{") { depth = depth + 1; }
+                    else if isop && (v == ")" || v == "]" || v == "}") { depth = depth - 1; }
+                    else if tk_kind[k] == "id" && depth == 0 && (k == i + 3 || (tk_kind[k - 1] == "op" && tk_val[k - 1] == ",")) {
+                        members = push(members, v);
+                        fields[v] = [];
+                        if tk_kind[k + 1] == "op" && tk_val[k + 1] == "(" {
+                            data = true;
+                            fields[v] = scan_names(k + 2, ")")[0];
+                        }
+                    }
+                    k = k + 1;
+                }
+                if data && !has(ENUM_VARIANTS, name) {
+                    ENUM_VARIANTS[name] = clone(members);
+                    for m in members {
+                        ENUM_OF[m] = name;
+                        STRUCT_NAMES[m] = true;
+                        if !has(STRUCT_FIELDS, m) { STRUCT_FIELDS[m] = fields[m]; }
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+}
+
+// Prélude Option / Result (comme le parseur hôte) : ajouté une fois par
+// programme, devant le premier fichier qui en utilise un nom.
+var PRELUDE_DONE = false;
+var PRELUDE_NAMES = map();
+for pn in ["Some", "None", "Ok", "Err", "Option", "Result", "unwrap", "unwrap_or", "is_some",
+           "is_none", "is_ok", "is_err", "parse_int", "parse_float", "lookup"] { PRELUDE_NAMES[pn] = true; }
+var PRELUDE_FUNCS = [
+    ["unwrap", "func unwrap(x) { match x { Some(v) => return v, Ok(v) => return v, None => raise(\"unwrap on None\"), Err(e) => raise(\"unwrap on Err: \" + str(e)), _ => raise(\"unwrap expects an Option or a Result\") } } "],
+    ["unwrap_or", "func unwrap_or(x, d) { match x { Some(v) => return v, Ok(v) => return v, _ => return d } } "],
+    ["is_some", "func is_some(x) bool { return type_name(x) == \"Some\"; } "],
+    ["is_none", "func is_none(x) bool { return type_name(x) == \"None\"; } "],
+    ["is_ok", "func is_ok(x) bool { return type_name(x) == \"Ok\"; } "],
+    ["is_err", "func is_err(x) bool { return type_name(x) == \"Err\"; } "],
+    ["parse_int", "func parse_int(s) { var r = try_int(s); if r[0] { return Ok(r[1]); } return Err(r[1]); } "],
+    ["parse_float", "func parse_float(s) { var r = try_float(s); if r[0] { return Ok(r[1]); } return Err(r[1]); } "],
+    ["lookup", "func lookup(m, k) { if has(m, k) { return Some(m[k]); } return None; } "]];
+func prelude_source(declared) {
+    for n in ["Option", "Some", "None", "Result", "Ok", "Err"] { if has(declared, n) { return ""; } }
+    var src = "enum Option { Some(value), None } enum Result { Ok(value), Err(error) } ";
+    for f in PRELUDE_FUNCS { if !has(declared, f[0]) { src = src + f[1]; } }
+    return src;
+}
+func maybe_prelude(start) {
+    if PRELUDE_DONE { return; }
+    var used = false;
+    var declared = map();
+    var q = start;
+    while q < len(tk_kind) && tk_kind[q] != "eof" {
+        if tk_kind[q] == "id" && has(PRELUDE_NAMES, tk_val[q]) { used = true; }
+        if tk_kind[q] == "id" && q > start && tk_kind[q - 1] == "kw" &&
+            (tk_val[q - 1] == "func" || tk_val[q - 1] == "var" || tk_val[q - 1] == "struct" || tk_val[q - 1] == "enum") {
+            declared[tk_val[q]] = true;
+        }
+        q = q + 1;
+    }
+    if !used { return; }
+    PRELUDE_DONE = true;
+    var src = prelude_source(declared);
+    if src != "" { inject_src(src, 1); }
+}
+
+// Jeton q : peut-il suivre le mot « match » d'une instruction match ?
+// (sinon match(s, re) reste le builtin)
+func match_start(q) bool {
+    var k = tk_kind[q];
+    var v = tk_val[q];
+    if k == "id" || k == "num" || k == "float" || k == "str" { return true; }
+    if k == "kw" { return v == "true" || v == "false"; }
+    return k == "op" && (v == "-" || v == "!" || v == "[");
+}
+
+// `match valeur { Variante(a, b) => corps, _ => corps }` : comme le parseur
+// hôte, réécrit en if / else if sur type_name(valeur).
+func parse_match(line) int {
+    p = p + 1;                           // début de la valeur
+    var bare = tk_kind[p] == "id" && tk_kind[p + 1] == "op" && tk_val[p + 1] == "{";
+    var sname = "";
+    var wrapped = false;
+    var vd = -1;
+    if bare {
+        sname = tk_val[p];
+        p = p + 1;
+    } else {
+        r_push();                        // portée de la valeur temporaire
+        wrapped = true;
+        var subj = parse_expr();
+        MATCH_N = MATCH_N + 1;
+        sname = "__match" + str(MATCH_N);
+        vd = node(20, subj, 0, 0, line);
+        ns[vd] = clone(sname);
+        nv[vd] = "";
+        bind_decl(vd, clone(sname), 0);
+    }
+    eat("{");
+    var arms = [];                       // [variante, liaisons, corps (bloc), ligne]
+    var wild = -1;
+    var has_wild = false;
+    var seen = map();
+    while !at("}") {
+        var aline = tk_line[p];
+        var variant = expect_id();
+        if has_wild { perr_at(aline, "case after _ is never reached"); }
+        var binds = [];
+        var paren = false;
+        if at("(") {
+            p = p + 1;
+            paren = true;
+            while !at(")") {
+                binds = push(binds, expect_id());
+                if !at(",") { break; }
+                p = p + 1;
+            }
+            eat(")");
+        }
+        eat("=");
+        eat(">");
+        var fields = [];
+        if variant != "_" {
+            if !has(STRUCT_FIELDS, variant) {
+                perr_at(aline, "unknown variant " + variant + " in match (declare its enum or struct before the match)");
+            }
+            fields = STRUCT_FIELDS[variant];
+            if has(seen, variant) { perr_at(aline, "duplicate case " + variant + " in match"); }
+            if paren && len(binds) != len(fields) {
+                perr_at(aline, format("{} has {} field(s), the pattern gives {}", variant, len(fields), len(binds)));
+            }
+            seen[variant] = true;
+        }
+        var body = parse_arm(clone(binds), clone(sname), clone(fields), aline);
+        if at(",") { p = p + 1; }
+        if variant == "_" {
+            has_wild = true;
+            wild = body;
+        } else {
+            arms = push(arms, [variant, binds, body, aline]);
+        }
+    }
+    eat("}");
+    if !has_wild && len(arms) > 0 && has(ENUM_OF, arms[0][0]) {
+        var missing = [];
+        for m in ENUM_VARIANTS[ENUM_OF[arms[0][0]]] { if !has(seen, m) { missing = push(missing, m); } }
+        if len(missing) > 0 {
+            perr_at(line, "match is not exhaustive: missing " + join(missing, ", ") + " (add them or a _ case)");
+        }
+    }
+    var chain = -1;
+    var alt = wild;
+    var k = len(arms) - 1;
+    while k >= 0 {
+        var a = arms[k];
+        var tcall = node(8, mk_ident("type_name", a[3]), 1, 0, a[3]);
+        ns[tcall] = "type_name";
+        var targ = mk_ident(clone(sname), a[3]);   // créé avant : node() remplace nx
+        nx[tcall] = [targ];
+        nn[tcall] = BUILTINS["type_name"];
+        var cond = mk_bin(OPS["=="], tcall, mk_const(a[0], a[3]), a[3]);
+        var ifs = node(24, cond, a[2], alt, a[3]);
+        chain = ifs;
+        alt = node(35, 0, 0, 0, a[3]);
+        nx[alt] = [ifs];
+        k = k - 1;
+    }
+    if chain < 0 {                       // seulement _ (ou rien)
+        var wb = wild;
+        if wb < 0 {
+            wb = node(35, 0, 0, 0, line);
+            nx[wb] = [];
+        }
+        chain = node(24, mk_const(true, line), wb, -1, line);
+    }
+    if !wrapped { return chain; }
+    var wblock = node(35, 0, 0, 0, line);
+    nx[wblock] = [vd, chain];
+    nf[wblock] = r_pop();
+    return node(24, mk_const(true, line), wblock, -1, line);
+}
+
+// Corps d'un cas : bloc ou instruction seule, les champs liés en tête.
+func parse_arm(binds, sname, fields, aline) int {
+    var pre = [];
+    var refs = [];
+    for b in binds {
+        if b != "_" {
+            pre = push(pre, b);
+            refs = push(refs, 0);
+        }
+    }
+    var hook = func() {
+        var out = [];
+        var i = 0;
+        while i < len(binds) {
+            if binds[i] != "_" {
+                var fa = node(10, mk_ident(clone(sname), aline), 0, 0, aline);
+                ns[fa] = fields[i];
+                var bd = node(20, fa, 0, 0, aline);
+                ns[bd] = binds[i];
+                nv[bd] = "";
+                bind_decl(bd, clone(binds[i]), 0);
+                out = push(out, bd);
+            }
+            i = i + 1;
+        }
+        return out;
+    };
+    if at("{") {
+        PRE_HOOK = hook;
+        return parse_scoped(true, pre, refs);
+    }
+    var b = node(35, 0, 0, 0, tk_line[p]);
+    r_push();
+    var j = 0;
+    while j < len(pre) {
+        r_declare(pre[j], 0);
+        j = j + 1;
+    }
+    var stmts = hook();
+    for s in parse_stmt_spliced() { stmts = push(stmts, s); }
+    nx[b] = stmts;
+    nf[b] = r_pop();
+    return b;
 }
 
 // Liaison d'une déclaration : emplacement local (nc = 0) ou global (nc = 1).
@@ -654,6 +1218,10 @@ func parse_stmt() int {
         }
         if w == "break" { p = p + 1; skip_semi(); return node(27, 0, 0, 0, line); }
         if w == "continue" { p = p + 1; skip_semi(); return node(28, 0, 0, 0, line); }
+        if w == "enum" {
+            p = p + 1;
+            return parse_enum(expect_id(), line);
+        }
         if w == "struct" || w == "enum" {
             p = p + 1;
             var tname = expect_id();
@@ -663,7 +1231,10 @@ func parse_stmt() int {
             var td = node(kind, 0, 0, 0, line);
             ns[td] = tname;
             nx[td] = names;
-            if kind == 30 { nv[td] = FIELD_TYPES; }
+            if kind == 30 {
+                nv[td] = FIELD_TYPES;
+                STRUCT_FIELDS[tname] = clone(names);     // motifs de match
+            }
             return td;
         }
         if w == "switch" {
@@ -727,6 +1298,7 @@ func parse_stmt() int {
             return ib;
         }
     }
+    if tk_kind[p] == "id" && tk_val[p] == "match" && match_start(p + 1) { return parse_match(line); }
     var ex = parse_expr();
     if at("+=") || at("-=") || at("*=") || at("/=") || at("%=") || at("++") || at("--") {
         // x op= v, x++, x-- : réécrits en x = x op v (comme le parseur hôte)
@@ -858,10 +1430,44 @@ func parse_unary() int {
         var is_mut = 0;
         if at("mut") { is_mut = 1; p = p + 1; }
         var tline = tk_line[p];
-        var target = mk_ident(expect_id(), tline);
-        var r = node(14, target, 0, 0, line);
-        nn[r] = is_mut;
-        return r;
+        var rname = expect_id();
+        if !(at("[") || at(".")) {
+            var target = mk_ident(rname, tline);
+            var r = node(14, target, 0, 0, line);
+            nn[r] = is_mut;
+            return r;
+        }
+        // Emprunt d'un élément ou d'un champ (comme le parseur hôte) :
+        // var __refN = place ; instruction ; place = __refN.
+        var place = mk_ident(clone(rname), tline);
+        while at("[") || at(".") {
+            var pl = tk_line[p];
+            if at("[") {
+                p = p + 1;
+                var idx = parse_expr();
+                eat("]");
+                place = node(9, place, idx, 0, pl);
+            } else {
+                p = p + 1;
+                var fa = node(10, place, 0, 0, pl);
+                ns[fa] = field_name(expect_id());
+                place = fa;
+            }
+        }
+        var back = copy_place(place);
+        if back < 0 || at("(") { perr_at(line, "ref of an element needs a simple place (no call in it)"); }
+        PARSE_TAKE[str(place)] = true;
+        BORROW_N = BORROW_N + 1;
+        var bname = "__ref" + str(BORROW_N);
+        var bvd = node(20, place, 0, 0, line);
+        ns[bvd] = clone(bname);
+        nv[bvd] = "";
+        bind_decl(bvd, clone(bname), 0);
+        PENDING = push(PENDING, [bvd, back, rname, line, bname]);
+        var bt = mk_ident(clone(bname), line);
+        var br = node(14, bt, 0, 0, line);
+        nn[br] = is_mut;
+        return br;
     }
     return parse_postfix();
 }
@@ -1063,12 +1669,17 @@ func parse_file(path, alias) {
     var saved_p = p;
     var saved_dir = cur_dir;
     p = start;
+    scan_decls(start);                     // match avant la déclaration de l'enum
+    maybe_prelude(start);
     cur_dir = dirname(path);
     var saved_methods = METHODS;
     var saved_mnames = METHOD_NAMES;
     var saved_ifaces = IFACES;
     var saved_wrappers = WRAPPERS;
     WRAPPERS = map();
+    var saved_match = [MATCH_N, BORROW_N];   // compteurs propres au fichier
+    MATCH_N = 0;
+    BORROW_N = 0;
     PF_DEPTH = PF_DEPTH + 1;
     METHODS = map();
     METHOD_NAMES = [];
@@ -1105,6 +1716,8 @@ func parse_file(path, alias) {
     METHOD_NAMES = saved_mnames;
     IFACES = saved_ifaces;
     WRAPPERS = saved_wrappers;
+    MATCH_N = saved_match[0];
+    BORROW_N = saved_match[1];
     PF_DEPTH = PF_DEPTH - 1;
     p = saved_p;
     cur_dir = saved_dir;
@@ -1611,6 +2224,21 @@ func guest_parallel_map(av) {
 }
 
 // clone : copie profonde d'une valeur invitée (closures et canaux partagés).
+// try_int / try_float : [true, valeur] ou [false, message], sans erreur.
+func guest_try(av, as_int) {
+    if len(av) != 1 {
+        var fname = "try_float";
+        if as_int { fname = "try_int"; }
+        raise(fname + " expects 1 argument(s), got " + str(len(av)));
+    }
+    try {
+        if as_int { return [true, int(av[0])]; }
+        return [true, float(av[0])];
+    } catch e {
+        return [false, e];
+    }
+}
+
 func guest_clone(v) {
     var t = type_of(v);
     if t == "array" {
@@ -1880,6 +2508,8 @@ func call_builtin(e, env) {
         case 77 { return select(av[0]); }
         case 78 { return guest_parallel_map(av); }
         case 79 { return guest_clone(av[0]); }
+        case 80 { return guest_try(av, true); }
+        case 81 { return guest_try(av, false); }
     }
     return NULL;
 }

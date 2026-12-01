@@ -79,6 +79,29 @@ func copyType(t types.Type) bool {
 	return types.IsCopy(t) || t == types.String || strings.HasPrefix(string(t), "chan")
 }
 
+// mapValueType : type des valeurs d'une map typée map[K, V].
+func mapValueType(t types.Type) (types.Type, bool) {
+	s, ok := strings.CutPrefix(string(t), "map[")
+	if !ok || !strings.HasSuffix(s, "]") {
+		return "", false
+	}
+	s = strings.TrimSuffix(s, "]")
+	depth := 0
+	for i, ch := range s {
+		switch ch {
+		case '[':
+			depth++
+		case ']':
+			depth--
+		case ',':
+			if depth == 0 {
+				return types.Type(strings.TrimSpace(s[i+1:])), true
+			}
+		}
+	}
+	return "", false
+}
+
 // elemType : type des éléments d'un tableau typé array[T].
 func elemType(t types.Type) (types.Type, bool) {
 	s, ok := strings.CutPrefix(string(t), "array[")
@@ -135,16 +158,16 @@ func (c *Checker) own(e ast.Expression) (ast.Expression, types.Type) {
 			return e, types.Unknown // fonction de premier niveau, ou inconnu
 		}
 		c.useVar(n.Name, n.Line)
-		if copyType(b.typ) {
+		if copyType(b.typ) || c.empty[string(b.typ)] { // struct sans champ (valeur d'enum) : rien à protéger
 			return e, b.typ
 		}
-		if b.typ == types.Unknown && !b.borrowed && !b.ref && !outer && b.frozenLine == 0 && c.lastUse[n] {
+		if b.typ == types.Unknown && !b.borrowed && !b.ref && !outer && !b.pinned && b.frozenLine == 0 && c.lastUse[n] {
 			b.st, b.movedLine = moved, n.Line // dernière utilisation : déplacée, pas copiée
 			n.Moved = true
 			return e, b.typ
 		}
-		if b.borrowed || b.ref || outer || b.typ == types.Unknown {
-			return cloneOf(e, n.Line), b.typ // copie : on ne sort rien d'un emprunt
+		if b.borrowed || b.ref || outer || b.pinned || b.typ == types.Unknown {
+			return cloneOf(e, n.Line), b.typ // copie : on ne sort rien d'un emprunt (ni d'une globale lue ailleurs)
 		}
 		if b.frozenLine > 0 {
 			c.errorf("line %d: cannot move '%s': it is captured by a closure (line %d)", n.Line, n.Name, b.frozenLine)
@@ -172,7 +195,7 @@ func (c *Checker) own(e ast.Expression) (ast.Expression, types.Type) {
 	case *ast.CallExpression:
 		c.analyzeCall(n)
 		t := c.typeOf(n)
-		if aliasBuiltins[n.Callee] && c.builtins[n.Callee] {
+		if aliasBuiltins[n.Callee] && c.builtins[n.Callee] && !copyType(t) {
 			return cloneOf(e, n.Line), t
 		}
 		return e, t

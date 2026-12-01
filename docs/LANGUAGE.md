@@ -54,11 +54,24 @@ Chaque instruction se termine par `;`. Les commentaires commencent par `//`.
 | `int`    | `42`, `-7`             | copié (Copy)       |
 | `float`  | `3.14`, `2.0`          | copié (Copy)       |
 | `bool`   | `true`, `false`        | copié (Copy)       |
-| `string` | `"salut"`              | **déplacé (Move)** |
+| `string` | `"salut"`              | copié (immuable)   |
 | `array`  | `[1, 2, 3]`            | **déplacé (Move)** |
 | struct   | `Point{x: 1, y: 2}`    | **déplacé (Move)** |
 
 Les chaînes gèrent les séquences d'échappement : `\"`, `\n`, `\t`, `\r`, `\\`.
+
+**Chaînes formatées** : `f"…"` insère la valeur d'expressions entre accolades
+(comme `str(…)`) :
+
+```zix
+var nom = "Ada";
+var age = 36;
+print(f"{nom} a {age} ans, l'an prochain {age + 1}.");   // Ada a 36 ans, l'an prochain 37.
+print(f"{{accolades}}");                                // {accolades}
+```
+
+Une expression entre accolades ne contient pas de guillemet : pour une chaîne,
+passer par une variable.
 
 Arithmétique mixte : un `int` est promu en `float` au contact d'un `float`
 (`7 / 2` donne `3`, `7.0 / 2` donne `3.5`).
@@ -236,6 +249,22 @@ par `ref` pour le prêter), et lire un élément ou un champ copiable (`int`,
 `float`, `bool`) ne le copie jamais. Les types ne changent pas l'exécution : ils
 sont effacés après la vérification.
 
+### Maps typées : `map[string, V]`
+
+```zix
+var stock map[string, int] = map();
+stock["pommes"] = 3;
+put(stock, "poires", 5);
+print(stock["pommes"] + get(stock, "poires"));   // 8 : les valeurs sont des int
+for k in keys(stock) { print(k); }               // k : string
+```
+
+Le checker vérifie les valeurs stockées (`stock["x"] = "trois"`, `put`), le
+type des lectures (`stock[k]`, `get`), et que les clés sont des chaînes
+(`map[int, V]` est refusé : les clés d'une map Zix sont toujours des chaînes).
+En mode strict, lire une valeur copiable (`int`, `float`, `bool`, `string`) ne
+la copie pas.
+
 ### Maps (dictionnaires)
 
 ```zix
@@ -271,6 +300,39 @@ enum Couleur {
 var c = Couleur.ROUGE;
 ```
 
+### Enums à données et `match`
+
+Une variante peut porter des données. `match` choisit la branche selon la
+variante et lie ses champs :
+
+```zix
+enum Forme { Cercle(r float), Rect(l float, h float), Vide }
+
+func aire(f Forme) float {
+    match f {
+        Cercle(r) => return 3.14 * r * r;
+        Rect(l, h) => { return l * h; }
+        Vide => return 0.0;
+    }
+    return 0.0;
+}
+
+print(aire(Cercle(2.0)), aire(Rect(2.0, 3.0)), aire(Vide));
+match Rect(1.0, 5.0) {
+    Rect(_, h) => print("hauteur", h),   // _ : champ ignoré
+    _ => print("autre chose"),           // _ : toute autre valeur
+}
+```
+
+- `Cercle(2.0)` construit une variante ; une variante sans données (`Vide`) est
+  une valeur. Chaque variante est une struct (`print` affiche `Cercle{r: 2}`).
+- Le corps d'un cas est un bloc ou une instruction ; la virgule est facultative.
+- Le compilateur refuse un `match` qui oublie une variante (sans `_`), une
+  variante inconnue, un mauvais nombre de champs, un cas en double ou un cas
+  placé après `_`. L'enum peut être déclaré plus bas dans le fichier, ou importé.
+- `match(texte, motif)` (expressions régulières) reste disponible : c'est une
+  instruction `match` seulement quand le mot n'est pas suivi d'une parenthèse.
+
 ---
 
 ## 9. Mémoire : ownership, move, emprunts, drop
@@ -300,6 +362,22 @@ func vider(a ref mut array) {        // emprunt mutable
     // modifie a sur place
 }
 ```
+
+On peut aussi emprunter **un élément ou un champ** :
+
+```zix
+func ajoute(n ref mut int, k int) { n += k; }
+var scores = [10, 20, 30];
+ajoute(ref mut scores[1], 5);        // scores = [10, 25, 30]
+ajoute(ref mut joueur.score, 3);
+ajoute(ref mut equipe[0].score, 1);
+```
+
+L'élément est retiré du tableau (sans copie) pendant l'instruction, puis remis
+à sa place. Comme en Rust, le tableau ou la struct emprunté ne peut pas servir
+ailleurs dans la même instruction (`print(scores, f(ref mut scores[0]))` est
+refusé), l'indice ne contient pas d'appel, et l'emprunt d'un élément se fait
+dans une instruction simple (`var`, affectation, appel, `return`).
 
 ### Drop déterministe
 
@@ -384,6 +462,40 @@ moteurs (interpréteur, VM, binaire Go) s'exécutent sur le ramasse-miettes de
 Go, leur langage hôte.
 
 ## 10. Gestion d'erreurs
+
+### Option et Result
+
+Pour une erreur **attendue** (une conversion qui peut échouer, une clé absente),
+on renvoie une valeur plutôt que de lever une erreur : `Some(v)` ou `None`,
+`Ok(v)` ou `Err(e)`. Ce sont des enums à données, lus avec `match` :
+
+```zix
+func divise(a int, b int) {
+    if b == 0 { return Err("division par zéro"); }
+    return Ok(a / b);
+}
+match divise(7, 2) {
+    Ok(q) => print("quotient", q),
+    Err(e) => print("erreur :", e),
+}
+match parse_int("4x2") { Ok(n) => print(n), Err(e) => print("pas un nombre") }
+match lookup(stock, "kiwis") { Some(n) => print(n), None => print("absent") }
+print(unwrap_or(parse_int("?"), 0));   // 0
+```
+
+| Fonction | Rôle |
+|----------|------|
+| `parse_int(s)`, `parse_float(s)` | `Ok(nombre)` ou `Err(message)` |
+| `try_int(s)`, `try_float(s)` | `[true, nombre]` ou `[false, message]` (sans `try`) |
+| `lookup(m, k)` | `Some(m[k])` ou `None` si la clé est absente |
+| `unwrap(x)` | la valeur de `Some` / `Ok` ; erreur sur `None` / `Err` |
+| `unwrap_or(x, défaut)` | la valeur, ou `défaut` |
+| `is_some`, `is_none`, `is_ok`, `is_err` | test de la variante |
+
+Ces définitions (le « prélude ») sont ajoutées automatiquement au programme
+qui en utilise un nom ; un programme peut définir les siennes à la place.
+
+### try / catch
 
 ```zix
 try {
@@ -610,7 +722,7 @@ Autres options :
 
 | Option | Effet |
 |--------|-------|
-| `zix -fmt prog.zix`      | reformate le source |
+| `zix -fmt prog.zix`      | reformate le source (indentation, espaces ; commentaires gardés) |
 | `zix -tokens prog.zix`   | affiche le flux de tokens |
 | `zix -ast prog.zix`      | affiche l'arbre syntaxique |
 | `zix -check prog.zix`    | s'arrête après l'analyse sémantique + ownership |

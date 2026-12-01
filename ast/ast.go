@@ -151,6 +151,7 @@ func (*NullLiteral) expressionNode() {}
 func (*NullLiteral) String() string  { return "null" }
 
 type FunctionDeclaration struct {
+	Line       int // ligne du mot-clé func
 	Name       string
 	TypeParams []string // paramètres de type [T, U] (effacés à l'exécution)
 	Parameters []*Param
@@ -202,6 +203,7 @@ func (s *StructDeclaration) String() string {
 type EnumDeclaration struct {
 	Name    string
 	Members []string
+	Data    bool // au moins une variante porte des données (structs générées)
 }
 
 func (*EnumDeclaration) statementNode() {}
