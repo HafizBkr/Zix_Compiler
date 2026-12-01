@@ -15,6 +15,7 @@ type Lexer struct {
 	ch      rune
 	line    int
 	col     int
+	queue   []token.Token // jetons déjà produits (chaîne formatée f"…")
 }
 
 // New crée un lexer à partir du texte source.
@@ -61,6 +62,11 @@ func (l *Lexer) pos2() token.Position {
 
 // Next renvoie le prochain token du source.
 func (l *Lexer) Next() token.Token {
+	if len(l.queue) > 0 {
+		t := l.queue[0]
+		l.queue = l.queue[1:]
+		return t
+	}
 	l.skipWhitespaceAndComments()
 
 	pos := l.pos2()
@@ -168,6 +174,10 @@ func (l *Lexer) Next() token.Token {
 
 	if isLetter(l.ch) {
 		lit := l.readIdentifier()
+		if lit == "f" && l.ch == '"' { // chaîne formatée f"… {expr} …"
+			l.queue = l.fstring(pos)
+			return l.Next()
+		}
 		return token.Token{Type: token.LookupIdent(lit), Literal: lit, Pos: pos}
 	}
 	if isDigit(l.ch) {
@@ -254,6 +264,129 @@ func (l *Lexer) readString() string {
 	}
 	l.readChar() // consomme le guillemet fermant (ou EOF)
 	return string(sb)
+}
+
+// fstring lit f"…" (l.ch sur le guillemet) et renvoie les jetons de
+// ("texte" + str(expr) + "texte" …) : f"Bonjour {nom} !" devient
+// ("Bonjour " + str(nom) + " !"). {{ et }} donnent des accolades ; une
+// accolade sans fermeture reste du texte. Une expression ne contient pas de
+// guillemet (la chaîne s'arrête au premier " non échappé, comme en Python
+// avant 3.12). Ses jetons prennent la ligne de la chaîne.
+func (l *Lexer) fstring(pos token.Position) []token.Token {
+	l.readChar() // guillemet ouvrant
+	var src []rune
+	for l.ch != '"' && l.ch != 0 { // contenu brut, jusqu'au guillemet non échappé
+		if l.ch == '\\' {
+			src = append(src, l.ch)
+			l.readChar()
+			if l.ch == 0 {
+				break
+			}
+		}
+		src = append(src, l.ch)
+		l.readChar()
+	}
+	l.readChar() // guillemet fermant
+	return FStringTokens(string(src), pos)
+}
+
+// FStringTokens découpe le contenu d'une chaîne formatée en jetons.
+func FStringTokens(src string, pos token.Position) []token.Token {
+	rs := []rune(src)
+	mk := func(t token.Type, lit string) token.Token { return token.Token{Type: t, Literal: lit, Pos: pos} }
+	toks := []token.Token{mk(token.LPAREN, "(")}
+	var lit []rune
+	first := true
+	flush := func(force bool) {
+		if len(lit) == 0 && !force {
+			return
+		}
+		if !first {
+			toks = append(toks, mk(token.PLUS, "+"))
+		}
+		toks = append(toks, mk(token.STRING, unescape(lit)))
+		first = false
+		lit = lit[:0]
+	}
+	for i := 0; i < len(rs); i++ {
+		c := rs[i]
+		if c == '\\' && i+1 < len(rs) {
+			lit = append(lit, c, rs[i+1])
+			i++
+			continue
+		}
+		if (c == '{' || c == '}') && i+1 < len(rs) && rs[i+1] == c {
+			lit = append(lit, c)
+			i++
+			continue
+		}
+		if c == '{' {
+			j, depth := i, 0
+			for ; j < len(rs); j++ {
+				if rs[j] == '{' {
+					depth++
+				} else if rs[j] == '}' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+			}
+			expr := ""
+			if j < len(rs) {
+				expr = string(rs[i+1 : j])
+			}
+			if j >= len(rs) || isBlank(expr) { // pas d'expression : texte
+				lit = append(lit, c)
+				continue
+			}
+			flush(first)
+			toks = append(toks, mk(token.PLUS, "+"), mk(token.IDENT, "str"), mk(token.LPAREN, "("))
+			sub := New(expr)
+			for t := sub.Next(); t.Type != token.EOF; t = sub.Next() {
+				t.Pos = token.Position{Line: pos.Line + t.Pos.Line - 1, Column: pos.Column}
+				toks = append(toks, t)
+			}
+			toks = append(toks, mk(token.RPAREN, ")"))
+			i = j
+			continue
+		}
+		lit = append(lit, c)
+	}
+	flush(first)
+	return append(toks, mk(token.RPAREN, ")"))
+}
+
+func isBlank(s string) bool {
+	for _, c := range s {
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+			return false
+		}
+	}
+	return true
+}
+
+// unescape applique les échappements d'une chaîne (\n \t \r, sinon le caractère).
+func unescape(rs []rune) string {
+	var out []rune
+	for i := 0; i < len(rs); i++ {
+		if rs[i] == '\\' && i+1 < len(rs) {
+			i++
+			switch rs[i] {
+			case 'n':
+				out = append(out, '\n')
+			case 't':
+				out = append(out, '\t')
+			case 'r':
+				out = append(out, '\r')
+			default:
+				out = append(out, rs[i])
+			}
+			continue
+		}
+		out = append(out, rs[i])
+	}
+	return string(out)
 }
 
 func isLetter(ch rune) bool {

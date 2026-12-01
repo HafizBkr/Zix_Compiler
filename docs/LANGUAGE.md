@@ -54,11 +54,24 @@ Chaque instruction se termine par `;`. Les commentaires commencent par `//`.
 | `int`    | `42`, `-7`             | copié (Copy)       |
 | `float`  | `3.14`, `2.0`          | copié (Copy)       |
 | `bool`   | `true`, `false`        | copié (Copy)       |
-| `string` | `"salut"`              | **déplacé (Move)** |
+| `string` | `"salut"`              | copié (immuable)   |
 | `array`  | `[1, 2, 3]`            | **déplacé (Move)** |
 | struct   | `Point{x: 1, y: 2}`    | **déplacé (Move)** |
 
 Les chaînes gèrent les séquences d'échappement : `\"`, `\n`, `\t`, `\r`, `\\`.
+
+**Chaînes formatées** : `f"…"` insère la valeur d'expressions entre accolades
+(comme `str(…)`) :
+
+```zix
+var nom = "Ada";
+var age = 36;
+print(f"{nom} a {age} ans, l'an prochain {age + 1}.");   // Ada a 36 ans, l'an prochain 37.
+print(f"{{accolades}}");                                // {accolades}
+```
+
+Une expression entre accolades ne contient pas de guillemet : pour une chaîne,
+passer par une variable.
 
 Arithmétique mixte : un `int` est promu en `float` au contact d'un `float`
 (`7 / 2` donne `3`, `7.0 / 2` donne `3.5`).

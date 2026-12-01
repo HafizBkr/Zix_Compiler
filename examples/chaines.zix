@@ -1,0 +1,13 @@
+// Chaînes formatées : f"… {expression} …" (réécrites en "…" + str(expression) + "…").
+var nom = "Ada";
+var age = 36;
+print(f"Bonjour {nom} !");
+print(f"{nom} a {age} ans, l'an prochain {age + 1}.");
+print(f"accolades : {{ et }} ; vide : {} ; seul : {");
+print(f"appel : {upper(nom)} ; tab : {[1, 2]} ; longueur : {len(nom)}");
+print(f"échappements : \"guillemets\"\tet\\n");
+var t = [1, 2, 3];
+print(f"{len(t)} éléments, premier {t[0]}, float {1.5 * 2}, bool {age > 18}");
+print(f"");
+var f = 3;
+print(f, f + 1, f"{f}{f}");

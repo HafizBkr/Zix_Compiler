@@ -58,11 +58,24 @@ Every statement ends with `;`. Comments start with `//`.
 | `int`    | `42`, `-7`             | copied (Copy)      |
 | `float`  | `3.14`, `2.0`          | copied (Copy)      |
 | `bool`   | `true`, `false`        | copied (Copy)      |
-| `string` | `"hi"`                 | **moved (Move)**   |
+| `string` | `"hi"`                 | copied (immutable) |
 | `array`  | `[1, 2, 3]`            | **moved (Move)**   |
 | struct   | `Point{x: 1, y: 2}`    | **moved (Move)**   |
 
 Strings support the escape sequences `\"`, `\n`, `\t`, `\r`, `\\`.
+
+**Formatted strings**: `f"…"` inserts the value of expressions between braces
+(like `str(…)`):
+
+```zix
+var name = "Ada";
+var age = 36;
+print(f"{name} is {age}, next year {age + 1}.");   // Ada is 36, next year 37.
+print(f"{{braces}}");                              // {braces}
+```
+
+An expression between braces cannot contain a quote: use a variable for a
+string.
 
 Mixed arithmetic: an `int` is promoted to `float` when combined with a `float`
 (`7 / 2` gives `3`, `7.0 / 2` gives `3.5`).

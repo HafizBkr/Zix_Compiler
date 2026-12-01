@@ -686,7 +686,7 @@ static void zinspect(ZBuf *b, V v) {
     }
 }
 static V zr_inspect_str(V v) {
-    if (v.t == ZSTR) return v;
+    if (v.t == ZSTR) return zr_own(v);     /* le résultat appartient à l'appelant */
     ZBuf b = {0}; zinspect(&b, v);
     V r = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return r;
 }

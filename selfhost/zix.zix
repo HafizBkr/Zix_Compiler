@@ -58,12 +58,104 @@ func is_ident_start(c) bool {
 }
 
 func lex(src) {
+    var body = src;
+    if len(src) > 1 && src[0] == "#" && src[1] == "!" {   // shebang : ligne ignorée
+        var k = 0;
+        while k < len(src) && src[k] != "\n" { k = k + 1; }
+        body = slice(src, k, len(src));
+    }
+    var last = lex_part(body, 1);
+    add_tok("eof", "", last);
+}
+
+// Échappements d'une chaîne : \n \t \r, sinon le caractère lui-même.
+func unescape_str(raw) {
+    var out = "";
+    var i = 0;
+    while i < len(raw) {
+        var d = raw[i];
+        if d == "\\" && i + 1 < len(raw) {
+            i = i + 1;
+            var esc = raw[i];
+            if esc == "n" { out = out + "\n"; }
+            else if esc == "t" { out = out + "\t"; }
+            else if esc == "r" { out = out + "\r"; }
+            else { out = out + esc; }
+        } else {
+            out = out + d;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// Chaîne formatée f"… {expr} …" : jetons de ("texte" + str(expr) + …),
+// exactement comme le lexer hôte (lexer.FStringTokens).
+func fstring_tokens(rs, line) {
+    add_tok("op", "(", line);
+    var lit = "";
+    var first = true;
+    var i = 0;
+    var n = len(rs);
+    while i < n {
+        var c = rs[i];
+        if c == "\\" && i + 1 < n {
+            lit = lit + c + rs[i + 1];
+            i = i + 2;
+            continue;
+        }
+        if (c == "{" || c == "}") && i + 1 < n && rs[i + 1] == c {
+            lit = lit + c;
+            i = i + 2;
+            continue;
+        }
+        if c == "{" {
+            var j = i;
+            var depth = 0;
+            while j < n {
+                if rs[j] == "{" { depth = depth + 1; }
+                else if rs[j] == "}" {
+                    depth = depth - 1;
+                    if depth == 0 { break; }
+                }
+                j = j + 1;
+            }
+            var expr = "";
+            if j < n { expr = slice(rs, i + 1, j); }
+            if j >= n || trim(expr) == "" {
+                lit = lit + c;
+                i = i + 1;
+                continue;
+            }
+            if lit != "" || first {
+                if !first { add_tok("op", "+", line); }
+                add_tok("str", unescape_str(lit), line);
+                first = false;
+                lit = "";
+            }
+            add_tok("op", "+", line);
+            add_tok("id", "str", line);
+            add_tok("op", "(", line);
+            lex_part(expr, line);
+            add_tok("op", ")", line);
+            i = j + 1;
+            continue;
+        }
+        lit = lit + c;
+        i = i + 1;
+    }
+    if lit != "" || first {
+        if !first { add_tok("op", "+", line); }
+        add_tok("str", unescape_str(lit), line);
+    }
+    add_tok("op", ")", line);
+}
+
+// Découpe src en jetons (sans « eof ») ; renvoie la dernière ligne.
+func lex_part(src, line0) int {
     var n = len(src);
     var i = 0;
-    var line = 1;
-    if n > 1 && src[0] == "#" && src[1] == "!" {          // shebang
-        while i < n && src[i] != "\n" { i = i + 1; }
-    }
+    var line = line0;
     while i < n {
         var c = src[i];
         if c == "\n" {
@@ -87,7 +179,23 @@ func lex(src) {
             var start2 = i;
             while i < n && (is_ident_start(src[i]) || is_digit(src[i])) { i = i + 1; }
             var word = slice(src, start2, i);
-            if has(KEYWORDS, word) { add_tok("kw", word, line); } else { add_tok("id", word, line); }
+            if word == "f" && i < n && src[i] == "\"" {   // chaîne formatée
+                var fline = line;
+                i = i + 1;
+                var raw = "";
+                while i < n && src[i] != "\"" {
+                    if src[i] == "\\" {
+                        raw = raw + src[i];
+                        i = i + 1;
+                        if i >= n { break; }
+                    }
+                    if src[i] == "\n" { line = line + 1; }
+                    raw = raw + src[i];
+                    i = i + 1;
+                }
+                i = i + 1;
+                fstring_tokens(raw, fline);
+            } else if has(KEYWORDS, word) { add_tok("kw", word, line); } else { add_tok("id", word, line); }
         } else if c == "\"" {
             var sline = line;
             var s = "";
@@ -121,7 +229,7 @@ func lex(src) {
             }
         }
     }
-    add_tok("eof", "", line);
+    return line;
 }
 
 
