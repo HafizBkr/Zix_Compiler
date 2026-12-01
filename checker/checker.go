@@ -67,9 +67,15 @@ func (c *Checker) errorf(format string, args ...any) {
 // Première passe : enregistrer les fonctions top-level (permet les appels avant
 // définition). Seconde passe : analyser chaque instruction.
 func (c *Checker) Check(prog *ast.Program) bool {
+	declaredFn := map[string]bool{}
 	for _, stmt := range prog.Statements {
 		switch s := stmt.(type) {
 		case *ast.FunctionDeclaration:
+			if declaredFn[s.Name] {
+				c.line = s.Line
+				c.errorf("function %s is already declared", s.Name)
+			}
+			declaredFn[s.Name] = true
 			c.scope.Define(funcSymbol(s))
 		case *ast.StructDeclaration:
 			c.registerStruct(s)

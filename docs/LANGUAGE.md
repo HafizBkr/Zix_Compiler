@@ -447,6 +447,39 @@ Go, leur langage hôte.
 
 ## 10. Gestion d'erreurs
 
+### Option et Result
+
+Pour une erreur **attendue** (une conversion qui peut échouer, une clé absente),
+on renvoie une valeur plutôt que de lever une erreur : `Some(v)` ou `None`,
+`Ok(v)` ou `Err(e)`. Ce sont des enums à données, lus avec `match` :
+
+```zix
+func divise(a int, b int) {
+    if b == 0 { return Err("division par zéro"); }
+    return Ok(a / b);
+}
+match divise(7, 2) {
+    Ok(q) => print("quotient", q),
+    Err(e) => print("erreur :", e),
+}
+match parse_int("4x2") { Ok(n) => print(n), Err(e) => print("pas un nombre") }
+match lookup(stock, "kiwis") { Some(n) => print(n), None => print("absent") }
+print(unwrap_or(parse_int("?"), 0));   // 0
+```
+
+| Fonction | Rôle |
+|----------|------|
+| `parse_int(s)`, `parse_float(s)` | `Ok(nombre)` ou `Err(message)` |
+| `lookup(m, k)` | `Some(m[k])` ou `None` si la clé est absente |
+| `unwrap(x)` | la valeur de `Some` / `Ok` ; erreur sur `None` / `Err` |
+| `unwrap_or(x, défaut)` | la valeur, ou `défaut` |
+| `is_some`, `is_none`, `is_ok`, `is_err` | test de la variante |
+
+Ces définitions (le « prélude ») sont ajoutées automatiquement au programme
+qui en utilise un nom ; un programme peut définir les siennes à la place.
+
+### try / catch
+
 ```zix
 try {
     var n = int(ligne);       // peut échouer

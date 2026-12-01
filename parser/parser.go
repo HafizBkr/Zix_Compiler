@@ -53,7 +53,7 @@ type Parser struct {
 	cur  token.Token
 	peek token.Token
 
-	structNames map[string]bool // noms de structures déclarées (pour les littéraux)
+	structNames map[string]bool     // noms de structures déclarées (pour les littéraux)
 	fieldsOf    map[string][]string // structure -> ses champs (motifs de match)
 	enumOf      map[string]string   // variante d'un enum à données -> l'enum
 	variants    map[string][]string // enum à données -> ses variantes
@@ -168,6 +168,7 @@ func (p *Parser) peekPrecedence() int {
 
 // ParseProgram lit toutes les instructions jusqu'à EOF.
 func (p *Parser) ParseProgram() *ast.Program {
+	p.maybePrelude()
 	prog := &ast.Program{}
 	for !p.curIs(token.EOF) {
 		if stmt := p.parseStatement(); stmt != nil {
@@ -203,6 +204,7 @@ func (p *Parser) ParseProgram() *ast.Program {
 // Registry rassemble les méthodes, interfaces et contraintes de tous les
 // fichiers d'un programme (imports compris) : implements() les voit toutes.
 type Registry struct {
+	prelude bool // prélude Option / Result déjà ajouté (une fois par programme)
 	methods map[string][]methodInfo
 	ifaces  []ifaceInfo
 	uses    []constraintUse
@@ -609,6 +611,77 @@ func (p *Parser) parseEnumDeclaration() ast.Statement {
 	}
 	p.inject(src.String(), line)
 	return decl
+}
+
+// Prélude : Option, Result et leurs fonctions, ajoutés une fois par programme
+// (au premier fichier qui en utilise un nom), en Zix, devant le fichier.
+var preludeNames = map[string]bool{"Some": true, "None": true, "Ok": true, "Err": true,
+	"Option": true, "Result": true, "unwrap": true, "unwrap_or": true, "is_some": true,
+	"is_none": true, "is_ok": true, "is_err": true, "parse_int": true, "parse_float": true, "lookup": true}
+
+// preludeFuncs : fonctions du prélude (nom, texte), dans l'ordre.
+var preludeFuncs = [][2]string{
+	{"unwrap", `func unwrap(x) { match x { Some(v) => return v, Ok(v) => return v, None => raise("unwrap on None"), Err(e) => raise("unwrap on Err: " + str(e)), _ => raise("unwrap expects an Option or a Result") } } `},
+	{"unwrap_or", `func unwrap_or(x, d) { match x { Some(v) => return v, Ok(v) => return v, _ => return d } } `},
+	{"is_some", `func is_some(x) bool { return type_name(x) == "Some"; } `},
+	{"is_none", `func is_none(x) bool { return type_name(x) == "None"; } `},
+	{"is_ok", `func is_ok(x) bool { return type_name(x) == "Ok"; } `},
+	{"is_err", `func is_err(x) bool { return type_name(x) == "Err"; } `},
+	{"parse_int", `func parse_int(s) { try { return Ok(int(s)); } catch e { return Err(e); } } `},
+	{"parse_float", `func parse_float(s) { try { return Ok(float(s)); } catch e { return Err(e); } } `},
+	{"lookup", `func lookup(m, k) { if has(m, k) { return Some(m[k]); } return None; } `},
+}
+
+// PreludeSource : texte du prélude, sans ce que le fichier déclare lui-même
+// (rien si le fichier a ses propres Option / Result).
+func PreludeSource(declared map[string]bool) string {
+	for _, n := range []string{"Option", "Some", "None", "Result", "Ok", "Err"} {
+		if declared[n] {
+			return ""
+		}
+	}
+	src := "enum Option { Some(value), None } enum Result { Ok(value), Err(error) } "
+	for _, f := range preludeFuncs {
+		if !declared[f[0]] {
+			src += f[1]
+		}
+	}
+	return src
+}
+
+func (p *Parser) maybePrelude() {
+	if p.reg != nil && p.reg.prelude {
+		return
+	}
+	used, declared := false, map[string]bool{}
+	l := lexer.New(p.lex.Source())
+	var prev token.Token
+	for t := l.Next(); t.Type != token.EOF; t = l.Next() {
+		if t.Type == token.IDENT && preludeNames[t.Literal] {
+			used = true
+		}
+		if t.Type == token.IDENT && (prev.Type == token.FUNC || prev.Type == token.VAR || prev.Type == token.STRUCT || prev.Type == token.ENUM) {
+			declared[t.Literal] = true
+		}
+		prev = t
+	}
+	if !used {
+		return
+	}
+	if p.reg != nil {
+		p.reg.prelude = true
+	}
+	if src := PreludeSource(declared); src != "" {
+		var toks []token.Token
+		pl := lexer.New(src)
+		for t := pl.Next(); t.Type != token.EOF; t = pl.Next() {
+			t.Pos = token.Position{Line: 1, Column: t.Pos.Column}
+			toks = append(toks, t)
+		}
+		all := append(toks, p.cur, p.peek)
+		p.cur, p.peek = all[0], all[1]
+		p.lex.Push(all[2:])
+	}
 }
 
 // inject insère le texte src (relu comme du source, à la ligne line) juste
@@ -1048,7 +1121,7 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 	if !p.expectPeek(token.IDENT) {
 		return nil
 	}
-	fn := &ast.FunctionDeclaration{Name: p.cur.Literal}
+	fn := &ast.FunctionDeclaration{Name: p.cur.Literal, Line: line}
 	cons := map[string]string{}   // paramètre de type -> interface
 	if p.peekIs(token.LBRACKET) { // paramètres de type [T, U Contrainte]
 		p.next()

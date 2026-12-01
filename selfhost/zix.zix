@@ -763,6 +763,47 @@ func inject_src(src, line) {
     tk_line = nl2;
 }
 
+// Prélude Option / Result (comme le parseur hôte) : ajouté une fois par
+// programme, devant le premier fichier qui en utilise un nom.
+var PRELUDE_DONE = false;
+var PRELUDE_NAMES = map();
+for pn in ["Some", "None", "Ok", "Err", "Option", "Result", "unwrap", "unwrap_or", "is_some",
+           "is_none", "is_ok", "is_err", "parse_int", "parse_float", "lookup"] { PRELUDE_NAMES[pn] = true; }
+var PRELUDE_FUNCS = [
+    ["unwrap", "func unwrap(x) { match x { Some(v) => return v, Ok(v) => return v, None => raise(\"unwrap on None\"), Err(e) => raise(\"unwrap on Err: \" + str(e)), _ => raise(\"unwrap expects an Option or a Result\") } } "],
+    ["unwrap_or", "func unwrap_or(x, d) { match x { Some(v) => return v, Ok(v) => return v, _ => return d } } "],
+    ["is_some", "func is_some(x) bool { return type_name(x) == \"Some\"; } "],
+    ["is_none", "func is_none(x) bool { return type_name(x) == \"None\"; } "],
+    ["is_ok", "func is_ok(x) bool { return type_name(x) == \"Ok\"; } "],
+    ["is_err", "func is_err(x) bool { return type_name(x) == \"Err\"; } "],
+    ["parse_int", "func parse_int(s) { try { return Ok(int(s)); } catch e { return Err(e); } } "],
+    ["parse_float", "func parse_float(s) { try { return Ok(float(s)); } catch e { return Err(e); } } "],
+    ["lookup", "func lookup(m, k) { if has(m, k) { return Some(m[k]); } return None; } "]];
+func prelude_source(declared) {
+    for n in ["Option", "Some", "None", "Result", "Ok", "Err"] { if has(declared, n) { return ""; } }
+    var src = "enum Option { Some(value), None } enum Result { Ok(value), Err(error) } ";
+    for f in PRELUDE_FUNCS { if !has(declared, f[0]) { src = src + f[1]; } }
+    return src;
+}
+func maybe_prelude(start) {
+    if PRELUDE_DONE { return; }
+    var used = false;
+    var declared = map();
+    var q = start;
+    while q < len(tk_kind) && tk_kind[q] != "eof" {
+        if tk_kind[q] == "id" && has(PRELUDE_NAMES, tk_val[q]) { used = true; }
+        if tk_kind[q] == "id" && q > start && tk_kind[q - 1] == "kw" &&
+            (tk_val[q - 1] == "func" || tk_val[q - 1] == "var" || tk_val[q - 1] == "struct" || tk_val[q - 1] == "enum") {
+            declared[tk_val[q]] = true;
+        }
+        q = q + 1;
+    }
+    if !used { return; }
+    PRELUDE_DONE = true;
+    var src = prelude_source(declared);
+    if src != "" { inject_src(src, 1); }
+}
+
 // Jeton q : peut-il suivre le mot « match » d'une instruction match ?
 // (sinon match(s, re) reste le builtin)
 func match_start(q) bool {
@@ -1479,6 +1520,7 @@ func parse_file(path, alias) {
     var saved_p = p;
     var saved_dir = cur_dir;
     p = start;
+    maybe_prelude(start);
     cur_dir = dirname(path);
     var saved_methods = METHODS;
     var saved_mnames = METHOD_NAMES;

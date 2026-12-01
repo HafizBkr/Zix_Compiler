@@ -254,9 +254,17 @@ func tc_register_enum(st) {
 func tc_check(stmts) bool {
     tc_push();
     var top = flatten(stmts);
+    var declared_fn = map();
     for st in top {                    // pré-passe : appels avant définition
         var k = nk[st];
-        if k == 29 { tc_define_func(ns[st], na[st]); }
+        if k == 29 {
+            if has(declared_fn, ns[st]) {
+                TC_LINE = nl[st];
+                tc_err("function " + ns[st] + " is already declared");
+            }
+            declared_fn[ns[st]] = true;
+            tc_define_func(ns[st], na[st]);
+        }
         else if k == 30 { tc_register_struct(st); }
         else if k == 31 { tc_register_enum(st); }
     }

@@ -442,6 +442,39 @@ run on the garbage collector of Go, their host language.
 
 ## 10. Error handling
 
+### Option and Result
+
+For an **expected** error (a conversion that may fail, a missing key), return
+a value instead of raising an error: `Some(v)` or `None`, `Ok(v)` or `Err(e)`.
+They are enums with data, read with `match`:
+
+```zix
+func divide(a int, b int) {
+    if b == 0 { return Err("division by zero"); }
+    return Ok(a / b);
+}
+match divide(7, 2) {
+    Ok(q) => print("quotient", q),
+    Err(e) => print("error:", e),
+}
+match parse_int("4x2") { Ok(n) => print(n), Err(e) => print("not a number") }
+match lookup(stock, "kiwis") { Some(n) => print(n), None => print("missing") }
+print(unwrap_or(parse_int("?"), 0));   // 0
+```
+
+| Function | Purpose |
+|----------|---------|
+| `parse_int(s)`, `parse_float(s)` | `Ok(number)` or `Err(message)` |
+| `lookup(m, k)` | `Some(m[k])` or `None` if the key is missing |
+| `unwrap(x)` | the value of `Some` / `Ok`; error on `None` / `Err` |
+| `unwrap_or(x, default)` | the value, or `default` |
+| `is_some`, `is_none`, `is_ok`, `is_err` | test the variant |
+
+These definitions (the "prelude") are added automatically to a program that
+uses one of their names; a program can define its own instead.
+
+### try / catch
+
 ```zix
 try {
     var n = int(line);        // may fail

@@ -1,0 +1,24 @@
+// Option et Result : Some(v) / None, Ok(v) / Err(e), avec match, unwrap,
+// unwrap_or, is_some..., parse_int, parse_float, lookup (prélude ajouté seul).
+var stock map[string, int] = map();
+stock["pommes"] = 3;
+func quantite(nom string) {
+    match lookup(stock, nom) {
+        Some(n) => return f"{nom} : {n}",
+        None => return f"{nom} : rupture",
+    }
+}
+print(quantite("pommes"), "|", quantite("kiwis"));
+for s in ["42", "4x2", "-7"] {
+    match parse_int(s) {
+        Ok(n) => print("nombre", n * 2),
+        Err(e) => print("pas un nombre :", e),
+    }
+}
+print(unwrap(parse_int("10")) + unwrap_or(parse_int("?"), 0), is_ok(parse_int("1")), is_none(None), is_some(Some(3)));
+func divise(a int, b int) {
+    if b == 0 { return Err("division par zéro"); }
+    return Ok(a / b);
+}
+print(divise(7, 2), divise(1, 0));
+try { print(unwrap(divise(1, 0))); } catch e { print("erreur :", e); }
