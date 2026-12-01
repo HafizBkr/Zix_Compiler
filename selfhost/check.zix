@@ -146,9 +146,41 @@ func elem_type(t) {
     if type_of(t) != "string" || !starts_with(t, "array[") || !ends_with(t, "]") { return ""; }
     return slice(t, 6, len(t) - 1);
 }
-func checkable(t) bool { return scalar_type(t) || elem_type(t) != ""; }
+func checkable(t) bool { return scalar_type(t) || elem_type(t) != "" || len(map_types(t)) > 0; }
+// Clé et valeurs d'une map typée map[K, V] ([] sinon).
+func map_types(t) {
+    if type_of(t) != "string" || !starts_with(t, "map[") || !ends_with(t, "]") { return []; }
+    var s = slice(t, 4, len(t) - 1);
+    var depth = 0;
+    var i = 0;
+    while i < len(s) {
+        var ch = s[i];
+        if ch == "[" { depth = depth + 1; }
+        else if ch == "]" { depth = depth - 1; }
+        else if ch == "," && depth == 0 { return [trim(slice(s, 0, i)), trim(slice(s, i + 1, len(s)))]; }
+        i = i + 1;
+    }
+    return [];
+}
+// Les clés d'une map sont des chaînes.
+func check_map_keys(t) {
+    var mt = map_types(t);
+    if len(mt) > 0 {
+        if mt[0] != "string" { tc_err("map keys are strings: use map[string, " + mt[1] + "]"); }
+        check_map_keys(mt[1]);
+    } else if elem_type(t) != "" {
+        check_map_keys(elem_type(t));
+    }
+}
 // Types connus et incompatibles ; array (non typé) va avec tout tableau typé.
 func mismatch(want, got) bool {
+    var wm = map_types(want);
+    var gm = map_types(got);
+    if len(wm) > 0 && len(gm) > 0 {
+        return wm[1] != gm[1] && wm[1] != "unknown" && gm[1] != "unknown" && checkable(wm[1]) && checkable(gm[1]);
+    }
+    if len(wm) > 0 { return checkable(got); }
+    if len(gm) > 0 { return checkable(want); }
     var we = elem_type(want);
     var ge = elem_type(got);
     if we != "" && ge != "" {
@@ -269,6 +301,7 @@ func tc_stmt(st) {
             var want = nv[st];
             if type_of(want) == "string" && want != "" {
                 TC_LINE = sline;
+                check_map_keys(want);
                 if mismatch(want, t) {
                     tc_err("cannot assign " + t + " to " + ns[st] + " (" + want + ")");
                 }
@@ -293,12 +326,17 @@ func tc_stmt(st) {
                 if sym != NULL { check_elems(sym[0], nb[st]); }
             } else if tk == 9 {
                 var at = tc_expr(na[target]);
-                tc_expr(nb[target]);
+                var kt = tc_expr(nb[target]);
                 var it = tc_expr(nb[st]);
                 TC_LINE = sline;
                 var ael = elem_type(at);
                 if ael != "" && mismatch(ael, it) {
                     tc_err("cannot store " + it + " in " + at);
+                }
+                var amt = map_types(at);
+                if len(amt) > 0 {
+                    if scalar_type(kt) && kt != "string" { tc_err("map key must be a string, got " + kt); }
+                    if mismatch(amt[1], it) { tc_err("cannot store " + it + " in " + at); }
                 }
             } else {
                 var ot = tc_expr(na[target]);
@@ -419,9 +457,15 @@ func tc_expr(e) {
         case 8 { return tc_call(e); }
         case 9 {
             var lt = tc_expr(na[e]);
-            tc_expr(nb[e]);
+            var ixt = tc_expr(nb[e]);
             var el = elem_type(lt);
             if el != "" { return el; }  // tableau typé : type de ses éléments
+            var lmt = map_types(lt);
+            if len(lmt) > 0 {           // map typée : type de ses valeurs
+                TC_LINE = nl[e];
+                if scalar_type(ixt) && ixt != "string" { tc_err("map key must be a string, got " + ixt); }
+                return lmt[1];
+            }
             return "unknown";
         }
         case 12 {
@@ -509,6 +553,14 @@ func tc_call(e) {
         }
         var ct = tc_chan_call(e, name, clone(arg_types));
         if ct != "" { return ct; }
+        if len(arg_types) > 0 && len(map_types(arg_types[0])) > 0 {
+            var cmt = map_types(arg_types[0]);
+            if name == "get" { return cmt[1]; }
+            if name == "keys" { return "array[string]"; }
+            if name == "put" && len(arg_types) == 3 && mismatch(cmt[1], arg_types[2]) {
+                tc_err("put: map of " + cmt[1] + ", got " + arg_types[2]);
+            }
+        }
         if name == "push" && len(arg_types) == 2 && elem_type(arg_types[0]) != "" {
             var pel = elem_type(arg_types[0]);
             if mismatch(pel, arg_types[1]) {
@@ -1365,7 +1417,7 @@ func oc_own(e) {
         case 8 {
             oc_call(e);
             var t = oc_typeof(e);
-            if has(ALIAS_B, ns[e]) && has(BUILTINS, ns[e]) { clone_node(e); }
+            if has(ALIAS_B, ns[e]) && has(BUILTINS, ns[e]) && !copy_type(t) { clone_node(e); }
             return t;
         }
         case 11 {
@@ -1560,6 +1612,10 @@ func oc_typeof(e) {
         case 7 { return "bool"; }
         case 8 {
             if has(OC_FUNCS, ns[e]) { return OC_FUNCS[ns[e]][1]; }
+            if STRICT && ns[e] == "get" && len(nx[e]) == 2 && has(BUILTINS, "get") {
+                var gm = map_types(oc_typeof(nx[e][0]));
+                if len(gm) > 0 { return gm[1]; }   // get(m, k) d'une map typée
+            }
             if STRICT && has(BTYPE, ns[e]) && has(BUILTINS, ns[e]) { return BTYPE[ns[e]]; }
             return "unknown";
         }
@@ -1569,6 +1625,8 @@ func oc_typeof(e) {
             if STRICT {
                 var el = elem_type(oc_typeof(na[e]));
                 if el != "" { return el; }
+                var mv = map_types(oc_typeof(na[e]));
+                if len(mv) > 0 { return mv[1]; }
             }
         }
         case 10 {

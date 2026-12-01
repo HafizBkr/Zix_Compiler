@@ -248,6 +248,21 @@ In strict mode a typed array is a known type: it is **moved** (pass it by `ref`
 to lend it), and reading a copyable element or field (`int`, `float`, `bool`)
 never copies it. Types do not change execution: they are erased after checking.
 
+### Typed maps: `map[string, V]`
+
+```zix
+var stock map[string, int] = map();
+stock["apples"] = 3;
+put(stock, "pears", 5);
+print(stock["apples"] + get(stock, "pears"));   // 8: values are ints
+for k in keys(stock) { print(k); }              // k: string
+```
+
+The checker verifies stored values (`stock["x"] = "three"`, `put`), the type
+of reads (`stock[k]`, `get`), and that keys are strings (`map[int, V]` is
+rejected: Zix map keys are always strings). In strict mode, reading a copyable
+value (`int`, `float`, `bool`, `string`) does not copy it.
+
 ### Maps (dictionaries)
 
 ```zix

@@ -775,6 +775,11 @@ func (c *Checker) typeOf(e ast.Expression) types.Type {
 		if s, ok := c.funcs[n.Callee]; ok {
 			return s.ret
 		}
+		if c.Strict && n.Callee == "get" && len(n.Arguments) == 2 && c.builtins["get"] {
+			if v, ok := mapValueType(c.typeOf(n.Arguments[0])); ok {
+				return v // get(m, k) d'une map typée
+			}
+		}
 		if c.Strict {
 			if t, ok := builtinType[n.Callee]; ok && c.builtins[n.Callee] {
 				return t
@@ -787,6 +792,9 @@ func (c *Checker) typeOf(e ast.Expression) types.Type {
 		case *ast.IndexExpression:
 			if el, ok := elemType(c.typeOf(n.Left)); ok {
 				return el
+			}
+			if v, ok := mapValueType(c.typeOf(n.Left)); ok {
+				return v
 			}
 		case *ast.FieldAccess:
 			if ft, ok := c.fieldTyps[string(c.typeOf(n.Target))][n.Field]; ok {

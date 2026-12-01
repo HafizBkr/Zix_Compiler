@@ -1,0 +1,8 @@
+// Maps typées : valeurs, clés, put, affectations.
+var stock map[string, int] = map();
+stock["pommes"] = "trois";
+stock[3] = 1;
+put(stock, "k", true);
+var s = stock["x"] + "a";
+var mauvais map[int, string] = map();
+var t array[int] = stock;

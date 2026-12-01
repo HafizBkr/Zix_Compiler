@@ -516,11 +516,17 @@ func parse_stmts() {
 //
 // La signature complète est conservée pour l'analyse statique :
 // nv[f] = [types, refs, muts, type_retour] (comme ast.Param côté hôte).
-// Type composé `chan[T]` ou `array[T]` (p juste après le nom du type).
+// Type composé `chan[T]`, `array[T]` ou `map[K, V]` (p juste après le nom).
 func chan_type(t) {
-    if (t != "chan" && t != "array") || !at("[") { return t; }
+    if (t != "chan" && t != "array" && t != "map") || !at("[") { return t; }
     p = p + 1;
     var elem = chan_type(expect_id());
+    if t == "map" {
+        eat(",");
+        var val = chan_type(expect_id());
+        eat("]");
+        return "map[" + elem + ", " + val + "]";
+    }
     eat("]");
     return t + "[" + elem + "]";
 }

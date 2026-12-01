@@ -249,6 +249,22 @@ par `ref` pour le prêter), et lire un élément ou un champ copiable (`int`,
 `float`, `bool`) ne le copie jamais. Les types ne changent pas l'exécution : ils
 sont effacés après la vérification.
 
+### Maps typées : `map[string, V]`
+
+```zix
+var stock map[string, int] = map();
+stock["pommes"] = 3;
+put(stock, "poires", 5);
+print(stock["pommes"] + get(stock, "poires"));   // 8 : les valeurs sont des int
+for k in keys(stock) { print(k); }               // k : string
+```
+
+Le checker vérifie les valeurs stockées (`stock["x"] = "trois"`, `put`), le
+type des lectures (`stock[k]`, `get`), et que les clés sont des chaînes
+(`map[int, V]` est refusé : les clés d'une map Zix sont toujours des chaînes).
+En mode strict, lire une valeur copiable (`int`, `float`, `bool`, `string`) ne
+la copie pas.
+
 ### Maps (dictionnaires)
 
 ```zix

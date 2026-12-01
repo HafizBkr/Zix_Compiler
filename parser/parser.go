@@ -849,7 +849,7 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 // chanType complète un type composé `chan[T]` ou `array[T]` (cur == nom du
 // type).
 func (p *Parser) chanType(t string) string {
-	if (t != "chan" && t != "array") || !p.peekIs(token.LBRACKET) {
+	if (t != "chan" && t != "array" && t != "map") || !p.peekIs(token.LBRACKET) {
 		return t
 	}
 	p.next()
@@ -857,6 +857,14 @@ func (p *Parser) chanType(t string) string {
 		return t
 	}
 	elem := p.chanType(p.cur.Literal)
+	if t == "map" { // map[K, V]
+		if !p.expectPeek(token.COMMA) || !p.expectPeek(token.IDENT) {
+			return t
+		}
+		val := p.chanType(p.cur.Literal)
+		p.expectPeek(token.RBRACKET)
+		return "map[" + elem + ", " + val + "]"
+	}
 	p.expectPeek(token.RBRACKET)
 	return t + "[" + elem + "]"
 }

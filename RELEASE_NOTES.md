@@ -1082,3 +1082,4 @@ Changement majeur de sémantique : **propriété unique par défaut**.
 - `zix -migrate` et indications dans les erreurs d'ownership strictes.
 - La référence de test `examples/strict_errors/partage.out` est versionnée (elle était exclue par `*.out`).
 - **Chaînes formatées** `f"Bonjour {nom}, {age + 1} ans"` (réécrites en concaténation de `str(…)` dès le lexer, identiques sur les cinq moteurs et dans `zix.zix`). Correction au passage d'un double `free` du runtime C : `str()` d'une chaîne renvoyait la chaîne sans la retenir.
+- **Maps typées** `map[string, V]` : valeurs et lectures typées (`m[k]`, `get`, `put`, `keys` → `array[string]`), clés obligatoirement `string`, valeurs copiables lues sans copie ; natif et `check.zix` (`t_maps.zix`).

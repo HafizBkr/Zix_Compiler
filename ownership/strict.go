@@ -79,6 +79,29 @@ func copyType(t types.Type) bool {
 	return types.IsCopy(t) || t == types.String || strings.HasPrefix(string(t), "chan")
 }
 
+// mapValueType : type des valeurs d'une map typée map[K, V].
+func mapValueType(t types.Type) (types.Type, bool) {
+	s, ok := strings.CutPrefix(string(t), "map[")
+	if !ok || !strings.HasSuffix(s, "]") {
+		return "", false
+	}
+	s = strings.TrimSuffix(s, "]")
+	depth := 0
+	for i, ch := range s {
+		switch ch {
+		case '[':
+			depth++
+		case ']':
+			depth--
+		case ',':
+			if depth == 0 {
+				return types.Type(strings.TrimSpace(s[i+1:])), true
+			}
+		}
+	}
+	return "", false
+}
+
 // elemType : type des éléments d'un tableau typé array[T].
 func elemType(t types.Type) (types.Type, bool) {
 	s, ok := strings.CutPrefix(string(t), "array[")
@@ -172,7 +195,7 @@ func (c *Checker) own(e ast.Expression) (ast.Expression, types.Type) {
 	case *ast.CallExpression:
 		c.analyzeCall(n)
 		t := c.typeOf(n)
-		if aliasBuiltins[n.Callee] && c.builtins[n.Callee] {
+		if aliasBuiltins[n.Callee] && c.builtins[n.Callee] && !copyType(t) {
 			return cloneOf(e, n.Line), t
 		}
 		return e, t
