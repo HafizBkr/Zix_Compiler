@@ -1,4 +1,4 @@
-// challenges.js — onglet « Défis » du playground : 10 défis présentés par des
+// challenges.js — onglet « Défis » du playground : 30 défis présentés par des
 // personnages, vérifiés en exécutant le programme (challenges-data.js).
 // Progression et brouillons gardés dans le navigateur (localStorage).
 "use strict";
@@ -36,7 +36,7 @@
 	// ------------------------------------------------------------ liste
 	function renderList() {
 		const n = doneCount();
-		let html = `<div class="defis-head"><h3>${T("10 défis, 10 personnages", "10 challenges, 10 characters")}</h3>
+		let html = `<div class="defis-head"><h3>${T("30 défis, 30 personnages", "30 challenges, 30 characters")}</h3>
 			<p class="muted">${T("Chaque personnage a un problème. Toi seul peux le résoudre (avec un peu de Zix).", "Each character has a problem. Only you can solve it (with a bit of Zix).")}</p>
 			<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="${CH.length}" aria-valuenow="${n}"><span style="width:${(100 * n) / CH.length}%"></span></div>
 			<p class="muted small">${n}/${CH.length} ${T("réussis", "completed")}</p></div>`;
@@ -167,7 +167,7 @@
 			const nextAny = next >= 0 ? next : CH.findIndex((x) => !st.done[x.id]);
 			res.innerHTML = `<div class="win"><span class="avatar big" style="--c:${c.color}">${c.emoji}</span>
 				<div><b>${T("Réussi !", "Solved!")}</b><p>${esc(t.win)}</p>
-				${nextAny >= 0 ? `<button class="btn primary next" type="button">${T("Défi suivant", "Next challenge")} →</button>` : `<p>🏆 <b>${T("10/10 : tu as tout relevé !", "10/10: you did them all!")}</b></p>`}</div></div>`;
+				${nextAny >= 0 ? `<button class="btn primary next" type="button">${T("Défi suivant", "Next challenge")} →</button>` : `<p>🏆 <b>${T("30/30 : tu as tout relevé !", "30/30: you did them all!")}</b></p>`}</div></div>`;
 			const nb = res.querySelector(".next");
 			if (nb) nb.onclick = () => open(nextAny);
 			if (first) confetti(c.emoji);
