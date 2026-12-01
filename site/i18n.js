@@ -49,9 +49,13 @@
 				b.onclick = () => {
 					if (l === lang) return;
 					try { localStorage.setItem("zix-lang", l); } catch (e) { /* privé */ }
-					const u = new URL(location.href);
+					let u = new URL(location.href);
 					u.searchParams.delete("lang");
-					location.href = u.toString();
+					// Une page peut adapter l'adresse (ex. la doc : le document dans l'autre langue).
+					if (typeof root.ZIX_LANG_URL === "function") u = root.ZIX_LANG_URL(u, l) || u;
+					// Même adresse à l'ancre près : le navigateur ne recharge pas, on force.
+					if (u.href.split("#")[0] === location.href.split("#")[0]) location.reload();
+					else location.href = u.href;
 				};
 				box.appendChild(b);
 			}

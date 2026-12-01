@@ -17,7 +17,7 @@ body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 .pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .pane.edit { border-right: 1px solid var(--line); }
 
-.editor { flex: 1; display: flex; min-height: 0; overflow: auto; background: var(--code-bg); position: relative; }
+.editor { flex: 1; display: flex; align-items: flex-start; min-height: 0; overflow: auto; background: var(--code-bg); position: relative; }
 .gutter {
 	flex: none;
 	padding: 14px 10px 14px 14px;
@@ -26,13 +26,18 @@ body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 	font: 14px/21px var(--mono);
 	user-select: none;
 	min-width: 48px;
+	min-height: 100%;
+	box-sizing: border-box;
 	position: sticky;
 	left: 0;
 	background: var(--code-bg);
 	z-index: 2;
 }
 .gutter div.bad { color: var(--danger); font-weight: 700; cursor: pointer; }
-.code { position: relative; flex: 1; min-width: 0; }
+/* Pas d'étirement (align-items: stretch figerait .code à la hauteur visible
+   et le <pre> coloré, en overflow: hidden, couperait le texte au-delà) :
+   .code suit la taille du textarea, au moins la hauteur de l'éditeur. */
+.code { position: relative; flex: 1; min-width: 0; min-height: 100%; display: flex; flex-direction: column; }
 .code pre.hl, .code textarea {
 	margin: 0;
 	border: 0;
@@ -53,7 +58,7 @@ body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 	background: transparent;
 	border-radius: 0;
 }
-.code pre.hl { position: absolute; inset: 0; pointer-events: none; color: var(--text); }
+.code pre.hl { position: absolute; inset: 0 auto 0 0; min-width: 100%; pointer-events: none; color: var(--text); }
 /* Le texte coloré doit occuper exactement les mêmes cases que le textarea :
    pas de taille réduite (code { 0.92em } global), pas de gras ni d'italique,
    pas de ligatures ni de crénage. */
@@ -63,7 +68,7 @@ body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 	position: relative;
 	display: block;
 	width: 100%;
-	min-height: 100%;
+	flex: 1 0 auto;
 	resize: none;
 	outline: none;
 	color: transparent;
