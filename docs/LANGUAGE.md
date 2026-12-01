@@ -722,7 +722,7 @@ Autres options :
 
 | Option | Effet |
 |--------|-------|
-| `zix -fmt prog.zix`      | reformate le source |
+| `zix -fmt prog.zix`      | reformate le source (indentation, espaces ; commentaires gardés) |
 | `zix -tokens prog.zix`   | affiche le flux de tokens |
 | `zix -ast prog.zix`      | affiche l'arbre syntaxique |
 | `zix -check prog.zix`    | s'arrête après l'analyse sémantique + ownership |

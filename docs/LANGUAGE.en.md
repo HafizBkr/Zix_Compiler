@@ -706,7 +706,7 @@ Other options:
 
 | Option | Effect |
 |--------|--------|
-| `zix -fmt prog.zix`      | reformats the source |
+| `zix -fmt prog.zix`      | reformats the source (indentation, spaces; comments kept) |
 | `zix -tokens prog.zix`   | prints the token stream |
 | `zix -ast prog.zix`      | prints the syntax tree |
 | `zix -check prog.zix`    | stops after semantic + ownership analysis |

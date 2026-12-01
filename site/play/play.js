@@ -193,11 +193,6 @@ print("carrés :", carres);
 		onDone = (code) => {
 			const text = outOrder.filter((o) => o[0] === 1).map((o) => o[1]).join("");
 			if (code === 0 && text) {
-				const comments = (src.value.match(/\/\//g) || []).length;
-				if (comments && !confirm(t("Le formateur supprime les commentaires. Continuer ?", "The formatter removes comments. Continue?"))) {
-					output.innerHTML = `<span class="muted">${t("Formatage annulé.", "Formatting cancelled.")}</span>`;
-					return;
-				}
 				src.select();
 				document.execCommand("insertText", false, text); // annulable (Ctrl+Z)
 				output.innerHTML = `<span class="ok">${t("✓ Code reformaté.", "✓ Code reformatted.")}</span>`;

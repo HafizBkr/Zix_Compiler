@@ -27,6 +27,7 @@ import (
 	"hafizbkrcompiler/checker"
 	"hafizbkrcompiler/compiler"
 	"hafizbkrcompiler/ctranspile"
+	"hafizbkrcompiler/format"
 	"hafizbkrcompiler/interp"
 	"hafizbkrcompiler/lexer"
 	"hafizbkrcompiler/object"
@@ -139,19 +140,25 @@ func main() {
 	}
 
 	// -- Formateur : reparse puis réaffiche à partir de l'AST --------------
-	if *doFmt {
+	if *doFmt { // garde commentaires et syntaxe ; seuls l'indentation et les espaces changent
 		names := map[string]bool{}
 		collectStructNames(filename, map[string]bool{}, names)
 		p := parser.New(lexer.New(string(src)))
 		for n := range names {
 			p.RegisterStruct(n)
 		}
-		prog := p.ParseProgram()
+		p.RegisterDecls(collectDecls(filename))
+		p.ParseProgram()
 		if errs := p.Errors(); len(errs) > 0 {
 			reportErrors("Syntax errors", errs)
 			os.Exit(1)
 		}
-		fmt.Print(prog.String())
+		out, err := format.Format(string(src))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Print(out)
 		return
 	}
 
