@@ -3,9 +3,12 @@
 **Une valeur, un propriétaire. Fini la garde alternée.**
 *One value, one owner. No more shared custody.*
 
-Zix est un langage complet, avec ses propres compilateurs (interpréteur, machine
-virtuelle, compilation native, et un compilateur écrit en Zix), qui se lit comme
-une recette et range sa mémoire tout seul. Ce dépôt contient son site public : le code de Zix lui-même n'est pas ici.
+Zix est un langage qui se lit comme une recette et range sa mémoire tout seul.
+Cinq moteurs : interpréteur, machine virtuelle, compilation native via Go et via
+C, et un compilateur écrit en Zix. Ce qui est implémenté et les benchmarks sont
+sur le site (section « Où en est Zix »).
+
+Ce dépôt contient son site public : le code de Zix lui-même n’est pas ici.
 
 - **Essayer dans le navigateur** (rien à installer) : @SITE_URL@/play/
 - **10 défis avec des personnages** : @SITE_URL@/play/?defis

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title data-en="Zix — one value, one owner">Zix — une valeur, un propriétaire</title>
-<meta name="description" content="Zix : un langage complet, avec ses propres compilateurs, qui se lit comme une recette et range sa mémoire tout seul. Garanti sans ramasse-miettes." data-en-content="Zix: a complete language, with its own compilers, that reads like a recipe and tidies up its own memory. Guaranteed garbage-collector free.">
+<meta name="description" content="Zix : un langage qui se lit comme une recette et range sa mémoire tout seul. Garanti sans ramasse-miettes." data-en-content="Zix: a language that reads like a recipe and tidies up its own memory. Guaranteed garbage-collector free.">
 <link rel="icon" href="favicon.svg">
 <link rel="stylesheet" href="style.css">
 <script src="i18n.js"></script>
@@ -44,11 +44,9 @@
 <main class="page">
 	<h1 data-l="fr">Une valeur, un propriétaire.<br>Fini la garde alternée.</h1>
 	<h1 data-l="en">One value, one owner.<br>No more shared custody.</h1>
-	<p class="lead" data-l="fr">Zix est un langage complet, avec ses propres compilateurs, qui se lit
-	comme une recette et range sa mémoire tout seul. Il refuse tes bêtises à la compilation, pour que tu puisses
+	<p class="lead" data-l="fr">Zix est un langage qui se lit comme une recette et range sa mémoire tout seul. Il refuse tes bêtises à la compilation, pour que tu puisses
 	en faire ailleurs.</p>
-	<p class="lead" data-l="en">Zix is a complete language, with its own compilers, that reads like a
-	recipe and tidies up its own memory. It rejects your mistakes at compile time, so you can make them
+	<p class="lead" data-l="en">Zix is a language that reads like a recipe and tidies up its own memory. It rejects your mistakes at compile time, so you can make them
 	somewhere else.</p>
 	<p class="muted" data-l="fr">Garanti sans ramasse-miettes : chez nous, on ne mange pas au-dessus du clavier.</p>
 	<p class="muted" data-l="en">Guaranteed garbage-collector free: around here, nobody eats over the keyboard.</p>
@@ -83,6 +81,46 @@
 		<div class="card"><h3 data-en="All the tooling">Tout l'outillage</h3><p data-l="fr">REPL, formateur qui garde tes commentaires, serveur LSP pour ton éditeur, messages d'erreur avec la ligne, et ce playground qui fait tourner le compilateur entier dans ton navigateur.</p><p data-l="en">REPL, a formatter that keeps your comments, an LSP server for your editor, error messages with the line number, and this playground running the entire compiler in your browser.</p></div>
 		<div class="card"><h3 data-en="~30,000 lines">~30 000 lignes</h3><p data-l="fr">De compilateur, de runtime et de tests, plus de 5 000 écrites en Zix lui-même. Le tout tient dans un seul fichier d’une dizaine de Mo.</p><p data-l="en">Of compiler, runtime and tests, more than 5,000 of them written in Zix itself. All of it fits in a single file of about ten MB.</p></div>
 	</div>
+
+	<h2 id="etat" data-en="Where Zix stands (December 1, 2026)">Où en est Zix (1<sup>er</sup> décembre 2026)</h2>
+	<h3 data-en="Implemented">Implémenté</h3>
+	<ul data-l="fr">
+		<li><b>Langage</b> : variables, fonctions, closures, structs, méthodes, interfaces, <code>try</code> / <code>catch</code>, <code>switch</code>, <code>import</code>, affectations composées (<code>+=</code>, <code>++</code>…).</li>
+		<li><b>Types</b> : annotations facultatives, tableaux typés <code>array[int]</code>, maps typées <code>map[string, int]</code>, canaux <code>chan[T]</code>, enums avec données et <code>match</code> exhaustif, <code>Option</code> / <code>Result</code>, chaînes formatées <code>f"…"</code>.</li>
+		<li><b>Mémoire</b> : propriété unique vérifiée à la compilation, déplacements, emprunts <code>ref</code> / <code>ref mut</code> (y compris d'un élément <code>ref t[i]</code> ou d'un champ), paramètres empruntés déduits ; en C, comptage de références et collecteur de cycles, sans ramasse-miettes.</li>
+		<li><b>Concurrence</b> : <code>spawn</code>, canaux, <code>select</code>, <code>parallel_map</code>.</li>
+		<li><b>Bibliothèque</b> : chaînes, fichiers, JSON, expressions régulières, dates, chemins, HTTP, processus, arguments de ligne de commande.</li>
+		<li><b>Moteurs</b> : interpréteur, machine virtuelle, compilation native via Go et via C, compilateur auto-hébergé (écrit en Zix).</li>
+		<li><b>Outils</b> : REPL, formateur <code>-fmt</code>, serveur LSP, migration de code, playground dans le navigateur, binaires Linux / macOS / Windows.</li>
+	</ul>
+	<ul data-l="en">
+		<li><b>Language</b>: variables, functions, closures, structs, methods, interfaces, <code>try</code> / <code>catch</code>, <code>switch</code>, <code>import</code>, compound assignments (<code>+=</code>, <code>++</code>…).</li>
+		<li><b>Types</b>: optional annotations, typed arrays <code>array[int]</code>, typed maps <code>map[string, int]</code>, channels <code>chan[T]</code>, data enums with exhaustive <code>match</code>, <code>Option</code> / <code>Result</code>, formatted strings <code>f"…"</code>.</li>
+		<li><b>Memory</b>: single ownership checked at compile time, moves, <code>ref</code> / <code>ref mut</code> borrows (including an element <code>ref t[i]</code> or a field), inferred borrowed parameters; in C, reference counting and a cycle collector, no garbage collector.</li>
+		<li><b>Concurrency</b>: <code>spawn</code>, channels, <code>select</code>, <code>parallel_map</code>.</li>
+		<li><b>Library</b>: strings, files, JSON, regular expressions, dates, paths, HTTP, processes, command-line arguments.</li>
+		<li><b>Engines</b>: interpreter, virtual machine, native compilation via Go and via C, self-hosted compiler (written in Zix).</li>
+		<li><b>Tools</b>: REPL, <code>-fmt</code> formatter, LSP server, code migration, in-browser playground, Linux / macOS / Windows binaries.</li>
+	</ul>
+	<h3 data-en="Not yet">Pas encore</h3>
+	<p data-l="fr">Structs génériques (<code>struct Pile[T]</code>), gestionnaire de paquets, débogueur, compilation C sous Windows.</p>
+	<p data-l="en">Generic structs (<code>struct Pile[T]</code>), package manager, debugger, C compilation on Windows.</p>
+
+	<h3 data-en="Benchmarks">Benchmarks</h3>
+	<p data-l="fr">Mesurés le 1<sup>er</sup> décembre 2026 sur Linux x86-64 (gcc 13 <code>-O2</code>), meilleur temps sur 3 exécutions, pic mémoire entre parenthèses.</p>
+	<p data-l="en">Measured on December 1, 2026 on Linux x86-64 (gcc 13 <code>-O2</code>), best time out of 3 runs, peak memory in parentheses.</p>
+	<table id="bench">
+		<thead><tr><th data-en="Engine">Moteur</th><th data-en="fib(35), recursive">fib(35), récursif</th><th data-en="Loop, 100 M iterations"><code>while</code>, 100 M tours</th></tr></thead>
+		<tbody>
+			<tr><td><code>zix -build -c</code></td><td>0,01 s (1,5 Mo)</td><td>0,06 s (1,6 Mo)</td></tr>
+			<tr><td><code>zix -build</code></td><td>0,04 s (1,9 Mo)</td><td>3,0 s (13 Mo)</td></tr>
+			<tr><td><code>zix -vm</code></td><td>1,2 s (8 Mo)</td><td data-en="~7.8 s (16 MB)*">~7,8 s (16 Mo)*</td></tr>
+			<tr><td><code>zix</code> <span data-en="(interpreter)">(interpréteur)</span></td><td>2,5 s (8 Mo)</td><td data-en="~12 s (13 MB)*">~12 s (13 Mo)*</td></tr>
+			<tr class="muted"><td data-en="C reference">Référence C</td><td>0,01 s (1,5 Mo)</td><td>0,07 s (1,5 Mo)</td></tr>
+		</tbody>
+	</table>
+	<p class="muted" data-l="fr">* extrapolé à partir de 10 M tours. Compilé en C, Zix tourne à la vitesse du C sur ces deux tests.</p>
+	<p class="muted" data-l="en">* extrapolated from 10 M iterations. Compiled to C, Zix runs at C speed on both tests.</p>
 
 	<h2 id="installer" data-en="Install">Installer</h2>
 	<p data-l="fr">Un seul fichier, <code>zix</code>, contient le langage entier et ses quatre modes d'exécution.</p>

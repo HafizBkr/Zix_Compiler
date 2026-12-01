@@ -8,7 +8,24 @@ Mesure Zix face à C, Go et Rust sur un workload identique, pour **situer** Zix 
 ./bench/run.sh 32     # plus gros
 ```
 
-## Résultats de référence
+## Mesures du 1er décembre 2026 (tous les moteurs)
+
+Linux x86-64, gcc 13 `-O2`, meilleur temps sur 3, pic RSS.
+
+| Moteur | fib(35) | `while` 100 M tours |
+|---|---|---|
+| `zix -build -c` | 0,01 s (1,5 Mo) | 0,06 s (1,6 Mo) |
+| `zix -build` (Go) | 0,04 s (1,9 Mo) | 2,98 s (13 Mo) |
+| `zix -vm` | 1,24 s (8 Mo) | 0,78 s / 10 M tours (16 Mo) |
+| `zix` (interpréteur) | 2,47 s (8 Mo) | 1,21 s / 10 M tours (13 Mo) |
+| C `-O2` | 0,01 s (1,5 Mo) | 0,07 s (1,5 Mo) |
+| Rust `-O` | 0,02 s (2,0 Mo) | |
+| Go | 0,04 s (1,6 Mo) | |
+
+À corriger : `for i in range(0, 100000000)` compilé via Go matérialise le
+tableau (7,4 s, 4,6 Go) ; via C la boucle est native (0,07 s).
+
+## Résultats de référence (historique, interpréteur seul)
 
 Machine de mesure : Linux x86-64, gcc 13 `-O2`, rustc `-O`, go 1.23.
 Temps = meilleur sur 3 exécutions ; RSS = pic mémoire.
