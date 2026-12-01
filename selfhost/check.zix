@@ -667,9 +667,13 @@ func new_binding(t, is_ref, is_mut) {
     b["frozen"] = 0;               // strict : lue par une closure (ligne)
     return b;
 }
+var OC_FNREADS = map();            // strict : noms utilisés dans les fonctions
 func oc_define(name, t) {
     var top = OC_SC[len(OC_SC) - 1];
     top[name] = new_binding(t, false, false);
+    if STRICT && OC_FN_BASE < 0 && len(OC_SC) == 1 && has(OC_FNREADS, name) {
+        top[name]["pin"] = true;       // une fonction la lit : jamais déplacée
+    }
 }
 func oc_resolve(name) {
     var i = len(OC_SC) - 1;
@@ -943,7 +947,9 @@ func oc_check(stmts) bool {
     if STRICT {
         var fds = [];
         for st in top { if nk[st] == 29 { fds = push(fds, st); } }
-        infer_borrows(fds);
+        infer_borrows(clone(fds));
+        OC_FNREADS = map();
+        for fd in fds { cap_stmts(nx[nb[na[fd]]], OC_FNREADS); }
     }
     if STRICT {
         var main_stmts = [];
@@ -1377,12 +1383,12 @@ func oc_own(e) {
         if b == NULL { return "unknown"; }
         oc_use(ns[e], nl[e]);
         if copy_type(b["t"]) { return b["t"]; }
-        if b["t"] == "unknown" && !b["borrowed"] && !b["ref"] && !ro[1] && b["frozen"] == 0 && has(OC_LAST, str(e)) {
+        if b["t"] == "unknown" && !b["borrowed"] && !b["ref"] && !ro[1] && !has(b, "pin") && b["frozen"] == 0 && has(OC_LAST, str(e)) {
             b["st"] = 1;                         // dernière utilisation : déplacée
             b["ml"] = nl[e];
             return b["t"];
         }
-        if b["borrowed"] || b["ref"] || ro[1] || b["t"] == "unknown" {
+        if b["borrowed"] || b["ref"] || ro[1] || has(b, "pin") || b["t"] == "unknown" {
             clone_node(e);                       // copie : on ne sort rien d'un emprunt
             return b["t"];
         }

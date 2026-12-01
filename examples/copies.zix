@@ -65,3 +65,11 @@ func garde_premiere() array {
 print("registre:", somme_registre(), garde_premiere(), registre);
 var premiere = registre[1];               // premier niveau, sans appel ensuite
 print("premiere:", len(premiere));
+
+// Une globale lue par une fonction n'est jamais déplacée : elle est copiée
+// (sinon la fonction la trouverait vide).
+var reglages = [1, 2];
+func montre_reglages() { print("réglages :", reglages); }
+var copie_reglages = reglages;
+montre_reglages();
+print(copie_reglages);

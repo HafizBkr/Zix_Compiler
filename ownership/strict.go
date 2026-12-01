@@ -161,13 +161,13 @@ func (c *Checker) own(e ast.Expression) (ast.Expression, types.Type) {
 		if copyType(b.typ) {
 			return e, b.typ
 		}
-		if b.typ == types.Unknown && !b.borrowed && !b.ref && !outer && b.frozenLine == 0 && c.lastUse[n] {
+		if b.typ == types.Unknown && !b.borrowed && !b.ref && !outer && !b.pinned && b.frozenLine == 0 && c.lastUse[n] {
 			b.st, b.movedLine = moved, n.Line // dernière utilisation : déplacée, pas copiée
 			n.Moved = true
 			return e, b.typ
 		}
-		if b.borrowed || b.ref || outer || b.typ == types.Unknown {
-			return cloneOf(e, n.Line), b.typ // copie : on ne sort rien d'un emprunt
+		if b.borrowed || b.ref || outer || b.pinned || b.typ == types.Unknown {
+			return cloneOf(e, n.Line), b.typ // copie : on ne sort rien d'un emprunt (ni d'une globale lue ailleurs)
 		}
 		if b.frozenLine > 0 {
 			c.errorf("line %d: cannot move '%s': it is captured by a closure (line %d)", n.Line, n.Name, b.frozenLine)

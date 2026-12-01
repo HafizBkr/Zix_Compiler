@@ -47,6 +47,7 @@ type binding struct {
 	borrowed   bool // strict : variable de boucle (emprunte un élément)
 	frozenLine int  // strict : lue par une closure (ligne) : plus modifiable
 	reported   int  // déplacement (ligne) déjà signalé : une seule erreur par déplacement
+	pinned     bool // strict : globale lue par une fonction, jamais déplacée (copiée)
 }
 
 // scope est une portée lexicale chaînée (pas de shadowing dans cette version).
@@ -78,6 +79,7 @@ type Checker struct {
 	cur       *scope
 	funcs     map[string]sig
 	fieldTyps map[string]map[string]types.Type // structure -> champ -> type annoté
+	fnReads   map[string]bool                  // strict : noms utilisés dans les fonctions
 	builtins  map[string]bool
 	errors    []string
 }
@@ -131,6 +133,10 @@ func (c *Checker) Check(prog *ast.Program) bool {
 	}
 	if c.Strict {
 		c.inferBorrows(fns)
+		c.fnReads = map[string]bool{}
+		for _, fn := range fns {
+			capturedNames(fn.Body.Statements, c.fnReads)
+		}
 	}
 	c.push()
 	if c.Strict {
@@ -169,7 +175,11 @@ func (c *Checker) push() { c.cur = &scope{vars: map[string]*binding{}, outer: c.
 func (c *Checker) pop()  { c.cur = c.cur.outer }
 
 func (c *Checker) define(name string, t types.Type) {
-	c.cur.vars[name] = &binding{typ: t, st: live}
+	b := &binding{typ: t, st: live}
+	if c.Strict && c.funcScope == nil && c.cur.outer == nil && c.fnReads[name] {
+		b.pinned = true // une fonction la lit : la déplacer la viderait pour elle
+	}
+	c.cur.vars[name] = b
 }
 
 func (c *Checker) resolve(name string) *binding {
