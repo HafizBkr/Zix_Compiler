@@ -118,6 +118,20 @@ body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 .output a.line { color: var(--danger); text-decoration: underline; cursor: pointer; }
 .output .hint { color: var(--muted); }
 .output .ok { color: var(--accent); }
+/* input() interactif : la réponse tapée et le champ de saisie, dans la sortie. */
+.output .in { color: var(--accent); font-weight: 600; }
+.output input.ask {
+	font: inherit;
+	font-weight: 600;
+	color: var(--accent);
+	background: transparent;
+	border: 0;
+	border-bottom: 1px dashed var(--accent);
+	outline: none;
+	padding: 0;
+	margin: 0;
+	width: min(100%, 36ch);
+}
 .toast {
 	position: fixed;
 	bottom: 20px;

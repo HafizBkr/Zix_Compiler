@@ -587,9 +587,17 @@ func builtinReadLines(args ...object.Object) object.Object {
 
 var stdinReader *bufio.Reader
 
+// BeforeInput, s'il est défini, est appelé avant chaque lecture de input() :
+// le programme principal y écrit la sortie accumulée par print, pour que la
+// question s'affiche avant que le programme attende la réponse.
+var BeforeInput func()
+
 func builtinInput(args ...object.Object) object.Object {
 	if len(args) != 0 {
 		return newError("input expects no argument")
+	}
+	if BeforeInput != nil {
+		BeforeInput()
 	}
 	if stdinReader == nil {
 		stdinReader = bufio.NewReader(os.Stdin)

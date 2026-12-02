@@ -51,6 +51,10 @@ need nothing else.
 5. **The memory model**: a function that reads a parameter borrows it;
    `ref mut` to modify the caller's variable; `clone(x)` to copy. Did it get in
    your way? Where?
+6. **Types**: typed arrays and maps (`array[int]`, `map[string, int]`), enums
+   with data and `match`, `Option` / `Result` (`lookup`, `parse_int`). See
+   [docs/LANGUAGE.en.md](docs/LANGUAGE.en.md#typed-arrays-array-t). Do type
+   errors show up in the right place?
 
 ## 3. What we want to know
 
@@ -71,11 +75,16 @@ Go to @FEEDBACK_URL@ (the site's "Give feedback" button) with:
 
 ## 5. Known limitations
 
-- No generics on structs, no typed maps (`map[string, int]`), no enums with
-  data nor `match`.
+- No generic structs yet (`struct Stack[T]`); generic functions exist
+  (`func first[T](t array[T]) T`). Typed arrays and maps, enums with data and
+  `match` are available.
+- No package manager nor debugger yet.
 - `t[f()] += 1` is rejected (the index would be evaluated twice).
 - The language server (VS Code, `editors/vscode/`) only does diagnostics and
   completion.
-- The C binary needs gcc (or clang); `https` goes through libcurl if it is
-  installed.
+- The C binary needs gcc (or clang), on Linux and macOS (not on Windows yet);
+  `https` goes through libcurl if it is installed. Its regular expressions are
+  POSIX and its Unicode upper / lower case is limited to the Latin, Greek and
+  Cyrillic alphabets (see
+  [docs/LANGUAGE.en.md](docs/LANGUAGE.en.md#13-tools-and-backends)).
 - A task (`spawn`) still running when `main` ends is stopped, as in Go.

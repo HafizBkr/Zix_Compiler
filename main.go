@@ -311,6 +311,7 @@ func main() {
 		machine := vm.New(bc)
 		machine.Args = flag.Args()[1:]
 		machine.BeforeExit = pprof.StopCPUProfile
+		interp.BeforeInput = func() { fmt.Print(machine.TakeOutput()) }
 		err := machine.Run()
 		fmt.Print(machine.Output())
 		if err != nil {
@@ -327,8 +328,9 @@ func main() {
 	// -- Étape 5 : exécution (interpréteur, backend par défaut) ------------
 	machine := interp.New()
 	machine.TraceDrops = *showDrops
-	machine.Args = flag.Args()[1:]            // arguments après le nom du script
-	machine.BeforeExit = pprof.StopCPUProfile // exit() ne doit pas perdre le profil
+	machine.Args = flag.Args()[1:]                                  // arguments après le nom du script
+	machine.BeforeExit = pprof.StopCPUProfile                       // exit() ne doit pas perdre le profil
+	interp.BeforeInput = func() { fmt.Print(machine.TakeOutput()) } // question affichée avant la lecture
 	result := machine.Run(program)
 	fmt.Print(machine.Output())
 	if errObj, ok := result.(*object.Error); ok {

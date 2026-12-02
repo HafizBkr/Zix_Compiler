@@ -39,13 +39,14 @@ clean:
 #   make site SITE_URL=https://<compte>.github.io/<dépôt> FEEDBACK_URL=<adresse>
 SITE_URL ?= https://hafizbkr.github.io/zix
 FEEDBACK_URL ?= https://github.com/HafizBkr/zix/issues
+REPO_URL ?= https://github.com/HafizBkr/Zix_Compiler
 # Statistiques de visite (https://www.goatcounter.com, gratuit, sans cookie) :
 # le code choisi à l'inscription (https://<code>.goatcounter.com). Vide : aucune.
 GOATCOUNTER ?= zix
 site: dist
 	mkdir -p build
 	GOOS=js GOARCH=wasm go build -ldflags "-s -w -X main.Version=$(VERSION)" -o build/zix.wasm .
-	go run ./cmd/zix-site -out public -url $(SITE_URL) -feedback $(FEEDBACK_URL) \
+	go run ./cmd/zix-site -out public -url $(SITE_URL) -feedback $(FEEDBACK_URL) -repo $(REPO_URL) \
 		-goatcounter "$(GOATCOUNTER)" -version $(VERSION) -wasm build/zix.wasm -dist dist
 
 # Aperçu local du site : http://localhost:8000
