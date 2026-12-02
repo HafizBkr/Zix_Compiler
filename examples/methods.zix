@@ -21,7 +21,7 @@ func (c ref mut Compte) retirer(montant int, journal ref mut array) {
     journal = push(journal, montant);
 }
 
-var compte = Compte{nom: "ada", solde: 10};
+var compte = Compte{nom: "zix", solde: 10};
 compte.crediter(32);
 var journal = [];
 compte.retirer(2, ref mut journal);

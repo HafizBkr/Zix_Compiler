@@ -26,7 +26,7 @@ func montrer[T Affichable](v ref T) string {
 func paire[T](a T, b T) array { return [a, b]; }
 
 var pt = Point{x: 1, y: 2};
-var c = Compte{nom: "ada", solde: 5};
+var c = Compte{nom: "zix", solde: 5};
 print(montrer(ref pt), montrer(ref c));
 print(implements(pt, "Mobile"), implements(c, "Mobile"), implements(3, "Affichable"));
 pt.deplacer(10, 10);

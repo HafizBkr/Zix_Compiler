@@ -64,9 +64,9 @@ Les chaînes gèrent les séquences d'échappement : `\"`, `\n`, `\t`, `\r`, `\\
 (comme `str(…)`) :
 
 ```zix
-var nom = "Ada";
+var nom = "Zix";
 var age = 36;
-print(f"{nom} a {age} ans, l'an prochain {age + 1}.");   // Ada a 36 ans, l'an prochain 37.
+print(f"{nom} a {age} ans, l'an prochain {age + 1}.");   // Zix a 36 ans, l'an prochain 37.
 print(f"{{accolades}}");                                // {accolades}
 ```
 
@@ -478,7 +478,7 @@ qui permet au binaire C de libérer la mémoire sans ramasse-miettes.
 ```zix
 struct Compte { nom string, solde int }
 func (c ref mut Compte) crediter(m int) { c.solde = c.solde + m; }
-var a = Compte{nom: "ada", solde: 10};
+var a = Compte{nom: "zix", solde: 10};
 a.crediter(5);              // récepteur `ref mut` : emprunté automatiquement
 var b = clone(a);           // copie explicite : deux propriétaires
 var c = a;                  // déplacement : `a` n'est plus utilisable
@@ -718,48 +718,132 @@ L'interpréteur auto-hébergé (`selfhost/zix.zix`) ne gère pas les paquets.
 
 ## 12. Bibliothèque standard
 
-Fonctions natives disponibles dans l'interpréteur :
+Ces fonctions sont disponibles partout, sans `import`. Elles s'appellent aussi
+comme des méthodes : `upper(s)` s'écrit `s.upper()`, `len(t)` s'écrit `t.len()`.
 
-**Base** — `print`, `len`, `str`, `int`, `float`, `range`, `input`, `cli_args`, `exit`
+### Base
 
-**Chaînes** — `upper`, `lower`, `trim`, `split`, `join`, `contains`, `replace`,
-`repeat`, `ord`, `chr`, `format`, `starts_with(s, préfixe)`, `ends_with(s, suffixe)`
+| Fonction | Ce qu'elle fait | Exemple → résultat |
+|----------|-----------------|--------------------|
+| `print(a, b, …)` | affiche ses arguments, séparés par un espace | `print("x", 1)` → `x 1` |
+| `len(x)` | longueur d'une chaîne, d'un tableau ou d'une map | `len([1, 2, 3])` → `3` |
+| `str(x)` | convertit en chaîne | `str(42) + "!"` → `"42!"` |
+| `int(x)` | convertit en entier (un flottant est tronqué) | `int("12")` → `12` ; `int(3.9)` → `3` |
+| `float(x)` | convertit en flottant | `float("2.5")` → `2.5` |
+| `try_int(s)`, `try_float(s)` | convertit sans erreur : `[réussi, valeur ou message]` | `try_int("12")` → `[true, 12]` |
+| `range(n)`, `range(a, b)` | entiers de 0 (ou `a`) jusqu'à `n` (ou `b`) exclu | `range(2, 5)` → `[2, 3, 4]` |
+| `input()` | lit une ligne de l'entrée (sans le retour à la ligne) | `var nom = input();` |
+| `cli_args()` | arguments passés au programme | `zix prog.zix a b` → `["a", "b"]` |
+| `exit(code)` | termine le programme avec ce code | `exit(1)` |
 
-**Tableaux / maps** — `push`, `slice`, `reverse`, `sort`, `map`, `put`, `get`,
-`has`, `keys`
+### Chaînes
 
-**Maths** — `abs`, `min`, `max`, `sqrt`, `pow`, `floor`, `ceil`, `round`,
-`random`, `random_int`
+| Fonction | Ce qu'elle fait | Exemple → résultat |
+|----------|-----------------|--------------------|
+| `upper(s)`, `lower(s)` | majuscules, minuscules | `upper("zix")` → `"ZIX"` |
+| `trim(s)` | retire les espaces au début et à la fin | `trim("  zix  ")` → `"zix"` |
+| `split(s, sép)` | découpe en tableau | `split("a,b,c", ",")` → `["a", "b", "c"]` |
+| `join(t, sép)` | assemble un tableau de chaînes | `join(["a", "b"], "-")` → `"a-b"` |
+| `contains(s, x)` | `s` contient-elle `x` ? | `contains("bonjour", "jour")` → `true` |
+| `starts_with(s, p)`, `ends_with(s, p)` | commence / finit par `p` ? | `ends_with("zix.zix", ".zix")` → `true` |
+| `replace(s, avant, après)` | remplace toutes les occurrences | `replace("a-b-c", "-", "+")` → `"a+b+c"` |
+| `repeat(s, n)` | répète `n` fois | `repeat("ab", 3)` → `"ababab"` |
+| `ord(c)`, `chr(n)` | code d'un caractère, et l'inverse | `ord("A")` → `65` ; `chr(90)` → `"Z"` |
+| `format(modèle, …)` | remplace chaque `{}` par un argument | `format("{} + {} = {}", 1, 2, 3)` → `"1 + 2 = 3"` |
 
-**JSON** — `json_parse`, `json_str`, `json_pretty` (comme `json_str`, indenté de
-2 espaces). Les maps et les structs deviennent des objets JSON dont les clés
-sont triées par ordre alphabétique (pas l'ordre d'insertion ni de déclaration).
+Pour insérer des variables dans un texte, les chaînes formatées sont souvent
+plus lisibles : `f"{nom} a {age} ans"`.
 
-**Système / fichiers** — `read_file`, `read_lines`, `write_file`, `exists`,
-`is_dir` (faux si le chemin n'existe pas), `list_dir`, `getenv`, `now`
+### Tableaux et maps
 
-**Expressions régulières** — `matches(s, motif)`, `match(motif, s)`,
-`find_all(motif, s)`. Attention : `match` et `find_all` prennent le **motif en
-premier** ; préférez `matches`, qui prend la chaîne d'abord comme les autres
-builtins de chaînes (`s.matches("^\\d+$")`).
+| Fonction | Ce qu'elle fait | Exemple → résultat |
+|----------|-----------------|--------------------|
+| `push(t, x)` | renvoie le tableau avec `x` à la fin (à réaffecter) | `t = push([1, 2], 3)` → `[1, 2, 3]` |
+| `slice(x, début, fin)` | morceau d'un tableau ou d'une chaîne (`fin` exclue) | `slice([1, 2, 3, 4], 1, 3)` → `[2, 3]` |
+| `reverse(x)` | inverse un tableau ou une chaîne | `reverse("zix")` → `"xiz"` |
+| `sort(t)` | tableau trié (nombres ou chaînes) | `sort([3, 1, 2])` → `[1, 2, 3]` |
+| `map()` | crée une map vide | `var m = map();` |
+| `put(m, clé, v)` | ajoute ou remplace (modifie `m`) | `put(m, "a", 1);` → `m` vaut `{a: 1}` |
+| `get(m, clé)` | valeur d'une clé | `get(m, "a")` → `1` |
+| `has(m, clé)` | la clé existe-t-elle ? | `has(m, "z")` → `false` |
+| `keys(m)` | tableau des clés | `keys(m)` → `["a"]` |
 
-**Réseau** — `http_get`
+Les crochets font la même chose : `m["a"] = 1` et `m["a"]`.
 
-**Commandes et dates** — `exec(cmd)` (sortie standard d'une commande shell ;
-erreur si elle échoue), `date(ts)` (`"AAAA-MM-JJ HH:MM:SS"`, UTC), `sleep(ms)`,
-`date_format(ts, fmt)` (UTC, directives `%Y %m %d %H %M %S %%`)
+### Maths
 
-**Chemins et dossiers** — `path_join(a, b)`, `path_base(p)`, `path_dir(p)`,
-`path_ext(p)` (sémantique de `filepath` de Go), `mkdir(p)` (crée aussi les
-parents), `remove(p)` (supprime récursivement)
+| Fonction | Ce qu'elle fait | Exemple → résultat |
+|----------|-----------------|--------------------|
+| `abs(x)` | valeur absolue | `abs(-3)` → `3` |
+| `min(a, b)`, `max(a, b)` | plus petit, plus grand | `max(2, 7)` → `7` |
+| `sqrt(x)`, `pow(x, y)` | racine carrée, puissance (flottants) | `sqrt(16)` → `4` ; `pow(2, 10)` → `1024` |
+| `floor(x)`, `ceil(x)`, `round(x)` | arrondi vers le bas, le haut, le plus proche (entier) | `round(2.5)` → `3` |
+| `random()` | flottant au hasard, entre 0 et 1 (exclu) | `random()` → `0.42…` |
+| `random_int(n)` | entier au hasard, de 0 à `n` exclu | `random_int(6) + 1` → un dé |
 
-**Options** — `parse_flags(args)` : `--nom=valeur` → `"nom": "valeur"`,
-`--nom` → `"nom": true`, le reste dans le tableau `"_"`
+### JSON
 
-**Réflexion & erreurs** — `type_of` (`"int"`, `"float"`, `"string"`, `"bool"`,
-`"array"`, `"map"`, `"struct"`, `"func"`, `"null"`), `type_name` (comme
-`type_of`, mais donne le nom d'un struct : `"Compte"`), `raise` (lève une erreur
-rattrapable par `try`/`catch`)
+| Fonction | Ce qu'elle fait | Exemple → résultat |
+|----------|-----------------|--------------------|
+| `json_parse(s)` | lit du JSON (objets → maps) | `json_parse("{\"x\": [1, 2]}")` → `{x: [1, 2]}` |
+| `json_str(x)` | écrit en JSON compact | `json_str(m)` → `{"a":1}` |
+| `json_pretty(x)` | écrit en JSON indenté de 2 espaces | `json_pretty(m)` |
+
+Les maps et les structs deviennent des objets JSON aux clés triées par ordre
+alphabétique (pas dans l'ordre d'insertion ni de déclaration).
+
+### Fichiers et système
+
+| Fonction | Ce qu'elle fait | Exemple → résultat |
+|----------|-----------------|--------------------|
+| `read_file(chemin)` | contenu d'un fichier | `read_file("notes.txt")` → `"un\ndeux\n"` |
+| `read_lines(chemin)` | lignes d'un fichier | `read_lines("notes.txt")` → `["un", "deux"]` |
+| `write_file(chemin, texte)` | écrit (remplace) un fichier | `write_file("notes.txt", "un\ndeux\n")` |
+| `exists(chemin)`, `is_dir(chemin)` | existe ? est un dossier ? (`false` si absent) | `is_dir(".")` → `true` |
+| `list_dir(chemin)` | noms contenus dans un dossier | `list_dir("d")` → `["e"]` |
+| `mkdir(chemin)` | crée un dossier (et ses parents) | `mkdir("d/e")` |
+| `remove(chemin)` | supprime (un dossier avec son contenu) | `remove("d")` |
+| `getenv(nom)` | variable d'environnement (`""` si absente) | `getenv("HOME")` |
+| `exec(commande)` | sortie d'une commande shell (erreur si elle échoue) | `exec("echo zix")` → `"zix\n"` |
+| `now()` | heure actuelle, en secondes depuis 1970 | `now()` → `1796225503` |
+| `sleep(ms)` | attend `ms` millisecondes | `sleep(500)` |
+| `http_get(url)` | contenu d'une page web | `http_get("https://example.org")` |
+
+### Chemins et dates
+
+| Fonction | Ce qu'elle fait | Exemple → résultat |
+|----------|-----------------|--------------------|
+| `path_join(a, b)` | assemble deux morceaux de chemin | `path_join("docs", "a.md")` → `"docs/a.md"` |
+| `path_base(p)`, `path_dir(p)` | nom du fichier, dossier parent | `path_dir("docs/a.md")` → `"docs"` |
+| `path_ext(p)` | extension | `path_ext("docs/a.md")` → `".md"` |
+| `date(ts)` | date lisible (UTC) | `date(0)` → `"1970-01-01 00:00:00"` |
+| `date_format(ts, fmt)` | date au format voulu (UTC ; `%Y %m %d %H %M %S %%`) | `date_format(0, "%d/%m/%Y")` → `"01/01/1970"` |
+
+### Expressions régulières
+
+| Fonction | Ce qu'elle fait | Exemple → résultat |
+|----------|-----------------|--------------------|
+| `matches(s, motif)` | la chaîne correspond-elle au motif ? | `matches("2026", "^\\d+$")` → `true` |
+| `find_all(motif, s)` | toutes les correspondances | `find_all("\\d+", "a1 b22")` → `["1", "22"]` |
+| `match(motif, s)` | comme `matches`, motif en premier | `match("^\\d+$", "2026")` → `true` |
+
+> `match` et `find_all` prennent le **motif en premier**. Préférez `matches`,
+> qui prend la chaîne d'abord, comme les autres fonctions de chaînes :
+> `s.matches("^\\d+$")`.
+
+### Options, types et erreurs
+
+| Fonction | Ce qu'elle fait | Exemple → résultat |
+|----------|-----------------|--------------------|
+| `parse_flags(args)` | lit `--nom=valeur` et `--nom` ; le reste va dans `"_"` | `parse_flags(["--nom=zix", "--v", "f.txt"])` → `{_: [f.txt], nom: zix, v: true}` |
+| `type_of(x)` | `"int"`, `"float"`, `"string"`, `"bool"`, `"array"`, `"map"`, `"struct"`, `"func"` ou `"null"` | `type_of([1])` → `"array"` |
+| `type_name(x)` | comme `type_of`, avec le nom d'une struct | `type_name(Compte{nom: "z"})` → `"Compte"` |
+| `raise(message)` | lève une erreur, rattrapable par `try` / `catch` | `raise("oups")` |
+
+Voir aussi : `clone` ([propriété unique](#propriété-unique-mode-strict-par-défaut)),
+`lookup` et `parse_int` ([Option et Result](#option-et-result)), `spawn`,
+`channel`, `send`, `recv`, `select` ([concurrence](#concurrence-tâches-et-canaux))
+et [`parallel_map`](#parallélisme-parallel-map).
 
 ```zix
 var data = json_parse(read_file("config.json"));

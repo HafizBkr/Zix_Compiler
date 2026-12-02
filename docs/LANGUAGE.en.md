@@ -68,9 +68,9 @@ Strings support the escape sequences `\"`, `\n`, `\t`, `\r`, `\\`.
 (like `str(…)`):
 
 ```zix
-var name = "Ada";
+var name = "Zix";
 var age = 36;
-print(f"{name} is {age}, next year {age + 1}.");   // Ada is 36, next year 37.
+print(f"{name} is {age}, next year {age + 1}.");   // Zix is 36, next year 37.
 print(f"{{braces}}");                              // {braces}
 ```
 
@@ -477,7 +477,7 @@ C binary free memory without a garbage collector.
 ```zix
 struct Account { name string, balance int }
 func (a ref mut Account) credit(m int) { a.balance = a.balance + m; }
-var a = Account{name: "ada", balance: 10};
+var a = Account{name: "zix", balance: 10};
 a.credit(5);                // `ref mut` receiver: borrowed automatically
 var b = clone(a);           // explicit copy: two owners
 var c = a;                  // move: `a` can no longer be used
@@ -712,40 +712,132 @@ The self-hosted interpreter (`selfhost/zix.zix`) does not support packages.
 
 ## 12. Standard library
 
-Native functions available in the interpreter:
+These functions are available everywhere, without `import`. They can also be
+called as methods: `upper(s)` can be written `s.upper()`, `len(t)` `t.len()`.
 
-**Basics** — `print`, `len`, `str`, `int`, `float`, `range`, `input`, `cli_args`, `exit`
+### Basics
 
-**Strings** — `upper`, `lower`, `trim`, `split`, `join`, `contains`, `replace`,
-`repeat`, `ord`, `chr`, `format`, `starts_with(s, prefix)`, `ends_with(s, suffix)`
+| Function | What it does | Example → result |
+|----------|--------------|------------------|
+| `print(a, b, …)` | prints its arguments, separated by a space | `print("x", 1)` → `x 1` |
+| `len(x)` | length of a string, an array or a map | `len([1, 2, 3])` → `3` |
+| `str(x)` | converts to a string | `str(42) + "!"` → `"42!"` |
+| `int(x)` | converts to an integer (a float is truncated) | `int("12")` → `12`; `int(3.9)` → `3` |
+| `float(x)` | converts to a float | `float("2.5")` → `2.5` |
+| `try_int(s)`, `try_float(s)` | converts without an error: `[success, value or message]` | `try_int("12")` → `[true, 12]` |
+| `range(n)`, `range(a, b)` | integers from 0 (or `a`) up to `n` (or `b`) excluded | `range(2, 5)` → `[2, 3, 4]` |
+| `input()` | reads a line of input (without the newline) | `var name = input();` |
+| `cli_args()` | arguments given to the program | `zix prog.zix a b` → `["a", "b"]` |
+| `exit(code)` | ends the program with this code | `exit(1)` |
 
-**Arrays / maps** — `push`, `slice`, `reverse`, `sort`, `map`, `put`, `get`,
-`has`, `keys`
+### Strings
 
-**Math** — `abs`, `min`, `max`, `sqrt`, `pow`, `floor`, `ceil`, `round`,
-`random`, `random_int`
+| Function | What it does | Example → result |
+|----------|--------------|------------------|
+| `upper(s)`, `lower(s)` | upper case, lower case | `upper("zix")` → `"ZIX"` |
+| `trim(s)` | removes spaces at both ends | `trim("  zix  ")` → `"zix"` |
+| `split(s, sep)` | splits into an array | `split("a,b,c", ",")` → `["a", "b", "c"]` |
+| `join(t, sep)` | joins an array of strings | `join(["a", "b"], "-")` → `"a-b"` |
+| `contains(s, x)` | does `s` contain `x`? | `contains("hello", "ell")` → `true` |
+| `starts_with(s, p)`, `ends_with(s, p)` | starts / ends with `p`? | `ends_with("zix.zix", ".zix")` → `true` |
+| `replace(s, old, new)` | replaces every occurrence | `replace("a-b-c", "-", "+")` → `"a+b+c"` |
+| `repeat(s, n)` | repeats `n` times | `repeat("ab", 3)` → `"ababab"` |
+| `ord(c)`, `chr(n)` | code of a character, and back | `ord("A")` → `65`; `chr(90)` → `"Z"` |
+| `format(template, …)` | replaces each `{}` with an argument | `format("{} + {} = {}", 1, 2, 3)` → `"1 + 2 = 3"` |
 
-**JSON** — `json_parse`, `json_str`, `json_pretty` (like `json_str`, indented with
-2 spaces). Maps and structs become JSON objects whose keys are sorted
-alphabetically (not insertion or declaration order).
+To put variables into a text, formatted strings are often easier to read:
+`f"{name} is {age}"`.
 
-**System / files** — `read_file`, `read_lines`, `write_file`, `exists`,
-`is_dir` (false if the path does not exist), `list_dir`, `getenv`, `now`
+### Arrays and maps
 
-**Regular expressions** — `matches(s, pattern)`, `match(pattern, s)`,
-`find_all(pattern, s)`. Beware: `match` and `find_all` take the **pattern
-first**; prefer `matches`, which takes the string first like the other string
-builtins (`s.matches("^\\d+$")`).
+| Function | What it does | Example → result |
+|----------|--------------|------------------|
+| `push(t, x)` | returns the array with `x` at the end (reassign it) | `t = push([1, 2], 3)` → `[1, 2, 3]` |
+| `slice(x, start, end)` | part of an array or a string (`end` excluded) | `slice([1, 2, 3, 4], 1, 3)` → `[2, 3]` |
+| `reverse(x)` | reverses an array or a string | `reverse("zix")` → `"xiz"` |
+| `sort(t)` | sorted array (numbers or strings) | `sort([3, 1, 2])` → `[1, 2, 3]` |
+| `map()` | creates an empty map | `var m = map();` |
+| `put(m, key, v)` | adds or replaces (modifies `m`) | `put(m, "a", 1);` → `m` is `{a: 1}` |
+| `get(m, key)` | value of a key | `get(m, "a")` → `1` |
+| `has(m, key)` | does the key exist? | `has(m, "z")` → `false` |
+| `keys(m)` | array of the keys | `keys(m)` → `["a"]` |
 
-**Network** — `http_get`
+Brackets do the same: `m["a"] = 1` and `m["a"]`.
 
-**Commands and dates** — `exec(cmd)` (standard output of a shell command; error
-if it fails), `date(ts)` (`"YYYY-MM-DD HH:MM:SS"`, UTC), `sleep(ms)`
+### Math
 
-**Reflection & errors** — `type_of` (`"int"`, `"float"`, `"string"`, `"bool"`,
-`"array"`, `"map"`, `"struct"`, `"func"`, `"null"`), `type_name` (like
-`type_of`, but gives a struct's name: `"Compte"`), `raise` (raises an error
-that can be caught by `try`/`catch`)
+| Function | What it does | Example → result |
+|----------|--------------|------------------|
+| `abs(x)` | absolute value | `abs(-3)` → `3` |
+| `min(a, b)`, `max(a, b)` | smaller, larger | `max(2, 7)` → `7` |
+| `sqrt(x)`, `pow(x, y)` | square root, power (floats) | `sqrt(16)` → `4`; `pow(2, 10)` → `1024` |
+| `floor(x)`, `ceil(x)`, `round(x)` | rounds down, up, to the nearest (integer) | `round(2.5)` → `3` |
+| `random()` | random float, from 0 to 1 (excluded) | `random()` → `0.42…` |
+| `random_int(n)` | random integer, from 0 to `n` excluded | `random_int(6) + 1` → a die |
+
+### JSON
+
+| Function | What it does | Example → result |
+|----------|--------------|------------------|
+| `json_parse(s)` | reads JSON (objects → maps) | `json_parse("{\"x\": [1, 2]}")` → `{x: [1, 2]}` |
+| `json_str(x)` | writes compact JSON | `json_str(m)` → `{"a":1}` |
+| `json_pretty(x)` | writes JSON indented with 2 spaces | `json_pretty(m)` |
+
+Maps and structs become JSON objects whose keys are sorted alphabetically (not
+in insertion or declaration order).
+
+### Files and system
+
+| Function | What it does | Example → result |
+|----------|--------------|------------------|
+| `read_file(path)` | content of a file | `read_file("notes.txt")` → `"one\ntwo\n"` |
+| `read_lines(path)` | lines of a file | `read_lines("notes.txt")` → `["one", "two"]` |
+| `write_file(path, text)` | writes (replaces) a file | `write_file("notes.txt", "one\ntwo\n")` |
+| `exists(path)`, `is_dir(path)` | exists? is a directory? (`false` if missing) | `is_dir(".")` → `true` |
+| `list_dir(path)` | names inside a directory | `list_dir("d")` → `["e"]` |
+| `mkdir(path)` | creates a directory (and its parents) | `mkdir("d/e")` |
+| `remove(path)` | deletes (a directory with its content) | `remove("d")` |
+| `getenv(name)` | environment variable (`""` if missing) | `getenv("HOME")` |
+| `exec(command)` | output of a shell command (error if it fails) | `exec("echo zix")` → `"zix\n"` |
+| `now()` | current time, in seconds since 1970 | `now()` → `1796225503` |
+| `sleep(ms)` | waits `ms` milliseconds | `sleep(500)` |
+| `http_get(url)` | content of a web page | `http_get("https://example.org")` |
+
+### Paths and dates
+
+| Function | What it does | Example → result |
+|----------|--------------|------------------|
+| `path_join(a, b)` | joins two pieces of a path | `path_join("docs", "a.md")` → `"docs/a.md"` |
+| `path_base(p)`, `path_dir(p)` | file name, parent directory | `path_dir("docs/a.md")` → `"docs"` |
+| `path_ext(p)` | extension | `path_ext("docs/a.md")` → `".md"` |
+| `date(ts)` | readable date (UTC) | `date(0)` → `"1970-01-01 00:00:00"` |
+| `date_format(ts, fmt)` | date in the given format (UTC; `%Y %m %d %H %M %S %%`) | `date_format(0, "%d/%m/%Y")` → `"01/01/1970"` |
+
+### Regular expressions
+
+| Function | What it does | Example → result |
+|----------|--------------|------------------|
+| `matches(s, pattern)` | does the string match the pattern? | `matches("2026", "^\\d+$")` → `true` |
+| `find_all(pattern, s)` | every match | `find_all("\\d+", "a1 b22")` → `["1", "22"]` |
+| `match(pattern, s)` | like `matches`, pattern first | `match("^\\d+$", "2026")` → `true` |
+
+> `match` and `find_all` take the **pattern first**. Prefer `matches`, which
+> takes the string first like the other string functions:
+> `s.matches("^\\d+$")`.
+
+### Options, types and errors
+
+| Function | What it does | Example → result |
+|----------|--------------|------------------|
+| `parse_flags(args)` | reads `--name=value` and `--name`; the rest goes in `"_"` | `parse_flags(["--name=zix", "--v", "f.txt"])` → `{_: [f.txt], name: zix, v: true}` |
+| `type_of(x)` | `"int"`, `"float"`, `"string"`, `"bool"`, `"array"`, `"map"`, `"struct"`, `"func"` or `"null"` | `type_of([1])` → `"array"` |
+| `type_name(x)` | like `type_of`, with a struct's name | `type_name(Account{name: "z"})` → `"Account"` |
+| `raise(message)` | raises an error, catchable with `try` / `catch` | `raise("oops")` |
+
+See also: `clone` ([unique ownership](#unique-ownership-strict-mode-the-default)),
+`lookup` and `parse_int` ([Option and Result](#option-and-result)), `spawn`,
+`channel`, `send`, `recv`, `select` ([concurrency](#concurrency-tasks-and-channels))
+and [`parallel_map`](#parallelism-parallel-map).
 
 ```zix
 var data = json_parse(read_file("config.json"));

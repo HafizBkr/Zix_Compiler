@@ -7,5 +7,5 @@ var total = 0;
 for k in sort(keys(stock)) { total += stock[k]; print(k, stock[k]); }
 print(total, get(stock, "poires") * 2, has(stock, "kiwis"));
 var notes map[string, array[int]] = map();
-notes["ada"] = [18, 17];
-print(len(notes["ada"]), notes);
+notes["zix"] = [18, 17];
+print(len(notes["zix"]), notes);

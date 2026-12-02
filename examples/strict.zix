@@ -11,7 +11,7 @@ func (c ref Compte) resume() string { return c.nom + " : " + str(c.solde); }
 // Par valeur : la fonction devient propriétaire (move).
 func cloturer(c Compte) string { return "clôturé " + c.nom; }
 
-var a = Compte{nom: "ada", solde: 10, historique: []};
+var a = Compte{nom: "zix", solde: 10, historique: []};
 a.crediter(5);                      // récepteur emprunté (ref mut)
 a.crediter(7);
 print(a.resume(), a.historique);
