@@ -269,6 +269,8 @@ var nf = [];                       // taille de la portée ouverte (0 = aucune)
 var p = 0;
 var cur_dir = "";
 var STRUCT_NAMES = map();
+var STRUCT_TPARAMS = map();         // struct générique -> paramètres de type [T, U]
+var LIT_TARGS = map();              // littéral Pile[int]{...} (nœud) -> arguments de type
 var SEEN = map();
 var ALIASES = map();               // alias de modules du fichier en cours
 var MOD_PREFIX = "";               // module importé avec alias : préfixe de ses noms
@@ -583,8 +585,10 @@ func parse_stmt_spliced() {
 //
 // La signature complète est conservée pour l'analyse statique :
 // nv[f] = [types, refs, muts, type_retour] (comme ast.Param côté hôte).
-// Type composé `chan[T]`, `array[T]` ou `map[K, V]` (p juste après le nom).
+// Type composé `chan[T]`, `array[T]`, `map[K, V]` ou struct générique
+// `Pile[T]` (p juste après le nom).
 func chan_type(t) {
+    if has(STRUCT_NAMES, t) && at("[") { return t + "[" + join(type_args(), ", ") + "]"; }
     if (t != "chan" && t != "array" && t != "map") || !at("[") { return t; }
     p = p + 1;
     var elem = chan_type(expect_id());
@@ -596,6 +600,30 @@ func chan_type(t) {
     }
     eat("]");
     return t + "[" + elem + "]";
+}
+// Arguments de type `[int, string]` d'une struct générique (p sur le `[`).
+func type_args() {
+    p = p + 1;
+    var args = [chan_type(expect_id())];
+    while at(",") { p = p + 1; args = push(args, chan_type(expect_id())); }
+    eat("]");
+    return args;
+}
+// Paramètres de type `[T, U]` d'une struct ou d'un récepteur (p sur le `[`) ;
+// what nomme la déclaration dans le message d'erreur.
+func type_params(what) {
+    p = p + 1;
+    var names = [];
+    while true {
+        names = push(names, expect_id());
+        if tk_kind[p] == "id" {
+            perr(what + ": a type parameter of a struct cannot have a constraint (write [" + names[len(names) - 1] + "])");
+        }
+        if !at(",") { break; }
+        p = p + 1;
+    }
+    eat("]");
+    return names;
 }
 
 // Récepteur d'une méthode en cours d'analyse ([nom, type]) : premier paramètre.
@@ -837,11 +865,16 @@ func scan_names(j, close_tok) {          // [noms, position de la fermeture]
 func scan_decls(start) {
     var i = start;
     while i + 2 < len(tk_kind) && tk_kind[i] != "eof" {
+        var ob = i + 2;                    // struct générique : saute [T, U]
+        if tk_kind[i] == "kw" && tk_val[i] == "struct" && ob < len(tk_kind) && tk_kind[ob] == "op" && tk_val[ob] == "[" {
+            while ob < len(tk_kind) && tk_kind[ob] != "eof" && !(tk_kind[ob] == "op" && tk_val[ob] == "]") { ob = ob + 1; }
+            ob = ob + 1;
+        }
         if tk_kind[i] == "kw" && (tk_val[i] == "struct" || tk_val[i] == "enum") && tk_kind[i + 1] == "id" &&
-            tk_kind[i + 2] == "op" && tk_val[i + 2] == "{" {
+            ob < len(tk_kind) && tk_kind[ob] == "op" && tk_val[ob] == "{" {
             var name = tk_val[i + 1];
             if tk_val[i] == "struct" {
-                if !has(STRUCT_FIELDS, name) { STRUCT_FIELDS[name] = scan_names(i + 3, "}")[0]; }
+                if !has(STRUCT_FIELDS, name) { STRUCT_FIELDS[name] = scan_names(ob + 1, "}")[0]; }
             } else {
                 var members = [];
                 var fields = map();
@@ -1121,6 +1154,7 @@ func parse_stmt() int {
             var recv_name = "";
             var recv_type = "";
             var recv_mode = "";
+            var recv_tparams = [];
             if at("(") {                   // méthode : func (r Type) nom(...)
                 p = p + 1;
                 recv_name = expect_id();
@@ -1130,11 +1164,12 @@ func parse_stmt() int {
                     if at("mut") { p = p + 1; recv_mode = "ref mut "; }
                 }
                 recv_type = expect_id();
+                if at("[") { recv_tparams = type_params("method of " + recv_type); }   // récepteur générique (p Pile[T])
                 eat(")");
             }
             var fname = expect_id();
             var cons = map();              // paramètre de type -> interface
-            TPARAMS = [];
+            TPARAMS = recv_tparams;
             if at("[") {                   // paramètres de type [T, U Contrainte]
                 p = p + 1;
                 var more_tp = true;
@@ -1227,6 +1262,7 @@ func parse_stmt() int {
             var tname = expect_id();
             var kind = 31;
             if w == "struct" { kind = 30; }
+            if kind == 30 && at("[") { STRUCT_TPARAMS[tname] = type_params("struct " + tname); }   // struct générique (effacé à l'exécution)
             var names = parse_names(kind == 30);
             var td = node(kind, 0, 0, 0, line);
             ns[td] = tname;
@@ -1593,6 +1629,11 @@ func parse_primary() int {
             return mk_ident(v + "__" + member, mline);
         }
         if at("(") { return mk_call(v, line); }
+        var lit_args = NULL;
+        if at("[") && has(STRUCT_NAMES, v) {       // Pile[int]{...} : arguments vérifiés puis effacés
+            lit_args = type_args();
+            if !at("{") { perr("expected '{' after " + v + "[" + join(lit_args, ", ") + "] (a struct type is not a value)"); }
+        }
         if at("{") && has(STRUCT_NAMES, v) {
             p = p + 1;
             var inits = [];                    // [champ, expr, champ, expr, ...]
@@ -1611,6 +1652,7 @@ func parse_primary() int {
             var sl = node(12, 0, 0, 0, line);
             ns[sl] = v;
             nx[sl] = inits;
+            if lit_args != NULL { LIT_TARGS[str(sl)] = lit_args; }
             return sl;
         }
         return mk_ident(v, line);

@@ -25,6 +25,7 @@ type Checker struct {
 	builtins  map[string]int                   // nom -> arité (-1 = variadique)
 	structs   map[string][]string              // nom de structure -> champs
 	fieldTyps map[string]map[string]types.Type // structure -> champ -> type annoté
+	typeParms map[string][]string              // struct générique -> paramètres de type
 	enums     map[string]map[string]bool       // nom d'énum -> membres
 	line      int                              // ligne courante (dernier nœud situé visité)
 }
@@ -51,6 +52,7 @@ func New() *Checker {
 		},
 		structs:   map[string][]string{},
 		fieldTyps: map[string]map[string]types.Type{},
+		typeParms: map[string][]string{},
 		enums:     map[string]map[string]bool{},
 	}
 	return c
@@ -129,6 +131,7 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 			want := types.Type(s.Type)
 			c.line = line
 			c.checkMapKeys(want)
+			c.checkTypeArgs(s.Type)
 			if mismatch(want, t) {
 				c.errorf("cannot assign %s to %s (%s)", t, s.Name, want)
 			}
@@ -227,6 +230,12 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 		// Résolu au chargement ; rien à vérifier ici.
 	case *ast.StructDeclaration:
 		c.registerStruct(s)
+		if s.Line > 0 {
+			c.line = s.Line
+		}
+		for _, ft := range s.FieldTypes {
+			c.checkTypeArgs(ft)
+		}
 	case *ast.EnumDeclaration:
 		c.registerEnum(s)
 	case *ast.FieldAssignStatement:
@@ -235,6 +244,8 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 		c.line = line
 		if ft := c.fieldType(tt, s.Field); mismatch(ft, vt) {
 			c.errorf("field '%s' of %s expects %s, got %s", s.Field, tt, ft, vt)
+		} else {
+			c.checkElems(ft, s.Value)
 		}
 	case *ast.IndexAssignStatement:
 		tt := c.checkExpression(s.Target)
@@ -293,6 +304,13 @@ func (c *Checker) checkFunction(fn *ast.FunctionDeclaration) {
 	c.scope = types.NewEnclosedScope(outerScope)
 	c.inFunc = true
 	c.fnName, c.fnRet = fn.Name, declType(fn, fn.ReturnType)
+	if fn.Line > 0 {
+		c.line = fn.Line
+	}
+	c.checkTypeArgs(fn.ReturnType)
+	for _, p := range fn.Parameters {
+		c.checkTypeArgs(p.Type)
+	}
 	for _, p := range fn.Parameters {
 		c.scope.Define(types.Symbol{Name: p.Name, Type: types.ParamType(p.Type)})
 	}
@@ -375,9 +393,8 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 		return types.Unknown
 	case *ast.StructLiteral:
 		c.line = e.Line
-		c.checkStructLiteral(e)
-		if _, ok := c.structs[e.Name]; ok {
-			return types.Type(e.Name)
+		if t := c.checkStructLiteral(e); t != types.Unknown {
+			return t
 		}
 		return types.Unknown
 	case *ast.FunctionLiteral:
@@ -415,6 +432,7 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 
 func (c *Checker) registerStruct(s *ast.StructDeclaration) {
 	c.structs[s.Name] = s.Fields
+	c.typeParms[s.Name] = s.TypeParams
 	ft := map[string]types.Type{}
 	for k, f := range s.Fields {
 		if k < len(s.FieldTypes) && s.FieldTypes[k] != "" {
@@ -425,11 +443,61 @@ func (c *Checker) registerStruct(s *ast.StructDeclaration) {
 }
 
 // fieldType : type annoté du champ f d'une struct de type t (Unknown sinon).
+// Pour une struct générique `Pile[int]`, les paramètres de type sont remplacés
+// par les arguments (Unknown s'ils ne sont pas connus).
 func (c *Checker) fieldType(t types.Type, f string) types.Type {
-	if ft, ok := c.fieldTyps[string(t)][f]; ok {
-		return ft
+	base, args, _ := types.SplitType(string(t))
+	ft, ok := c.fieldTyps[base][f]
+	if !ok {
+		return types.Unknown
 	}
-	return types.Unknown
+	return types.Type(types.Subst(string(ft), c.typeParms[base], args))
+}
+
+// checkTypeArgs : dans un type annoté, chaque struct générique reçoit le bon
+// nombre d'arguments de type (`Pile[int]`), et une struct ordinaire aucun.
+func (c *Checker) checkTypeArgs(t string) {
+	base, args, ok := types.SplitType(t)
+	if !ok {
+		return
+	}
+	for _, a := range args {
+		c.checkTypeArgs(a)
+	}
+	if _, isStruct := c.structs[base]; !isStruct {
+		return
+	}
+	c.checkArity(base, len(args))
+}
+
+// checkArity : nombre d'arguments de type donnés à la struct base.
+func (c *Checker) checkArity(base string, n int) bool {
+	ps := c.typeParms[base]
+	switch {
+	case len(ps) == 0:
+		c.errorf("struct %s is not generic (write %s, without [...])", base, base)
+		return false
+	case n != len(ps):
+		c.errorf("struct %s expects %d type argument(s) [%s], got %d", base, len(ps), strings.Join(ps, ", "), n)
+		return false
+	}
+	return true
+}
+
+// sameInstance : deux instances d'une même struct générique, aux arguments
+// connus et différents (Pile[int] et Pile[string]).
+func sameInstanceMismatch(want, got types.Type) bool {
+	wb, wa, wok := types.SplitType(string(want))
+	gb, ga, gok := types.SplitType(string(got))
+	if !wok || !gok || wb != gb || len(wa) != len(ga) || wb == "array" || wb == "map" || wb == "chan" {
+		return false
+	}
+	for k := range wa {
+		if wa[k] != ga[k] && !types.HasUnknown(wa[k]) && !types.HasUnknown(ga[k]) {
+			return true
+		}
+	}
+	return false
 }
 
 // ElemType : type des éléments d'un tableau typé array[T].
@@ -463,6 +531,9 @@ func mismatch(want, got types.Type) bool {
 		return scalarType(got) && got != types.Array
 	case gok:
 		return scalarType(want) && want != types.Array
+	}
+	if sameInstanceMismatch(want, got) {
+		return true
 	}
 	return scalarType(want) && scalarType(got) && want != got && !(want == types.Float && got == types.Int)
 }
@@ -541,21 +612,36 @@ func (c *Checker) typeQuiet(e ast.Expression) types.Type {
 	return t
 }
 
-// checkStructLiteral vérifie que la structure existe et que ses champs
-// correspondent exactement à ceux déclarés.
-func (c *Checker) checkStructLiteral(e *ast.StructLiteral) {
+// checkStructLiteral vérifie que la structure existe, que ses champs
+// correspondent exactement à ceux déclarés et que leurs valeurs ont le type
+// annoté. Renvoie le type du littéral : `Pile[int]` pour une struct générique
+// dont les arguments sont donnés ou déduits des champs, Unknown si la
+// structure n'existe pas.
+func (c *Checker) checkStructLiteral(e *ast.StructLiteral) types.Type {
 	fields, ok := c.structs[e.Name]
 	if !ok {
 		c.errorf("unknown struct: %s", e.Name)
-		return
+		return types.Unknown
+	}
+	params := c.typeParms[e.Name]
+	args := e.TypeArgs
+	if args != nil {
+		if !c.checkArity(e.Name, len(args)) {
+			args = nil
+		}
+		for _, a := range args {
+			c.checkTypeArgs(a)
+		}
 	}
 	declared := map[string]bool{}
 	for _, f := range fields {
 		declared[f] = true
 	}
 	seen := map[string]bool{}
+	vals := map[string]types.Type{}
 	for _, f := range e.Fields {
-		c.checkExpression(f.Value)
+		vals[f.Name] = c.checkExpression(f.Value)
+		c.line = e.Line
 		if !declared[f.Name] {
 			c.errorf("unknown field '%s' for struct %s", f.Name, e.Name)
 		}
@@ -566,6 +652,61 @@ func (c *Checker) checkStructLiteral(e *ast.StructLiteral) {
 			c.errorf("missing field '%s' for struct %s", f, e.Name)
 		}
 	}
+	if len(params) > 0 && args == nil && e.TypeArgs == nil {
+		args = c.inferTypeArgs(e.Name, params, e.Fields, vals)
+	}
+	name := types.JoinType(e.Name, args)
+	for _, f := range e.Fields {
+		raw, ok := c.fieldTyps[e.Name][f.Name]
+		if !ok {
+			continue
+		}
+		want := types.Type(types.Subst(string(raw), params, args))
+		if mismatch(want, vals[f.Name]) {
+			c.errorf("field '%s' of %s expects %s, got %s", f.Name, name, want, vals[f.Name])
+			continue
+		}
+		c.checkElems(want, f.Value)
+	}
+	if len(params) > 0 && len(args) != len(params) {
+		return types.Type(e.Name) // arguments inconnus : vérification partielle
+	}
+	return types.Type(name)
+}
+
+// inferTypeArgs déduit les arguments de type d'un littéral `Boite{valeur: 3}`
+// à partir des champs déclarés `T` ou `array[T]`. Renvoie nil si un paramètre
+// reste inconnu (le littéral est alors vérifié sans eux).
+func (c *Checker) inferTypeArgs(name string, params []string, fields []*ast.StructField, vals map[string]types.Type) []string {
+	bound := map[string]string{}
+	for _, f := range fields {
+		raw := string(c.fieldTyps[name][f.Name])
+		vt := vals[f.Name]
+		if vt == types.Unknown || types.HasUnknown(string(vt)) {
+			continue
+		}
+		for _, p := range params {
+			if _, done := bound[p]; done {
+				continue
+			}
+			if raw == p {
+				bound[p] = string(vt)
+			} else if raw == "array["+p+"]" {
+				if el, ok := ElemType(vt); ok && el != types.Unknown {
+					bound[p] = string(el)
+				}
+			}
+		}
+	}
+	args := make([]string, len(params))
+	for k, p := range params {
+		a, ok := bound[p]
+		if !ok {
+			return nil
+		}
+		args[k] = a
+	}
+	return args
 }
 
 func (c *Checker) checkInfix(e *ast.InfixExpression) types.Type {

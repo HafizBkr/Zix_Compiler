@@ -1,0 +1,3 @@
+// Méthode d'une struct générique : pas de contrainte sur le récepteur.
+struct Pile[T] { items array[T] }
+func (p Pile[T Affichable]) taille() int { return len(p.items); }

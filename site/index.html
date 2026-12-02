@@ -97,7 +97,7 @@
 		<div class="card"><h3 data-en="5 engines, 1 answer">5 moteurs, 1 réponse</h3><p data-l="fr">Interpréteur, machine virtuelle à bytecode, compilation native par deux chemins, et un compilateur de Zix écrit en Zix. Chaque exemple passe dans tous, et ils doivent tous répondre la même chose, au caractère près.</p><p data-l="en">Interpreter, bytecode virtual machine, native compilation through two paths, and a Zix compiler written in Zix. Every example runs through all of them, and they must all answer the same thing, down to the character.</p></div>
 		<div class="card"><h3 data-en="An ownership checker">Un vérificateur de propriété</h3><p data-l="fr">Déplacements, emprunts, copies : tout est décidé à la compilation, paramètres empruntés déduits automatiquement, sans annotation de durée de vie à écrire.</p><p data-l="en">Moves, borrows, copies: everything is decided at compile time, with borrowed parameters inferred automatically and no lifetime annotations to write.</p></div>
 		<div class="card"><h3 data-en="A hand-made runtime">Un runtime fait main</h3><p data-l="fr">Le code C généré gère sa mémoire avec un comptage de références et un collecteur de cycles, et ses boucles typées tournent en C pur.</p><p data-l="en">The generated C manages its memory with reference counting and a cycle collector, and its typed loops run as plain C.</p></div>
-		<div class="card"><h3 data-en="A real type system">Un vrai système de types</h3><p data-l="fr">Tableaux et maps typés, enums avec données, <code>match</code> exhaustif, <code>Option</code> / <code>Result</code>, interfaces, chaînes formatées <code>f"…"</code>.</p><p data-l="en">Typed arrays and maps, data enums, exhaustive <code>match</code>, <code>Option</code> / <code>Result</code>, interfaces, formatted strings <code>f"…"</code>.</p></div>
+		<div class="card"><h3 data-en="A real type system">Un vrai système de types</h3><p data-l="fr">Tableaux et maps typés, structs génériques, enums avec données, <code>match</code> exhaustif, <code>Option</code> / <code>Result</code>, interfaces, chaînes formatées <code>f"…"</code>.</p><p data-l="en">Typed arrays and maps, generic structs, data enums, exhaustive <code>match</code>, <code>Option</code> / <code>Result</code>, interfaces, formatted strings <code>f"…"</code>.</p></div>
 		<div class="card"><h3 data-en="All the tooling">Tout l'outillage</h3><p data-l="fr">REPL, formateur qui garde tes commentaires, serveur LSP pour ton éditeur, messages d'erreur avec la ligne, et ce playground qui fait tourner le compilateur entier dans ton navigateur.</p><p data-l="en">REPL, a formatter that keeps your comments, an LSP server for your editor, error messages with the line number, and this playground running the entire compiler in your browser.</p></div>
 		<div class="card"><h3 data-en="~30,000 lines">~30 000 lignes</h3><p data-l="fr">De compilateur, de runtime et de tests, plus de 5 000 écrites en Zix lui-même. Le tout tient dans un seul fichier d’une dizaine de Mo.</p><p data-l="en">Of compiler, runtime and tests, more than 5,000 of them written in Zix itself. All of it fits in a single file of about ten MB.</p></div>
 	</div>
@@ -106,7 +106,7 @@
 	<h3 data-en="Implemented">Implémenté</h3>
 	<ul data-l="fr">
 		<li><b>Langage</b> : variables, fonctions, closures, structs, méthodes, interfaces, <code>try</code> / <code>catch</code>, <code>switch</code>, <code>import</code>, affectations composées (<code>+=</code>, <code>++</code>…).</li>
-		<li><b>Types</b> : annotations facultatives, tableaux typés <code>array[int]</code>, maps typées <code>map[string, int]</code>, canaux <code>chan[T]</code>, enums avec données et <code>match</code> exhaustif, <code>Option</code> / <code>Result</code>, chaînes formatées <code>f"…"</code>.</li>
+		<li><b>Types</b> : annotations facultatives, tableaux typés <code>array[int]</code>, maps typées <code>map[string, int]</code>, structs génériques <code>Pile[T]</code>, canaux <code>chan[T]</code>, enums avec données et <code>match</code> exhaustif, <code>Option</code> / <code>Result</code>, chaînes formatées <code>f"…"</code>.</li>
 		<li><b>Mémoire</b> : propriété unique vérifiée à la compilation, déplacements, emprunts <code>ref</code> / <code>ref mut</code> (y compris d'un élément <code>ref t[i]</code> ou d'un champ), paramètres empruntés déduits ; en C, comptage de références et collecteur de cycles, sans ramasse-miettes.</li>
 		<li><b>Concurrence</b> : <code>spawn</code>, canaux, <code>select</code>, <code>parallel_map</code>.</li>
 		<li><b>Bibliothèque</b> : chaînes, fichiers, JSON, expressions régulières, dates, chemins, HTTP, processus, arguments de ligne de commande.</li>
@@ -115,7 +115,7 @@
 	</ul>
 	<ul data-l="en">
 		<li><b>Language</b>: variables, functions, closures, structs, methods, interfaces, <code>try</code> / <code>catch</code>, <code>switch</code>, <code>import</code>, compound assignments (<code>+=</code>, <code>++</code>…).</li>
-		<li><b>Types</b>: optional annotations, typed arrays <code>array[int]</code>, typed maps <code>map[string, int]</code>, channels <code>chan[T]</code>, data enums with exhaustive <code>match</code>, <code>Option</code> / <code>Result</code>, formatted strings <code>f"…"</code>.</li>
+		<li><b>Types</b>: optional annotations, typed arrays <code>array[int]</code>, typed maps <code>map[string, int]</code>, generic structs <code>Stack[T]</code>, channels <code>chan[T]</code>, data enums with exhaustive <code>match</code>, <code>Option</code> / <code>Result</code>, formatted strings <code>f"…"</code>.</li>
 		<li><b>Memory</b>: single ownership checked at compile time, moves, <code>ref</code> / <code>ref mut</code> borrows (including an element <code>ref t[i]</code> or a field), inferred borrowed parameters; in C, reference counting and a cycle collector, no garbage collector.</li>
 		<li><b>Concurrency</b>: <code>spawn</code>, channels, <code>select</code>, <code>parallel_map</code>.</li>
 		<li><b>Library</b>: strings, files, JSON, regular expressions, dates, paths, HTTP, processes, command-line arguments.</li>
@@ -123,8 +123,8 @@
 		<li><b>Tools</b>: REPL, <code>-fmt</code> formatter, LSP server, code migration, in-browser playground, Linux / macOS / Windows binaries.</li>
 	</ul>
 	<h3 data-en="Not yet">Pas encore</h3>
-	<p data-l="fr">Structs génériques (<code>struct Pile[T]</code>), gestionnaire de paquets, débogueur, compilation C sous Windows.</p>
-	<p data-l="en">Generic structs (<code>struct Pile[T]</code>), package manager, debugger, C compilation on Windows.</p>
+	<p data-l="fr">Gestionnaire de paquets, débogueur, compilation C sous Windows.</p>
+	<p data-l="en">Package manager, debugger, C compilation on Windows.</p>
 
 	<h2 id="installer" data-en="Install">Installer</h2>
 	<p data-l="fr">Un seul fichier, <code>zix</code>, contient le langage entier et ses quatre modes d'exécution.</p>

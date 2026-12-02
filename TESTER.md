@@ -52,8 +52,8 @@ besoin de rien.
    `ref mut` pour modifier la variable de l'appelant ; `clone(x)` pour copier.
    Est-ce que ça t'a bloqué ? Où ?
 6. **Les types** : tableaux et maps typés (`array[int]`,
-   `map[string, int]`), enums à données avec `match`, `Option` / `Result`
-   (`lookup`, `parse_int`). Voir
+   `map[string, int]`), structs génériques (`Pile[T]`), enums à données avec
+   `match`, `Option` / `Result` (`lookup`, `parse_int`). Voir
    [docs/LANGUAGE.md](docs/LANGUAGE.md#tableaux-typés-array-t). Les erreurs de
    type arrivent-elles au bon endroit ?
 
@@ -78,9 +78,8 @@ Va sur @FEEDBACK_URL@ (bouton « Donner un retour » du site) avec :
 
 - Les messages d'erreur sont en anglais (la documentation existe en français
   et en anglais).
-- Pas encore de structs génériques (`struct Pile[T]`) ; les fonctions
-  génériques existent (`func premier[T](t array[T]) T`). Les tableaux et maps
-  typés, les enums à données et `match` sont disponibles.
+- Les paramètres de type n'ont de contrainte que sur les fonctions
+  (`func f[T Affichable]`), pas sur les structs génériques (`struct Pile[T]`).
 - Pas encore de gestionnaire de paquets ni de débogueur.
 - `t[f()] += 1` est refusé (l'indice serait évalué deux fois).
 - Le serveur de langage (VS Code, `editors/vscode/`) ne fait que les

@@ -837,11 +837,19 @@ func (p *Parser) parseTypedNames(withTypes bool) ([]string, []string) {
 }
 
 func (p *Parser) parseStructDeclaration() ast.Statement {
+	line := p.cur.Pos.Line
 	if !p.expectPeek(token.IDENT) {
 		return nil
 	}
-	decl := &ast.StructDeclaration{Name: p.cur.Literal}
+	decl := &ast.StructDeclaration{Name: p.cur.Literal, Line: line}
 	p.structNames[decl.Name] = true
+	if p.peekIs(token.LBRACKET) { // struct générique : paramètres de type [T, U]
+		p.next()
+		decl.TypeParams = p.parseTypeParamNames("struct " + decl.Name)
+		if decl.TypeParams == nil {
+			return nil
+		}
+	}
 	if !p.expectPeek(token.LBRACE) {
 		return nil
 	}
@@ -1196,8 +1204,9 @@ func (p *Parser) parseMatch() ast.Statement {
 }
 
 func (p *Parser) parseFunctionDeclaration() ast.Statement {
-	// Méthode : `func (r Type) nom(...)`.
+	// Méthode : `func (r Type) nom(...)`, ou `func (r Pile[T]) nom(...)`.
 	var recv *ast.Param
+	var recvTypeParams []string
 	line := p.cur.Pos.Line
 	if p.peekIs(token.LPAREN) {
 		p.next()
@@ -1217,6 +1226,13 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 			return nil
 		}
 		recv.Type = p.cur.Literal
+		if p.peekIs(token.LBRACKET) { // récepteur générique : (p Pile[T])
+			p.next()
+			recvTypeParams = p.parseTypeParamNames("method of " + recv.Type)
+			if recvTypeParams == nil {
+				return nil
+			}
+		}
 		if !p.expectPeek(token.RPAREN) {
 			return nil
 		}
@@ -1224,7 +1240,7 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 	if !p.expectPeek(token.IDENT) {
 		return nil
 	}
-	fn := &ast.FunctionDeclaration{Name: p.cur.Literal, Line: line}
+	fn := &ast.FunctionDeclaration{Name: p.cur.Literal, Line: line, TypeParams: recvTypeParams}
 	cons := map[string]string{}   // paramètre de type -> interface
 	if p.peekIs(token.LBRACKET) { // paramètres de type [T, U Contrainte]
 		p.next()
@@ -1293,9 +1309,56 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 	return fn
 }
 
-// chanType complète un type composé `chan[T]` ou `array[T]` (cur == nom du
-// type).
+// parseTypeParamNames lit `T, U ]` (cur == '[' à l'entrée, cur == ']' à la
+// sortie) : les paramètres de type d'une struct ou d'un récepteur de méthode.
+func (p *Parser) parseTypeParamNames(what string) []string {
+	var names []string
+	for {
+		if !p.expectPeek(token.IDENT) {
+			return nil
+		}
+		names = append(names, p.cur.Literal)
+		if p.peekIs(token.IDENT) {
+			p.errorf("line %d: %s: a type parameter of a struct cannot have a constraint (write [%s])", p.cur.Pos.Line, what, p.cur.Literal)
+			return nil
+		}
+		if !p.peekIs(token.COMMA) {
+			break
+		}
+		p.next()
+	}
+	if !p.expectPeek(token.RBRACKET) {
+		return nil
+	}
+	return names
+}
+
+// structTypeArgs lit les arguments de type `[int, string]` d'une struct
+// (cur == nom de la struct, peek == '[') et renvoie `Nom[int, string]`.
+func (p *Parser) structTypeArgs(t string) (string, []string) {
+	p.next() // [
+	var args []string
+	for {
+		if !p.expectPeek(token.IDENT) {
+			return t, args
+		}
+		args = append(args, p.chanType(p.cur.Literal))
+		if !p.peekIs(token.COMMA) {
+			break
+		}
+		p.next()
+	}
+	p.expectPeek(token.RBRACKET)
+	return t + "[" + strings.Join(args, ", ") + "]", args
+}
+
+// chanType complète un type composé `chan[T]`, `array[T]`, `map[K, V]` ou
+// `Pile[T]` (struct générique) (cur == nom du type).
 func (p *Parser) chanType(t string) string {
+	if p.structNames[t] && p.peekIs(token.LBRACKET) {
+		full, _ := p.structTypeArgs(t)
+		return full
+	}
 	if (t != "chan" && t != "array" && t != "map") || !p.peekIs(token.LBRACKET) {
 		return t
 	}
@@ -1514,9 +1577,20 @@ func (p *Parser) parsePrefix() ast.Expression {
 			}
 			return &ast.Identifier{Name: alias + "__" + p.cur.Literal, Line: p.cur.Pos.Line}
 		}
-		// `Nom { ... }` est un littéral de structure si Nom est un type déclaré.
+		// `Nom { ... }` est un littéral de structure si Nom est un type déclaré ;
+		// `Pile[int]{ ... }` aussi, avec des arguments de type.
 		if p.peekIs(token.LBRACE) && p.structNames[p.cur.Literal] {
-			return p.parseStructLiteral()
+			return p.parseStructLiteral(nil)
+		}
+		if p.peekIs(token.LBRACKET) && p.structNames[p.cur.Literal] {
+			name := p.cur.Literal
+			full, args := p.structTypeArgs(name)
+			if !p.peekIs(token.LBRACE) {
+				p.errorf("line %d: expected '{' after %s (a struct type is not a value)", p.cur.Pos.Line, full)
+				return nil
+			}
+			p.cur.Literal = name
+			return p.parseStructLiteral(args)
 		}
 		return &ast.Identifier{Name: p.cur.Literal, Line: p.cur.Pos.Line}
 	case token.INT:
@@ -1782,8 +1856,8 @@ func (p *Parser) parseCall(left ast.Expression) ast.Expression {
 }
 
 // parseStructLiteral traite `Nom { champ: valeur, ... }` (cur == Nom à l'entrée).
-func (p *Parser) parseStructLiteral() ast.Expression {
-	lit := &ast.StructLiteral{Name: p.cur.Literal, Line: p.cur.Pos.Line}
+func (p *Parser) parseStructLiteral(typeArgs []string) ast.Expression {
+	lit := &ast.StructLiteral{Name: p.cur.Literal, TypeArgs: typeArgs, Line: p.cur.Pos.Line}
 	p.expectPeek(token.LBRACE) // cur = {
 	if p.peekIs(token.RBRACE) {
 		p.next()

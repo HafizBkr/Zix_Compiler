@@ -188,6 +188,7 @@ func mismatch(want, got) bool {
     }
     if we != "" { return scalar_type(got) && got != "array"; }
     if ge != "" { return scalar_type(want) && want != "array"; }
+    if same_instance_mismatch(want, got) { return true; }
     return type_clash(want, got);
 }
 // Type d'une expression déjà vérifiée, sans nouvelle erreur.
@@ -223,10 +224,118 @@ func tc_register_struct(st) {
     }
     TC_FTYPES[ns[st]] = ft;
 }
-// Type annoté du champ f d'une struct de type t ("unknown" sinon).
+// Type annoté du champ f d'une struct de type t ("unknown" sinon). Pour une
+// struct générique `Pile[int]`, les paramètres de type sont remplacés par les
+// arguments ("unknown" s'ils ne sont pas connus).
 func field_type(t, f) {
-    if type_of(t) == "string" && has(TC_FTYPES, t) && has(TC_FTYPES[t], f) { return TC_FTYPES[t][f]; }
+    if type_of(t) != "string" { return "unknown"; }
+    var sp = split_type(t);
+    var base = sp[0];
+    if has(TC_FTYPES, base) && has(TC_FTYPES[base], f) { return subst_type(TC_FTYPES[base][f], tparams_of(base), sp[1]); }
     return "unknown";
+}
+
+// --- Structs génériques (types/generic.go) ----------------------------
+func tparams_of(name) {
+    if has(STRUCT_TPARAMS, name) { return STRUCT_TPARAMS[name]; }
+    return [];
+}
+// `Nom[A, B]` -> [Nom, [A, B]] (virgules de premier niveau) ; [t, []] sinon.
+func split_type(t) {
+    if !ends_with(t, "]") { return [t, []]; }
+    var base = "";
+    var started = false;
+    var depth = 0;
+    var cur = "";
+    var args = [];
+    for c in t {
+        if !started {
+            if c == "[" { started = true; } else { base = base + c; }
+            continue;
+        }
+        if c == "[" { depth = depth + 1; }
+        else if c == "]" {
+            if depth == 0 { break; }
+            depth = depth - 1;
+        } else if c == "," && depth == 0 {
+            args = push(args, trim(cur));
+            cur = "";
+            continue;
+        }
+        cur = cur + c;
+    }
+    if !started || base == "" { return [t, []]; }
+    return [base, push(args, trim(cur))];
+}
+func join_type(base, args) {
+    if len(args) == 0 { return base; }
+    return base + "[" + join(args, ", ") + "]";
+}
+func ident_char(c) bool { return c == "_" || (c >= "0" && c <= "9") || (c >= "a" && c <= "z") || (c >= "A" && c <= "Z"); }
+func subst_word(w, params, args) {
+    var k = 0;
+    while k < len(params) {
+        if params[k] == w {
+            if k < len(args) && args[k] != "" { return args[k]; }
+            return "unknown";
+        }
+        k = k + 1;
+    }
+    return w;
+}
+// Remplace chaque paramètre de type (mot entier) par son argument.
+func subst_type(t, params, args) {
+    if len(params) == 0 || t == "" { return t; }
+    var out = "";
+    var word = "";
+    for c in t {
+        if ident_char(c) {
+            word = word + c;
+            continue;
+        }
+        if word != "" { out = out + subst_word(word, ref params, ref args); }
+        word = "";
+        out = out + c;
+    }
+    if word != "" { out = out + subst_word(word, ref params, ref args); }
+    return out;
+}
+func has_unknown(t) bool { return contains(t, "unknown") || contains(t, "type:"); }
+// Nombre d'arguments de type donnés à la struct base.
+func check_arity(base, n) bool {
+    var ps = tparams_of(base);
+    if len(ps) == 0 {
+        tc_err("struct " + base + " is not generic (write " + base + ", without [...])");
+        return false;
+    }
+    if n != len(ps) {
+        tc_err(format("struct {} expects {} type argument(s) [{}], got {}", base, len(ps), join(ps, ", "), n));
+        return false;
+    }
+    return true;
+}
+// Dans un type annoté, chaque struct générique a le bon nombre d'arguments.
+func check_type_args(t) {
+    if type_of(t) != "string" { return; }
+    var sp = split_type(t);
+    if len(sp[1]) == 0 { return; }
+    for a in sp[1] { check_type_args(a); }
+    if !has(TC_STRUCTS, sp[0]) { return; }
+    check_arity(sp[0], len(sp[1]));
+}
+// Deux instances d'une même struct générique aux arguments connus et différents.
+func same_instance_mismatch(want, got) bool {
+    if type_of(want) != "string" || type_of(got) != "string" { return false; }
+    var w = split_type(want);
+    var g = split_type(got);
+    if len(w[1]) == 0 || len(g[1]) == 0 || w[0] != g[0] || len(w[1]) != len(g[1]) { return false; }
+    if w[0] == "array" || w[0] == "map" || w[0] == "chan" { return false; }
+    var k = 0;
+    while k < len(w[1]) {
+        if w[1][k] != g[1][k] && !has_unknown(w[1][k]) && !has_unknown(g[1][k]) { return true; }
+        k = k + 1;
+    }
+    return false;
 }
 var BRESULT = map();               // type du résultat de certains builtins
 var br_list = ["len", "int", "str", "string", "int", "int", "float", "float", "upper", "string",
@@ -310,6 +419,7 @@ func tc_stmt(st) {
             if type_of(want) == "string" && want != "" {
                 TC_LINE = sline;
                 check_map_keys(want);
+                check_type_args(want);
                 if mismatch(want, t) {
                     tc_err("cannot assign " + t + " to " + ns[st] + " (" + want + ")");
                 }
@@ -353,6 +463,8 @@ func tc_stmt(st) {
                 var want_f = field_type(ot, ns[target]);
                 if mismatch(want_f, ft) {
                     tc_err("field '" + ns[target] + "' of " + ot + " expects " + want_f + ", got " + ft);
+                } else {
+                    check_elems(want_f, nb[st]);
                 }
             }
         }
@@ -381,6 +493,9 @@ func tc_stmt(st) {
         case 29 {
             var fnode = na[st];
             tc_define_func(ns[st], fnode);         // récursion
+            TC_LINE = nl[st];
+            check_type_args(nv[fnode][3]);         // Pile[int] : bon nombre d'arguments
+            for pt in nv[fnode][0] { check_type_args(pt); }
             tc_func_body(fnode, ns[st]);
         }
         case 24 {
@@ -420,7 +535,11 @@ func tc_stmt(st) {
             }
         }
         case 37 { for inner in nx[st] { tc_stmt(inner); } }
-        case 30 { tc_register_struct(st); }
+        case 30 {
+            tc_register_struct(st);
+            TC_LINE = nl[st];
+            if nv[st] != NULL { for ft in nv[st] { check_type_args(ft); } }
+        }
         case 31 { tc_register_enum(st); }
         case 35 { tc_block(st); }
     }
@@ -476,11 +595,7 @@ func tc_expr(e) {
             }
             return "unknown";
         }
-        case 12 {
-            tc_struct_lit(e);
-            if has(TC_STRUCTS, ns[e]) { return ns[e]; }
-            return "unknown";
-        }
+        case 12 { return tc_struct_lit(e); }
         case 13 {
             tc_func_body(e, "lambda");
             return "func";
@@ -620,20 +735,34 @@ func tc_call(e) {
     return sym[2];
 }
 
+// Littéral de struct : champs exacts, valeurs du type annoté ; renvoie
+// `Pile[int]` (arguments donnés ou déduits des champs), "unknown" si la
+// struct n'existe pas.
 func tc_struct_lit(e) {
     var name = ns[e];
     if !has(TC_STRUCTS, name) {
         tc_err("unknown struct: " + name);
-        return;
+        return "unknown";
+    }
+    var params = tparams_of(name);
+    var given = has(LIT_TARGS, str(e));
+    var args = [];
+    if given {
+        if check_arity(name, len(LIT_TARGS[str(e)])) {
+            args = LIT_TARGS[str(e)];
+            for a in args { check_type_args(a); }
+        }
     }
     var fields = TC_STRUCTS[name];
     var declared = map();
     for f in fields { declared[f] = true; }
     var seen = map();
+    var vals = map();
     var inits = nx[e];
     var i = 0;
     while i < len(inits) {
-        tc_expr(inits[i + 1]);
+        vals[inits[i]] = tc_expr(inits[i + 1]);
+        TC_LINE = nl[e];
         if !has(declared, inits[i]) {
             tc_err("unknown field '" + inits[i] + "' for struct " + name);
         }
@@ -643,6 +772,52 @@ func tc_struct_lit(e) {
     for f in fields {
         if !has(seen, f) { tc_err("missing field '" + f + "' for struct " + name); }
     }
+    if len(params) > 0 && !given { args = infer_type_args(name, params, inits, vals); }
+    var full = join_type(name, ref args);
+    i = 0;
+    while i < len(inits) {
+        if has(TC_FTYPES[name], inits[i]) {
+            var want = subst_type(TC_FTYPES[name][inits[i]], ref params, ref args);
+            if mismatch(want, vals[inits[i]]) {
+                tc_err("field '" + inits[i] + "' of " + full + " expects " + want + ", got " + vals[inits[i]]);
+            } else {
+                check_elems(want, inits[i + 1]);
+            }
+        }
+        i = i + 2;
+    }
+    if len(params) > 0 && len(args) != len(params) { return name; }
+    return full;
+}
+// Déduit les arguments de type d'un littéral `Boite{valeur: 3}` à partir des
+// champs déclarés `T` ou `array[T]` ; [] si un paramètre reste inconnu.
+func infer_type_args(name, params, inits, vals) {
+    var bound = map();
+    var i = 0;
+    while i < len(inits) {
+        var raw = "";
+        if has(TC_FTYPES[name], inits[i]) { raw = TC_FTYPES[name][inits[i]]; }
+        var vt = vals[inits[i]];
+        if vt != "unknown" && !has_unknown(vt) {
+            for pp in params {
+                if !has(bound, pp) {
+                    if raw == pp {
+                        bound[pp] = vt;
+                    } else if raw == "array[" + pp + "]" {
+                        var el = elem_type(vt);
+                        if el != "" && el != "unknown" { bound[pp] = el; }
+                    }
+                }
+            }
+        }
+        i = i + 2;
+    }
+    var args = [];
+    for pp in params {
+        if !has(bound, pp) { return []; }
+        args = push(args, bound[pp]);
+    }
+    return args;
 }
 
 // =====================================================================

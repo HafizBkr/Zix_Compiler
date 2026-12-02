@@ -230,17 +230,36 @@ func Format(src string) (string, error) {
 // literalBrace : l'accolade line[i] ouvre un littéral de struct (P{x: 1},
 // P{}) plutôt qu'un bloc (if x {, func f() P {).
 func literalBrace(line []tok, i int) bool {
-	if i == 0 || line[i-1].k != kWord || keywords[line[i-1].text] {
+	// Struct générique : Pile[int]{ ... } — le nom est avant les crochets.
+	at := i // position juste après le nom du type
+	if i > 0 && line[i-1].k == kClose && line[i-1].text == "]" {
+		depth := 0
+		for k := i - 1; k >= 0; k-- {
+			if line[k].k == kClose && line[k].text == "]" {
+				depth++
+			} else if line[k].k == kOpen && line[k].text == "[" {
+				depth--
+				if depth == 0 {
+					at = k
+					break
+				}
+			}
+		}
+		if at == i {
+			return false
+		}
+	}
+	if at == 0 || line[at-1].k != kWord || keywords[line[at-1].text] {
 		return false
 	}
-	name := []rune(line[i-1].text)
+	name := []rune(line[at-1].text)
 	if len(name) == 0 || !unicode.IsUpper(name[0]) {
 		return false
 	}
-	if i >= 2 && line[i-2].k == kWord && (line[i-2].text == "struct" || line[i-2].text == "enum") {
+	if at >= 2 && line[at-2].k == kWord && (line[at-2].text == "struct" || line[at-2].text == "enum") {
 		return false
 	}
-	if i >= 2 && line[i-2].k == kClose && line[i-2].text == ")" { // func f() P { : type de retour
+	if at >= 2 && line[at-2].k == kClose && line[at-2].text == ")" { // func f() P { : type de retour
 		return false
 	}
 	if i+1 < len(line) {

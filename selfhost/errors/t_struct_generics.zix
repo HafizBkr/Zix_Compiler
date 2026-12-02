@@ -1,0 +1,20 @@
+// Structs génériques : arguments de type, champs, instances incompatibles.
+struct Pile[T] { items array[T] }
+struct Paire[A, B] { gauche A, droite B }
+struct Point { x int, y int }
+struct Noeud[T] { valeur T, enfants array[Noeud[T, T]] }
+func total(p Pile[int]) int { return len(p.items); }
+func mauvais(p Paire[int]) int { return 1; }
+var a = Pile[int]{items: ["a"]};
+var b = Pile[int, string]{items: []};
+var c = Point[int]{x: 1, y: 2};
+var d Paire[int] = Paire{gauche: 1, droite: 2};
+var e Paire[string, int] = Paire[int, int]{gauche: 1, droite: 2};
+var f = Paire{gauche: "a", droite: 2};
+print(f.droite + "x");
+struct Duo[T] { a T, b T }
+var g = Duo{a: 1, b: "x"};
+print(total(Pile[string]{items: ["a"]}));
+var h = Pile[int]{items: []};
+h.items = ["a"];
+var i = Point{x: "a", y: 2};
