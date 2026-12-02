@@ -79,6 +79,7 @@ type Checker struct {
 	cur       *scope
 	funcs     map[string]sig
 	fieldTyps map[string]map[string]types.Type // structure -> champ -> type annoté
+	typeParms map[string][]string              // struct générique -> paramètres de type
 	fnReads   map[string]bool                  // strict : noms utilisés dans les fonctions
 	empty     map[string]bool                  // structs sans champ (valeurs d'enum) : copiables
 	builtins  map[string]bool
@@ -130,6 +131,12 @@ func (c *Checker) Check(prog *ast.Program) bool {
 				}
 			}
 			c.fieldTyps[s.Name] = ft
+			if len(s.TypeParams) > 0 {
+				if c.typeParms == nil {
+					c.typeParms = map[string][]string{}
+				}
+				c.typeParms[s.Name] = s.TypeParams
+			}
 			if len(s.Fields) == 0 {
 				if c.empty == nil {
 					c.empty = map[string]bool{}
@@ -814,13 +821,15 @@ func (c *Checker) typeOf(e ast.Expression) types.Type {
 				return v
 			}
 		case *ast.FieldAccess:
-			if ft, ok := c.fieldTyps[string(c.typeOf(n.Target))][n.Field]; ok {
-				return ft
+			// Struct générique `Boite[int]` : le champ `T` est un int.
+			base, args, _ := types.SplitType(string(c.typeOf(n.Target)))
+			if ft, ok := c.fieldTyps[base][n.Field]; ok {
+				return types.Type(types.Subst(string(ft), c.typeParms[base], args))
 			}
 		case *ast.FloatLiteral:
 			return types.Float
 		case *ast.StructLiteral:
-			return types.Type(n.Name)
+			return types.Type(types.JoinType(n.Name, n.TypeArgs))
 		case *ast.FunctionLiteral:
 			return types.Func
 		}

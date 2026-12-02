@@ -1,0 +1,3 @@
+// Un type générique n'est pas une valeur : il faut un littéral { ... }.
+struct Pile[T] { items array[T] }
+var p = Pile[int];

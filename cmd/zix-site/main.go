@@ -35,6 +35,7 @@ var examples = []struct {
 	{"option_result.zix", "Option et Result", "Option and Result", nil},
 	{"chaines.zix", "Chaînes formatées f\"…\"", "Formatted strings f\"…\"", nil},
 	{"maps_typees.zix", "Maps typées", "Typed maps", nil},
+	{"generiques.zix", "Structs génériques (Pile[T])", "Generic structs (Stack[T])", nil},
 	{"emprunts_elements.zix", "Emprunter un élément (ref t[i])", "Borrowing an element (ref t[i])", nil},
 	{"affectations.zix", "Affectations composées (+=, ++)", "Compound assignments (+=, ++)", nil},
 	{"features.zix", "Énumérations, maps, logique", "Enums, maps, logic", nil},

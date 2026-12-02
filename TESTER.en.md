@@ -51,8 +51,8 @@ need nothing else.
 5. **The memory model**: a function that reads a parameter borrows it;
    `ref mut` to modify the caller's variable; `clone(x)` to copy. Did it get in
    your way? Where?
-6. **Types**: typed arrays and maps (`array[int]`, `map[string, int]`), enums
-   with data and `match`, `Option` / `Result` (`lookup`, `parse_int`). See
+6. **Types**: typed arrays and maps (`array[int]`, `map[string, int]`), generic
+   structs (`Stack[T]`), enums with data and `match`, `Option` / `Result` (`lookup`, `parse_int`). See
    [docs/LANGUAGE.en.md](docs/LANGUAGE.en.md#typed-arrays-array-t). Do type
    errors show up in the right place?
 
@@ -75,9 +75,8 @@ Go to @FEEDBACK_URL@ (the site's "Give feedback" button) with:
 
 ## 5. Known limitations
 
-- No generic structs yet (`struct Stack[T]`); generic functions exist
-  (`func first[T](t array[T]) T`). Typed arrays and maps, enums with data and
-  `match` are available.
+- Type parameters can have a constraint only on functions
+  (`func f[T Printable]`), not on generic structs (`struct Stack[T]`).
 - No package manager nor debugger yet.
 - `t[f()] += 1` is rejected (the index would be evaluated twice).
 - The language server (VS Code, `editors/vscode/`) only does diagnostics and

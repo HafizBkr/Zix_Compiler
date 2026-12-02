@@ -331,6 +331,50 @@ match Rect(1.0, 5.0) {
 - `match(text, pattern)` (regular expressions) is still available: it is a
   `match` statement only when the word is not followed by a parenthesis.
 
+### Generic structs
+
+A struct can be parameterized by types: `Stack[T]` is a stack of `T`, whatever
+`T` is. The same code serves a stack of integers and a stack of strings.
+
+```zix
+struct Stack[T] { items array[T] }
+
+func (s ref mut Stack[T]) add(x T) { s.items = push(s.items, x); }
+func (s Stack[T]) size() int { return len(s.items); }
+
+var numbers = Stack[int]{items: []};
+numbers.add(3);
+print(numbers.size(), numbers);       // 1 Stack{items: [3]}
+
+struct Pair[A, B] { left A, right B }
+var age = Pair{left: "Ada", right: 36};       // Pair[string, int]: inferred from the fields
+print(age.right + 10);                        // 46: right is an int
+
+func sum(s Stack[int]) int {
+    var t = 0;
+    for x in s.items { t += x; }
+    return t;
+}
+var list array[Pair[string, int]] = [age];
+```
+
+- Type arguments are written in brackets (`Stack[int]{...}`), or inferred from
+  the fields declared `T` or `array[T]` (`Pair{left: "Ada", right: 36}`).
+- A generic type can be used wherever a type is expected: variable, parameter,
+  result, element (`array[Pair[string, int]]`), field. A struct can contain
+  itself: `struct Node[T] { value T, children array[Node[T]] }`.
+- A method repeats the parameters in its receiver (`func (s Stack[T])`) and uses
+  `T` in its parameters and result.
+- The compiler checks the number of arguments (`struct Stack expects 1 type
+  argument(s)`), the field types of the literal (`Stack[int]{items: ["a"]}` is
+  rejected), the instances (a `Stack[string]` is not a `Stack[int]`) and the
+  type of fields read (`age.right` is an `int`). The values of a literal must
+  also have the annotated type for an ordinary struct (`Point{x: "a", y: 2}` is
+  rejected if `x` is an `int`).
+- Struct type parameters have no constraint (`[T Printable]` is rejected). As
+  with generic functions, type arguments are erased at run time: `print` shows
+  `Stack{items: [3]}`.
+
 ---
 
 ## 9. Memory: ownership, move, borrows, drop

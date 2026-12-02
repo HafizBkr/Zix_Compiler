@@ -1,0 +1,2 @@
+// Struct générique : un paramètre de type de struct n'a pas de contrainte.
+struct Pile[T Affichable] { items array[T] }

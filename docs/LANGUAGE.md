@@ -333,6 +333,51 @@ match Rect(1.0, 5.0) {
 - `match(texte, motif)` (expressions régulières) reste disponible : c'est une
   instruction `match` seulement quand le mot n'est pas suivi d'une parenthèse.
 
+### Structs génériques
+
+Une struct peut être paramétrée par des types : `Pile[T]` est une pile de `T`,
+quel que soit `T`. Le même code sert pour une pile d'entiers et une pile de
+chaînes.
+
+```zix
+struct Pile[T] { items array[T] }
+
+func (p ref mut Pile[T]) empiler(x T) { p.items = push(p.items, x); }
+func (p Pile[T]) taille() int { return len(p.items); }
+
+var nombres = Pile[int]{items: []};
+nombres.empiler(3);
+print(nombres.taille(), nombres);     // 1 Pile{items: [3]}
+
+struct Paire[A, B] { gauche A, droite B }
+var age = Paire{gauche: "Ada", droite: 36};   // Paire[string, int] : déduit des champs
+print(age.droite + 10);                       // 46 : droite est un int
+
+func somme(p Pile[int]) int {
+    var s = 0;
+    for x in p.items { s += x; }
+    return s;
+}
+var liste array[Paire[string, int]] = [age];
+```
+
+- Les arguments de type s'écrivent entre crochets (`Pile[int]{...}`), ou sont
+  déduits des champs déclarés `T` ou `array[T]` (`Paire{gauche: "Ada", droite: 36}`).
+- Un type générique s'utilise partout où un type est attendu : variable,
+  paramètre, résultat, élément (`array[Paire[string, int]]`), champ. Une struct
+  peut se contenir : `struct Noeud[T] { valeur T, enfants array[Noeud[T]] }`.
+- Une méthode reprend les paramètres dans son récepteur (`func (p Pile[T])`) et
+  utilise `T` dans ses paramètres et son résultat.
+- Le compilateur vérifie le nombre d'arguments (`struct Pile expects 1 type
+  argument(s)`), le type des champs du littéral (`Pile[int]{items: ["a"]}` est
+  refusé), les instances (une `Pile[string]` n'est pas une `Pile[int]`) et le
+  type des champs lus (`age.droite` est un `int`). Les valeurs d'un littéral
+  doivent aussi avoir le type annoté pour une struct ordinaire
+  (`Point{x: "a", y: 2}` est refusé si `x` est un `int`).
+- Les paramètres d'une struct n'ont pas de contrainte (`[T Affichable]` est
+  refusé). Comme pour les fonctions génériques, les arguments de type sont
+  effacés à l'exécution : `print` affiche `Pile{items: [3]}`.
+
 ---
 
 ## 9. Mémoire : ownership, move, emprunts, drop

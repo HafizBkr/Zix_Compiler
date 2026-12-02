@@ -1,0 +1,60 @@
+// Structs génériques : un type paramétré par d'autres types, `Pile[T]`.
+// Les arguments de type sont vérifiés à la compilation, puis effacés.
+
+struct Pile[T] { items array[T] }
+
+func (p ref mut Pile[T]) empiler(x T) {
+    p.items = push(p.items, x);
+}
+
+func (p ref mut Pile[T]) depiler() T {
+    var dernier = p.items[len(p.items) - 1];
+    p.items = slice(p.items, 0, len(p.items) - 1);
+    return dernier;
+}
+
+func (p Pile[T]) taille() int {
+    return len(p.items);
+}
+
+// Une pile d'entiers, puis une pile de chaînes : le même code sert aux deux.
+var nombres = Pile[int]{items: []};
+nombres.empiler(10);
+nombres.empiler(20);
+nombres.empiler(30);
+print("dépilé :", nombres.depiler(), "| reste :", nombres.taille());
+
+var mots = Pile[string]{items: ["a"]};
+mots.empiler("b");
+print("mots :", mots.items, "| sommet :", mots.depiler());
+
+// Plusieurs paramètres ; les arguments sont déduits des champs.
+struct Paire[A, B] { gauche A, droite B }
+
+var age = Paire{gauche: "Ada", droite: 36};    // Paire[string, int]
+print(age.gauche, "a", age.droite + 10, "ans dans 10 ans");
+
+// Un type générique en paramètre, en annotation et imbriqué.
+func somme(p Pile[int]) int {
+    var total = 0;
+    for x in p.items { total += x; }
+    return total;
+}
+print("somme :", somme(nombres));
+
+var paires array[Paire[string, int]] = [Paire{gauche: "x", droite: 1}, Paire{gauche: "y", droite: 2}];
+for q in paires { print(q.gauche, "=", q.droite); }
+
+// Une struct générique récursive : un arbre.
+struct Noeud[T] { valeur T, enfants array[Noeud[T]] }
+
+func compter(n Noeud[string]) int {
+    var total = 1;
+    for e in n.enfants { total += compter(e); }
+    return total;
+}
+var arbre = Noeud{valeur: "racine", enfants: [
+    Noeud[string]{valeur: "a", enfants: []},
+    Noeud[string]{valeur: "b", enfants: [Noeud[string]{valeur: "b1", enfants: []}]}
+]};
+print("noeuds :", compter(arbre));

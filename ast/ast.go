@@ -186,11 +186,14 @@ func (i *ImportStatement) String() string {
 	return fmt.Sprintf("import %q;", i.Path)
 }
 
-// StructDeclaration : `struct Nom { champ1, champ2 }`
+// StructDeclaration : `struct Nom { champ1, champ2 }`, ou générique :
+// `struct Pile[T] { items array[T] }`.
 type StructDeclaration struct {
 	Name       string
+	TypeParams []string // paramètres de type [T, U] (effacés à l'exécution)
 	Fields     []string
 	FieldTypes []string // type annoté de chaque champ ("" si absent)
+	Line       int      // ligne du mot-clé struct
 }
 
 func (*StructDeclaration) statementNode() {}
@@ -467,11 +470,12 @@ type StructField struct {
 	Value Expression
 }
 
-// StructLiteral : `Nom { champ: valeur, ... }`
+// StructLiteral : `Nom { champ: valeur, ... }`, ou `Pile[int]{ ... }`.
 type StructLiteral struct {
-	Name   string
-	Fields []*StructField
-	Line   int
+	Name     string
+	TypeArgs []string // arguments de type explicites (vérifiés, effacés à l'exécution)
+	Fields   []*StructField
+	Line     int
 }
 
 func (*StructLiteral) expressionNode() {}
