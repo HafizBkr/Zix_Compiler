@@ -51,6 +51,11 @@ besoin de rien.
 5. **Le modèle mémoire** : une fonction qui lit un paramètre l'emprunte ;
    `ref mut` pour modifier la variable de l'appelant ; `clone(x)` pour copier.
    Est-ce que ça t'a bloqué ? Où ?
+6. **Les types** : tableaux et maps typés (`array[int]`,
+   `map[string, int]`), enums à données avec `match`, `Option` / `Result`
+   (`lookup`, `parse_int`). Voir
+   [docs/LANGUAGE.md](docs/LANGUAGE.md#tableaux-typés-array-t). Les erreurs de
+   type arrivent-elles au bon endroit ?
 
 ## 3. Ce qu'on veut savoir
 
@@ -73,13 +78,18 @@ Va sur @FEEDBACK_URL@ (bouton « Donner un retour » du site) avec :
 
 - Les messages d'erreur sont en anglais (la documentation existe en français
   et en anglais).
-- Pas de génériques sur les structs, pas de maps typées (`map[string, int]`),
-  pas d'enums avec données ni de `match`.
+- Pas encore de structs génériques (`struct Pile[T]`) ; les fonctions
+  génériques existent (`func premier[T](t array[T]) T`). Les tableaux et maps
+  typés, les enums à données et `match` sont disponibles.
+- Pas encore de gestionnaire de paquets ni de débogueur.
 - `t[f()] += 1` est refusé (l'indice serait évalué deux fois).
 - Le serveur de langage (VS Code, `editors/vscode/`) ne fait que les
   diagnostics et la complétion.
-- Le binaire C demande gcc (ou clang) ; `https` y passe par libcurl si elle
-  est installée.
+- Le binaire C demande gcc (ou clang), sous Linux et macOS (pas encore sous
+  Windows) ; `https` y passe par libcurl si elle est installée. Ses
+  expressions régulières sont POSIX et ses majuscules / minuscules Unicode
+  limitées aux alphabets latin, grec et cyrillique (voir
+  [docs/LANGUAGE.md](docs/LANGUAGE.md#13-outils-et-backends)).
 - Une tâche (`spawn`) encore en cours quand `main` se termine est arrêtée,
   comme en Go.
 
