@@ -12,7 +12,7 @@ const run = async (mod, args, src, stdin) => {
 	const cases = [
 		[[], 'print("bonjour", 1 + 2);'],
 		[["-vm"], 'var t = [1, 2, 3];\nvar s = 0;\nfor x in t { s += x; }\nprint(s);'],
-		[[], 'var nom = input();\nprint("salut", nom);', "Ada\n"],
+		[[], 'var nom = input();\nprint("salut", nom);', "Zix\n"],
 		[[], 'var a = [1];\nvar b = a;\nprint(a);'],
 		[[], 'write_file("x.txt", "abc");\nprint(read_file("x.txt"), exists("x.txt"));'],
 		[["-c"], 'print(1);'],

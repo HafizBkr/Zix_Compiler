@@ -31,8 +31,8 @@ print("mots :", mots.items, "| sommet :", mots.depiler());
 // Plusieurs paramètres ; les arguments sont déduits des champs.
 struct Paire[A, B] { gauche A, droite B }
 
-var age = Paire{gauche: "Ada", droite: 36};    // Paire[string, int]
-print(age.gauche, "a", age.droite + 10, "ans dans 10 ans");
+var langage = Paire{gauche: "Zix", droite: 2026};    // Paire[string, int]
+print(langage.gauche, "aura un an de plus en", langage.droite + 1);
 
 // Un type générique en paramètre, en annotation et imbriqué.
 func somme(p Pile[int]) int {

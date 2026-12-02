@@ -35,7 +35,7 @@ print("boucles:", trouves);
 // --- structs mutées à travers une fonction, tableaux, maps ---------------
 struct Compte { nom string, solde int }
 func crediter(c ref mut Compte, montant int) { c.solde = c.solde + montant; }
-var compte = Compte{nom: "ada", solde: 10};
+var compte = Compte{nom: "zix", solde: 10};
 crediter(ref mut compte, 32);
 print("struct:", compte, compte.solde);
 

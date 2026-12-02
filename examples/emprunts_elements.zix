@@ -8,8 +8,8 @@ func double(x ref mut int) int { x *= 2; return x; }
 var scores = [10, 20, 30];
 ajoute(ref mut scores[1], 5);
 print(scores);
-var equipe = [Joueur{nom: "ada", score: 1, bonus: [1, 2]}, Joueur{nom: "bob", score: 2, bonus: []}];
-renomme(ref mut equipe[0], "Ada");
+var equipe = [Joueur{nom: "zix", score: 1, bonus: [1, 2]}, Joueur{nom: "bob", score: 2, bonus: []}];
+renomme(ref mut equipe[0], "Zix");
 ajoute(ref mut equipe[1].score, 40);
 var nb = taille(ref equipe[0].bonus);
 print(equipe[0].nom, equipe[0].score, equipe[1].score, nb);
