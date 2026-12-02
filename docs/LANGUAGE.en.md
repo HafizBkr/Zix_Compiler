@@ -333,47 +333,85 @@ match Rect(1.0, 5.0) {
 
 ### Generic structs
 
-A struct can be parameterized by types: `Stack[T]` is a stack of `T`, whatever
-`T` is. The same code serves a stack of integers and a stack of strings.
+A generic struct is a **struct template**: `Stack[T]` describes a stack of `T`,
+and `T` is chosen where it is used. The same code serves a stack of integers
+and a stack of strings.
+
+#### Declaring
+
+Type parameters go in brackets, after the name:
 
 ```zix
-struct Stack[T] { items array[T] }
+struct Stack[T] { items array[T] }                       // one parameter
+struct Pair[A, B] { left A, right B }                    // several
+struct Node[T] { value T, children array[Node[T]] }      // recursive
+```
 
+#### Creating a value
+
+| Written | Resulting type |
+|---------|----------------|
+| `Stack[int]{items: []}` | `Stack[int]`: argument written |
+| `Pair{left: "Zix", right: 2026}` | `Pair[string, int]`: inferred from the fields |
+
+```zix
+var language = Pair{left: "Zix", right: 2026};
+print(language.right + 1);           // 2027: right is an int
+```
+
+Arguments are inferred from the fields declared `T` or `array[T]`. An empty
+collection (`items: []`) says nothing about `T`: then write the type,
+`Stack[int]{items: []}`.
+
+#### Adding methods
+
+The receiver repeats the parameters; `T` can then be used in the method's
+parameters and result.
+
+```zix
 func (s ref mut Stack[T]) add(x T) { s.items = push(s.items, x); }
 func (s Stack[T]) size() int { return len(s.items); }
 
 var numbers = Stack[int]{items: []};
 numbers.add(3);
-print(numbers.size(), numbers);       // 1 Stack{items: [3]}
+numbers.add(4);
+print(numbers.size(), numbers);      // 2 Stack{items: [3, 4]}
+```
 
-struct Pair[A, B] { left A, right B }
-var age = Pair{left: "Ada", right: 36};       // Pair[string, int]: inferred from the fields
-print(age.right + 10);                        // 46: right is an int
+#### Using it as a type
 
+A generic type goes wherever a type is expected: variable, parameter, result,
+field, array element.
+
+```zix
 func sum(s Stack[int]) int {
     var t = 0;
     for x in s.items { t += x; }
     return t;
 }
-var list array[Pair[string, int]] = [age];
+
+var versions array[Pair[string, int]] = [language, Pair{left: "Go", right: 2009}];
+print(sum(numbers), len(versions));     // 7 2
 ```
 
-- Type arguments are written in brackets (`Stack[int]{...}`), or inferred from
-  the fields declared `T` or `array[T]` (`Pair{left: "Ada", right: 36}`).
-- A generic type can be used wherever a type is expected: variable, parameter,
-  result, element (`array[Pair[string, int]]`), field. A struct can contain
-  itself: `struct Node[T] { value T, children array[Node[T]] }`.
-- A method repeats the parameters in its receiver (`func (s Stack[T])`) and uses
-  `T` in its parameters and result.
-- The compiler checks the number of arguments (`struct Stack expects 1 type
-  argument(s)`), the field types of the literal (`Stack[int]{items: ["a"]}` is
-  rejected), the instances (a `Stack[string]` is not a `Stack[int]`) and the
-  type of fields read (`age.right` is an `int`). The values of a literal must
-  also have the annotated type for an ordinary struct (`Point{x: "a", y: 2}` is
-  rejected if `x` is an `int`).
-- Struct type parameters have no constraint (`[T Printable]` is rejected). As
-  with generic functions, type arguments are erased at run time: `print` shows
-  `Stack{items: [3]}`.
+#### What the compiler checks
+
+| Program | Error |
+|---------|-------|
+| `Stack[int, string]{items: []}` | `struct Stack expects 1 type argument(s) [T], got 2` |
+| `Point[int]{x: 1, y: 2}` | `struct Point is not generic` |
+| `Stack[int]{items: ["a"]}` | `array of int cannot contain string` |
+| `sum(Stack[string]{items: ["a"]})` | `sum expects Stack[int] as argument 1, got Stack[string]` |
+| `language.right + "x"` | `invalid operator '+' between int and string` |
+| `struct Stack[T Printable] { ... }` | `a type parameter of a struct cannot have a constraint` |
+
+The types of a literal's values are checked for **every** struct:
+`Point{x: "a", y: 2}` is rejected if `x` is an `int`.
+
+> **Good to know**
+>
+> - **No constraint** on a struct's parameters: only generic functions accept one (`func f[T Printable]`).
+> - **Erased at run time**: type arguments are used for checking, then disappear. `print` shows `Stack{items: [3, 4]}`, and the four engines run the same code.
 
 ---
 

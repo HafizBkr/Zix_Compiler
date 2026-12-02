@@ -335,48 +335,85 @@ match Rect(1.0, 5.0) {
 
 ### Structs génériques
 
-Une struct peut être paramétrée par des types : `Pile[T]` est une pile de `T`,
-quel que soit `T`. Le même code sert pour une pile d'entiers et une pile de
-chaînes.
+Une struct générique est un **modèle de struct** : `Pile[T]` décrit une pile de
+`T`, et `T` est choisi à l'usage. Le même code sert pour une pile d'entiers
+comme pour une pile de chaînes.
+
+#### Déclarer
+
+Les paramètres de type se placent entre crochets, après le nom :
 
 ```zix
-struct Pile[T] { items array[T] }
+struct Pile[T] { items array[T] }                        // un paramètre
+struct Paire[A, B] { gauche A, droite B }                // plusieurs
+struct Noeud[T] { valeur T, enfants array[Noeud[T]] }    // récursive
+```
 
+#### Créer une valeur
+
+| Écriture | Type obtenu |
+|----------|-------------|
+| `Pile[int]{items: []}` | `Pile[int]` : argument écrit |
+| `Paire{gauche: "Zix", droite: 2026}` | `Paire[string, int]` : déduit des champs |
+
+```zix
+var langage = Paire{gauche: "Zix", droite: 2026};
+print(langage.droite + 1);           // 2027 : droite est un int
+```
+
+Les arguments sont déduits des champs déclarés `T` ou `array[T]`. Une
+collection vide (`items: []`) ne dit rien de `T` : écris alors le type,
+`Pile[int]{items: []}`.
+
+#### Ajouter des méthodes
+
+Le récepteur reprend les paramètres ; `T` s'utilise ensuite dans les
+paramètres et le résultat de la méthode.
+
+```zix
 func (p ref mut Pile[T]) empiler(x T) { p.items = push(p.items, x); }
 func (p Pile[T]) taille() int { return len(p.items); }
 
 var nombres = Pile[int]{items: []};
 nombres.empiler(3);
-print(nombres.taille(), nombres);     // 1 Pile{items: [3]}
+nombres.empiler(4);
+print(nombres.taille(), nombres);    // 2 Pile{items: [3, 4]}
+```
 
-struct Paire[A, B] { gauche A, droite B }
-var age = Paire{gauche: "Ada", droite: 36};   // Paire[string, int] : déduit des champs
-print(age.droite + 10);                       // 46 : droite est un int
+#### L'utiliser comme un type
 
+Un type générique va partout où un type est attendu : variable, paramètre,
+résultat, champ, élément d'un tableau.
+
+```zix
 func somme(p Pile[int]) int {
     var s = 0;
     for x in p.items { s += x; }
     return s;
 }
-var liste array[Paire[string, int]] = [age];
+
+var versions array[Paire[string, int]] = [langage, Paire{gauche: "Go", droite: 2009}];
+print(somme(nombres), len(versions));   // 7 2
 ```
 
-- Les arguments de type s'écrivent entre crochets (`Pile[int]{...}`), ou sont
-  déduits des champs déclarés `T` ou `array[T]` (`Paire{gauche: "Ada", droite: 36}`).
-- Un type générique s'utilise partout où un type est attendu : variable,
-  paramètre, résultat, élément (`array[Paire[string, int]]`), champ. Une struct
-  peut se contenir : `struct Noeud[T] { valeur T, enfants array[Noeud[T]] }`.
-- Une méthode reprend les paramètres dans son récepteur (`func (p Pile[T])`) et
-  utilise `T` dans ses paramètres et son résultat.
-- Le compilateur vérifie le nombre d'arguments (`struct Pile expects 1 type
-  argument(s)`), le type des champs du littéral (`Pile[int]{items: ["a"]}` est
-  refusé), les instances (une `Pile[string]` n'est pas une `Pile[int]`) et le
-  type des champs lus (`age.droite` est un `int`). Les valeurs d'un littéral
-  doivent aussi avoir le type annoté pour une struct ordinaire
-  (`Point{x: "a", y: 2}` est refusé si `x` est un `int`).
-- Les paramètres d'une struct n'ont pas de contrainte (`[T Affichable]` est
-  refusé). Comme pour les fonctions génériques, les arguments de type sont
-  effacés à l'exécution : `print` affiche `Pile{items: [3]}`.
+#### Ce que vérifie le compilateur
+
+| Programme | Erreur |
+|-----------|--------|
+| `Pile[int, string]{items: []}` | `struct Pile expects 1 type argument(s) [T], got 2` |
+| `Point[int]{x: 1, y: 2}` | `struct Point is not generic` |
+| `Pile[int]{items: ["a"]}` | `array of int cannot contain string` |
+| `somme(Pile[string]{items: ["a"]})` | `somme expects Pile[int] as argument 1, got Pile[string]` |
+| `langage.droite + "x"` | `invalid operator '+' between int and string` |
+| `struct Pile[T Affichable] { ... }` | `a type parameter of a struct cannot have a constraint` |
+
+Le type des valeurs d'un littéral est vérifié pour **toute** struct :
+`Point{x: "a", y: 2}` est refusé si `x` est un `int`.
+
+> **Bon à savoir**
+>
+> - **Pas de contrainte** sur les paramètres d'une struct : seules les fonctions génériques en acceptent (`func f[T Affichable]`).
+> - **Effacés à l'exécution** : les arguments de type servent à la vérification, puis disparaissent. `print` affiche `Pile{items: [3, 4]}`, et les quatre moteurs exécutent le même code.
 
 ---
 
