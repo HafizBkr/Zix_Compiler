@@ -76,6 +76,13 @@ passer par une variable.
 Arithmétique mixte : un `int` est promu en `float` au contact d'un `float`
 (`7 / 2` donne `3`, `7.0 / 2` donne `3.5`).
 
+**Entiers** : un `int` est un entier signé de 64 bits, de
+`-9223372036854775808` à `9223372036854775807`. Comme en Go ou en Java, un
+calcul qui dépasse ces bornes **boucle** sans erreur, de la même façon sur tous
+les moteurs : `9223372036854775807 + 1` vaut `-9223372036854775808`. Pour des
+valeurs plus grandes, utiliser un `float`. Une conversion qui ne tiendrait pas,
+elle, est une erreur : `int(1e21)`, `int("99999999999999999999")`.
+
 ---
 
 ## 3. Variables et portées
@@ -202,6 +209,18 @@ func map_(f, arr) {
 }
 print(map_(func(n int) int { return n + 1; }, [1, 2, 3]));   // [2, 3, 4]
 ```
+
+**Retour obligatoire** : une fonction (ou une lambda) qui déclare un type de
+retour doit finir chacun de ses chemins par `return`, `raise(…)`, `exit(…)` ou
+une boucle `while true` sans `break` ; un `if` sans `else`, un `switch` sans
+`default` ou une boucle ordinaire ne suffisent pas. Sinon :
+`missing return: f must return int on every path`. Un `match` exhaustif dont
+chaque cas renvoie une valeur compte comme terminal.
+
+**Profondeur d'appel** : au plus 16 384 appels imbriqués, programme principal
+compris, sur tous les moteurs. Au-delà, l'erreur `stack overflow (too much
+recursion)` se rattrape avec `try` ; la pile affichée est abrégée au-delà de
+20 lignes.
 
 ---
 
@@ -728,7 +747,7 @@ comme des méthodes : `upper(s)` s'écrit `s.upper()`, `len(t)` s'écrit `t.len(
 | `print(a, b, …)` | affiche ses arguments, séparés par un espace | `print("x", 1)` → `x 1` |
 | `len(x)` | longueur d'une chaîne, d'un tableau ou d'une map | `len([1, 2, 3])` → `3` |
 | `str(x)` | convertit en chaîne | `str(42) + "!"` → `"42!"` |
-| `int(x)` | convertit en entier (un flottant est tronqué) | `int("12")` → `12` ; `int(3.9)` → `3` |
+| `int(x)` | convertit en entier (un flottant est tronqué ; hors de l'intervalle d'un `int` : erreur) | `int("12")` → `12` ; `int(3.9)` → `3` |
 | `float(x)` | convertit en flottant | `float("2.5")` → `2.5` |
 | `try_int(s)`, `try_float(s)` | convertit sans erreur : `[réussi, valeur ou message]` | `try_int("12")` → `[true, 12]` |
 | `range(n)`, `range(a, b)` | entiers de 0 (ou `a`) jusqu'à `n` (ou `b`) exclu | `range(2, 5)` → `[2, 3, 4]` |
@@ -785,7 +804,7 @@ Les crochets font la même chose : `m["a"] = 1` et `m["a"]`.
 
 | Fonction | Ce qu'elle fait | Exemple → résultat |
 |----------|-----------------|--------------------|
-| `json_parse(s)` | lit du JSON (objets → maps) | `json_parse("{\"x\": [1, 2]}")` → `{x: [1, 2]}` |
+| `json_parse(s)` | lit du JSON (objets → maps ; un entier qui ne tient pas dans un `int` devient un `float`) | `json_parse("{\"x\": [1, 2]}")` → `{x: [1, 2]}` |
 | `json_str(x)` | écrit en JSON compact | `json_str(m)` → `{"a":1}` |
 | `json_pretty(x)` | écrit en JSON indenté de 2 espaces | `json_pretty(m)` |
 
