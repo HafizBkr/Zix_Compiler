@@ -116,8 +116,10 @@ static ZHandler *zh_top = NULL;
 static V zerr_msg;                         /* message de la dernière erreur (racine) */
 static V zr_str_n(const char *s, size_t n);
 
-/* Pile des appels de fonctions (nom, ligne de l'appel), pour l'erreur finale. */
-#define ZSTK_MAX 4096
+/* Pile des appels de fonctions (nom, ligne de l'appel), pour l'erreur finale.
+ * ZSTK_MAX : profondeur maximale, programme principal compris (comme la VM et
+ * l'interpréteur : interp.MaxCallDepth). */
+#define ZSTK_MAX 16384
 static const char *zstk_name_main[ZSTK_MAX];
 static int zstk_line_main[ZSTK_MAX];
 static const char **zstk_name = zstk_name_main;  /* tableaux de la tâche courante */
@@ -126,19 +128,27 @@ static int zstk_n = 0;
 static char *zstack_limit;               /* en dessous : pile presque pleine */
 static void zthrow(const char *fmt, ...) __attribute__((noreturn));
 static inline void zstk_push(const char *name) {
-    if ((char *)__builtin_frame_address(0) < zstack_limit) zthrow("stack overflow (too much recursion)");
-    if (zstk_n < ZSTK_MAX) { zstk_name[zstk_n] = name; zstk_line[zstk_n] = zline; }
+    /* Limite commune aux moteurs ; l'adresse de pile reste un garde-fou. */
+    if (zstk_n + 1 >= ZSTK_MAX || (char *)__builtin_frame_address(0) < zstack_limit)
+        zthrow("stack overflow (too much recursion)");
+    zstk_name[zstk_n] = name; zstk_line[zstk_n] = zline;
     zstk_n++;
 }
+/* Comme l'interpréteur : au-delà de 20 lignes, les 10 plus profondes, le
+ * nombre d'appels omis et les 10 plus externes (main compris). */
 static void zstk_print(void) {
     if (zstk_n == 0) return;
-    int line = zline;
-    for (int k = zstk_n - 1; k >= 0; k--) {
-        if (k >= ZSTK_MAX) continue;
-        fprintf(stderr, "  in %s, line %d\n", zstk_name[k], line);
-        line = zstk_line[k];
+    int total = zstk_n + 1, line = zline;
+    for (int i = 0; i < total; i++) {
+        int k = zstk_n - 1 - i;                 /* -1 : main */
+        int shown = total <= 20 || i < 10 || i >= total - 10;
+        if (!shown && i == 10) fprintf(stderr, "  ... (%d more calls)\n", total - 20);
+        if (shown) {
+            if (k >= 0) fprintf(stderr, "  in %s, line %d\n", zstk_name[k], line);
+            else fprintf(stderr, "  in main, line %d\n", line);
+        }
+        if (k >= 0) line = zstk_line[k];
     }
-    fprintf(stderr, "  in main, line %d\n", line);
 }
 
 /* Lève une erreur Zix (préfixée par la ligne courante, comme l'interpréteur). */
@@ -955,7 +965,9 @@ static void zr_setfield(V o, const char *name, V v) {
 }
 
 /* ------------------------------------------------------------ fonctions et emprunts */
-static V zr_call(const char *name, V f, int64_t argc, V *args) {
+/* zr_invoke : appel d'une valeur fonction par le runtime (spawn,
+ * parallel_map), hors de la pile Zix comme dans l'interpréteur. */
+static V zr_invoke(const char *name, V f, int64_t argc, V *args) {
     if (f.t != ZFUNC) zthrow("%s is not a function", name);
     ZFunc *fn = f.u.p;
     if (!fn->builtin && argc != fn->np) zthrow("%s expects %lld argument(s), got %lld", name, (long long)fn->np, (long long)argc);
@@ -965,6 +977,16 @@ static V zr_call(const char *name, V f, int64_t argc, V *args) {
         return r;
     }
     return fn->fn(fn, args, argc);
+}
+/* zr_call : appel d'une valeur fonction écrit dans le programme ; entre dans
+ * la pile Zix sous le nom de l'appel, comme l'interpréteur (lambdas
+ * comprises : sans cela, leur récursion déborderait la pile C). */
+static V zr_call(const char *name, V f, int64_t argc, V *args) {
+    if (f.t != ZFUNC || ((ZFunc *)f.u.p)->builtin) return zr_invoke(name, f, argc, args);
+    zstk_push(name);
+    V r = zr_invoke(name, f, argc, args);
+    zstk_n--;
+    return r;
 }
 static V zr_arity_error(const char *name, int64_t want, int64_t got) {
     zthrow("%s expects %lld argument(s), got %lld", name, (long long)want, (long long)got);
@@ -2076,8 +2098,10 @@ typedef struct ZTask {
     const char **stk_name; int *stk_line;
     struct ZTask *next_all;
 } ZTask;
-#define ZTASK_STACK ((size_t)8 << 20)     /* réservée, occupée seulement à l'usage */
+#define ZTASK_STACK ((size_t)64 << 20)    /* réservée, occupée seulement à l'usage :
+                                              assez pour ZSTK_MAX appels */
 #define ZSTACK_MARGIN ((size_t)256 << 10)  /* réserve pour lever l'erreur */
+#define ZMAIN_STACK ((rlim_t)96 << 20)     /* pile principale visée */
 static ZTask zmain_task;
 static ZTask *zcur = &zmain_task, *zall = &zmain_task, *zdead;
 static ZTask **zrunq; static size_t zrq_head, zrq_n, zrq_cap;
@@ -2158,7 +2182,7 @@ static void ztask_entry(void) {
     int failed = 0;
     if (setjmp(h.jb) == 0) {
         ZArr *ar = ZA(t->args);
-        V r = zr_call("spawn", t->fn, ar->len, ar->items);   /* la fonction prend ses arguments */
+        V r = zr_invoke("spawn", t->fn, ar->len, ar->items);   /* la fonction prend ses arguments */
         zdrop(r);
         zh_top = NULL;
     } else { failed = 1; zdrop(zfail_msg); zfail_msg = zr_own(zerr_msg); }
@@ -2194,6 +2218,7 @@ ZB(spawn) {
     if (t->stack == MAP_FAILED) zthrow("spawn: out of memory");
     t->base = t->stack + ZTASK_STACK; t->limit = t->stack + ZSTACK_MARGIN;
     t->stk_name = malloc(ZSTK_MAX * sizeof *t->stk_name); t->stk_line = malloc(ZSTK_MAX * sizeof *t->stk_line);
+    if (!t->stk_name || !t->stk_line) zthrow("spawn: out of memory");
     getcontext(&t->ctx);
     t->ctx.uc_stack.ss_sp = t->stack; t->ctx.uc_stack.ss_size = ZTASK_STACK; t->ctx.uc_link = NULL;
     makecontext(&t->ctx, ztask_entry, 0);
@@ -2448,7 +2473,7 @@ static int zpar_one(V f, V item, V *out, V *err) {
     int stk = zstk_n;
     if (setjmp(h.jb) == 0) {
         V arg = zr_own(item);                 /* f prend son argument */
-        *out = zr_call("parallel_map", f, 1, &arg);
+        *out = zr_invoke("parallel_map", f, 1, &arg);
         zh_top = h.prev;
         return 1;
     }
@@ -2567,10 +2592,20 @@ static V zbuiltin_value(const char *name, ZFn fn) { V v = zr_func(name, 0, NULL,
 static void zrt_init(int argc, char **argv, char *stack_base) {
     zstack_base = stack_base;
     zmain_task.base = stack_base;
-    {   /* limite de la pile principale (taille système, 8 Mo par défaut) */
+    {   /* limite de la pile principale : portée à ZMAIN_STACK si le système le
+         * permet (8 Mo par défaut : trop peu pour ZSTK_MAX appels lourds).
+         * Linux réserve au moins 128 Mo sous la pile, dont la croissance
+         * suit la limite courante. */
         struct rlimit rl; size_t size = (size_t)8 << 20;
-        if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < ((rlim_t)1 << 30))
-            size = (size_t)rl.rlim_cur;
+        if (getrlimit(RLIMIT_STACK, &rl) == 0) {
+            if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < ZMAIN_STACK &&
+                (rl.rlim_max == RLIM_INFINITY || rl.rlim_max >= ZMAIN_STACK)) {
+                struct rlimit up = rl; up.rlim_cur = ZMAIN_STACK;
+                if (setrlimit(RLIMIT_STACK, &up) == 0) rl = up;
+            }
+            if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < ((rlim_t)1 << 30))
+                size = (size_t)rl.rlim_cur;
+        }
         zstack_limit = stack_base - size + ZSTACK_MARGIN + ((size_t)64 << 10);
         zmain_task.limit = zstack_limit;
     }

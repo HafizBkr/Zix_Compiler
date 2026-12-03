@@ -22,7 +22,7 @@ func TestGeneratesValidStructure(t *testing.T) {
 	if len(errs) > 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
-	for _, want := range []string{"package main", "func fib(n int) int", "fmt.Println(fib(30))"} {
+	for _, want := range []string{"package main", "func fib(zd int, n int) int", "fmt.Println(/*line zix:1:1*/fib(zd + 1, 30))", "if zd > zmaxd {"} {
 		if !strings.Contains(code, want) {
 			t.Errorf("generated Go missing %q\n%s", want, code)
 		}

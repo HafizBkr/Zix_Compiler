@@ -437,6 +437,22 @@ func TestSortMixedArrayIsCatchable(t *testing.T) {
 	}
 }
 
+// Régression : récursion trop profonde -> erreur rattrapable (et non le
+// débordement fatal de la pile Go), à la même profondeur que la VM.
+func TestDeepRecursionIsCatchable(t *testing.T) {
+	src := `
+		func prof(n int) int { if n == 0 { return 0; } return 1 + prof(n - 1); }
+		try { print(prof(100000000)); } catch e { print("caught:", e); }
+		print(prof(16382));
+		try { print(prof(16383)); } catch e { print("caught:", e); }
+	`
+	want := "caught: stack overflow (too much recursion)\n16382\n" +
+		"caught: stack overflow (too much recursion)\n"
+	if got := run(t, src); got != want {
+		t.Errorf("attendu %q, obtenu %q", want, got)
+	}
+}
+
 func TestTryNoError(t *testing.T) {
 	src := `
 		try { print("ok"); } catch e { print("never"); }

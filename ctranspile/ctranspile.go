@@ -23,6 +23,9 @@ type gen struct {
 	buf    strings.Builder
 	errs   []string
 	scopes []map[string]string // nom -> type C (pile de portées)
+	// edge : génération de la copie zx_ d'une fonction (ou de main), qui
+	// enregistre nom et ligne d'appel pour la pile ; voir emitDepthHelpers.
+	edge bool
 }
 
 // Generate renvoie le source C d'un programme et la liste d'erreurs.
@@ -58,16 +61,27 @@ func generateTyped(prog *ast.Program) (string, []string) {
 	}
 
 	g.line(0, "#include <stdio.h>")
+	if len(funcs) > 0 {
+		g.line(0, "#include <stdlib.h>")
+		g.emitDepthHelpers()
+	}
 	g.line(0, "")
 	for _, fn := range funcs { // prototypes (appels avant définition)
-		g.line(0, g.signature(fn)+";")
+		g.line(0, g.signature(fn, "")+";")
+		g.line(0, "static "+g.signature(fn, "zx_")+";")
 	}
 	g.line(0, "")
 	for _, fn := range funcs {
-		g.genFunc(fn)
+		g.genFunc(fn, false)
+		g.line(0, "")
+		g.genFunc(fn, true)
 		g.line(0, "")
 	}
 	g.line(0, "int main(void) {")
+	if len(funcs) > 0 {
+		g.line(1, "const int zd = 1;")
+	}
+	g.edge = true // main appelle les copies zx_ (profondeur 2 : enregistrée)
 	g.push()
 	for _, s := range top {
 		g.genStmt(s, 1)
@@ -118,23 +132,80 @@ func cType(zix string) string {
 	}
 }
 
-func (g *gen) signature(fn *ast.FunctionDeclaration) string {
-	params := make([]string, len(fn.Parameters))
-	for i, p := range fn.Parameters {
+// signature : la profondeur d'appel zd et la ligne de l'appel zl0 précèdent
+// les paramètres Zix (limite de profondeur et pile des erreurs).
+func (g *gen) signature(fn *ast.FunctionDeclaration, prefix string) string {
+	params := []string{"int zd", "int zl0"}
+	for _, p := range fn.Parameters {
 		if p.Ref {
 			g.errorf("C transpiler: reference parameters (ref) not supported yet (%s)", fn.Name)
 		}
-		params[i] = cType(p.Type) + " " + p.Name
+		params = append(params, cType(p.Type)+" "+p.Name)
 	}
-	ps := strings.Join(params, ", ")
-	if ps == "" {
-		ps = "void"
-	}
-	return fmt.Sprintf("%s %s(%s)", cType(fn.ReturnType), fn.Name, ps)
+	return fmt.Sprintf("%s %s%s(%s)", cType(fn.ReturnType), prefix, fn.Name, strings.Join(params, ", "))
 }
 
-func (g *gen) genFunc(fn *ast.FunctionDeclaration) {
-	g.line(0, g.signature(fn)+" {")
+// emitDepthHelpers : limite de profondeur commune aux moteurs ; au-delà, le
+// message et la pile de l'interpréteur.
+//
+// La pile d'un dépassement compte toujours 16 384 lignes, donc est toujours
+// abrégée : seuls les frames de profondeur < ZLOW et > ZHIGH sont affichés.
+// Chaque fonction a deux copies : f (rapide : un seul test, de borne haute,
+// sortie par appel terminal) et zx_f, qui enregistre nom et ligne d'appel
+// (zfn[d] / zcl[d], profondeur d, main : 1) et vérifie la limite. zx_f est
+// appelée de main, des autres zx_ aux profondeurs < ZLOW, et par f elle-même
+// au-delà de ZHIGH. Écrire à chaque appel coûterait ×2,5 sur fib.
+func (g *gen) emitDepthHelpers() {
+	for _, l := range []string{
+		"",
+		"#define ZMAXD 16384 /* interp.MaxCallDepth */",
+		"#define ZLOW 12 /* 10 frames externes affichés : profondeurs 2..11 */",
+		"#define ZHIGH (ZMAXD - 10) /* 10 frames profonds affichés */",
+		"static const char *zfn[ZMAXD + 2];",
+		"static int zcl[ZMAXD + 2];",
+		"",
+		"/* L'appelé de profondeur zd, qui détecte le dépassement, n'est pas dans la pile. */",
+		"__attribute__((noinline, cold, noreturn)) static void zoverflow(int zd, int line) {",
+		"    fprintf(stderr, \"line %d: stack overflow (too much recursion)\\n\", line);",
+		"    int total = zd - 1; /* frames 2..zd-1, puis main */",
+		"    for (int i = 0; i < total; i++) {",
+		"        if (total > 20 && i >= 10 && i < total - 10) {",
+		"            if (i == 10) fprintf(stderr, \"  ... (%d more calls)\\n\", total - 20);",
+		"            continue;",
+		"        }",
+		"        int k = zd - 1 - i; /* frame affiché ; sa ligne : l'appel qu'il a fait */",
+		"        int at = k == zd - 1 ? line : zcl[k + 1];",
+		"        if (k >= 2) fprintf(stderr, \"  in %s, line %d\\n\", zfn[k], at);",
+		"        else fprintf(stderr, \"  in main, line %d\\n\", at);",
+		"    }",
+		"    exit(1);",
+		"}",
+	} {
+		g.line(0, l)
+	}
+}
+
+// genFunc écrit la copie rapide f, ou (edge) la copie zx_f qui enregistre.
+func (g *gen) genFunc(fn *ast.FunctionDeclaration, edge bool) {
+	g.edge = edge
+	args := []string{"zd", "zl0"}
+	for _, p := range fn.Parameters {
+		args = append(args, p.Name)
+	}
+	if edge {
+		g.line(0, "__attribute__((noinline, cold)) static "+g.signature(fn, "zx_")+" {")
+		g.line(1, "if (zd > ZMAXD) zoverflow(zd, zl0);")
+		g.line(1, fmt.Sprintf("zfn[zd] = %q; zcl[zd] = zl0;", fn.Name))
+	} else {
+		g.line(0, g.signature(fn, "")+" {")
+		call := fmt.Sprintf("zx_%s(%s)", fn.Name, strings.Join(args, ", "))
+		if cType(fn.ReturnType) == "void" {
+			call = "{ " + call + "; return; }"
+		} else {
+			call = "return " + call + ";"
+		}
+		g.line(1, "if (__builtin_expect(zd > ZHIGH, 0)) "+call)
+	}
 	g.push()
 	for _, p := range fn.Parameters {
 		g.scope()[p.Name] = cType(p.Type)
@@ -223,11 +294,15 @@ func (g *gen) genExpr(e ast.Expression) string {
 		if n.Callee == "print" {
 			return g.genPrint(n)
 		}
-		args := make([]string, len(n.Arguments))
-		for i, a := range n.Arguments {
-			args[i] = g.genExpr(a)
+		args := []string{"zd + 1", fmt.Sprint(n.Line)}
+		for _, a := range n.Arguments {
+			args = append(args, g.genExpr(a))
 		}
-		return n.Callee + "(" + strings.Join(args, ", ") + ")"
+		callee := n.Callee
+		if g.edge { // copie zx_ : l'appelé enregistre aussi s'il est près d'un bord
+			callee = fmt.Sprintf("(zd + 1 < ZLOW || zd + 1 > ZHIGH ? zx_%s : %s)", n.Callee, n.Callee)
+		}
+		return callee + "(" + strings.Join(args, ", ") + ")"
 	default:
 		g.errorf("C transpiler: unsupported expression: %T", e)
 		return "0"

@@ -384,6 +384,8 @@ func (d *dyn) topFunction(fn *ast.FunctionDeclaration) {
 	d.ctx = &fnCtx{}
 	d.line("func z_%s(%s) object.Object {", fn.Name, sig)
 	d.indent++
+	d.line("zrt.Enter()")
+	d.line("defer zrt.Leave()")
 	d.bindParams(fn.Parameters)
 	d.body(fn.Body.Statements)
 	d.indent--
@@ -398,6 +400,8 @@ func (d *dyn) funcValue(name string, ps []*ast.Param, body *ast.BlockStatement) 
 	savedBuf, savedIndent, savedCtx := d.buf, d.indent, d.ctx
 	d.buf, d.indent, d.ctx = &b, savedIndent+1, &fnCtx{}
 	d.push()
+	d.line("zrt.Enter()")
+	d.line("defer zrt.Leave()")
 	d.bindParams(ps)
 	for k, p := range ps {
 		d.line("v_%s := zargs[%d]", p.Name, k)

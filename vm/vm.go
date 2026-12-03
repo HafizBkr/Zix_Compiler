@@ -23,7 +23,7 @@ import (
 const (
 	stackSize   = 1 << 18 // cases de pile (taille fixe : les emprunts pointent dedans)
 	globalsSize = 65536
-	maxFrames   = 1 << 14
+	maxFrames   = interp.MaxCallDepth
 )
 
 // Mêmes singletons que l'interpréteur : true == true quel que soit le moteur
@@ -265,16 +265,16 @@ func (vm *VM) trace() string {
 	if vm.framesIndex <= 1 {
 		return ""
 	}
-	var b strings.Builder
+	lines := make([]string, 0, vm.framesIndex)
 	for k := vm.framesIndex - 1; k >= 0; k-- {
 		f := vm.frames[k]
 		name := f.fn.Name
 		if name == "" {
 			name = "lambda"
 		}
-		fmt.Fprintf(&b, "  in %s, line %d\n", name, f.fn.LineAt(f.ip))
+		lines = append(lines, fmt.Sprintf("  in %s, line %d\n", name, f.fn.LineAt(f.ip)))
 	}
-	return b.String()
+	return interp.ElideTrace(lines)
 }
 
 // errOf convertit une erreur de l'interpréteur (valeur *object.Error).

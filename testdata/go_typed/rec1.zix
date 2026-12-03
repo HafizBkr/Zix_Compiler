@@ -1,0 +1,13 @@
+// Récursion croisée trop profonde (sans try : mode typé) : même message,
+// même pile abrégée et même code de sortie que l'interpréteur.
+func pair(n int) int {
+    if n == 0 { return 0; }
+    return impair(n - 1);
+}
+func impair(n int) int {
+    if n == 0 { return 1; }
+    return pair(
+        n - 1);
+}
+print(pair(10));
+print(pair(100000));

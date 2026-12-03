@@ -22,7 +22,7 @@ func TestGeneratesC(t *testing.T) {
 	if len(errs) > 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
-	for _, want := range []string{"#include <stdio.h>", "long fib(long n)", "printf("} {
+	for _, want := range []string{"#include <stdio.h>", "long fib(int zd, int zl0, long n)", "static long zx_fib(int zd, int zl0, long n)", "printf("} {
 		if !strings.Contains(code, want) {
 			t.Errorf("generated C missing %q\n%s", want, code)
 		}
