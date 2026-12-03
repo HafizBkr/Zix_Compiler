@@ -1095,3 +1095,32 @@ Changement majeur de sémantique : **propriété unique par défaut**.
 - Playground : le curseur se place exactement sur le texte (le texte coloré était affiché en 0,92 em sous le textarea : décalage de plus en plus grand vers la fin des lignes ; gras, italique et ligatures neutralisés dans l'éditeur).
 - Défis : chaque solution réussie est sauvegardée dans le navigateur (avec sa date), reste disponible après « Recommencer », se relit et se remet dans l'éditeur ; export / import de la progression en fichier JSON (fusion, rien de perdu) pour changer de navigateur.
 - Défis : les personnages portent des prénoms togolais (Kossi, Kodjo, Abla, Kpatcha, Essowè, Yao…).
+
+### Dernières modifications (1er – 3 décembre)
+
+**Langage**
+
+- **Structs génériques** : `struct Pile[T] { items array[T] }`, valeurs `Pile[int]{items: [1, 2]}`, méthodes `func (p Pile[T]) taille() int`, nombre d'arguments de type vérifié (natif et `check.zix`).
+- **Retour obligatoire** : une fonction ou une lambda qui déclare un type de retour doit finir chaque chemin par `return`, `raise`, `exit` ou un `while true` sans `break` (un `if` / `else`, un `switch` avec `default`, un `try` / `catch` ou un `match` exhaustif dont toutes les branches le font comptent aussi). Sinon : `missing return: f must return int on every path`. Elle renvoyait `null` en silence (#2).
+- **Profondeur d'appel** : au plus 16 384 appels imbriqués, programme principal compris, sur tous les moteurs (interpréteur, VM, Go typé et dynamique, C typé et dynamique). Au-delà, `stack overflow (too much recursion)` se rattrape avec `try`. L'interpréteur et le binaire Go mouraient d'une erreur fatale de Go, le binaire C plantait sur une lambda récursive, et la limite changeait selon le moteur et même selon la présence d'un `try` dans le fichier (#4, #5).
+- **Piles d'erreur abrégées** : au-delà de 20 lignes, les 10 appels les plus profonds, `... (N more calls)`, puis les 10 plus externes (au lieu de 16 384 lignes), même format partout.
+- **Entiers** : `json_parse` lit les nombres exactement (un entier qui tient dans un `int` n'est plus arrondi, un plus grand devient un `float` au lieu d'une valeur corrompue) ; `int(1e21)` est une erreur ; l'arithmétique entière boucle comme en Go (`9223372036854775807 + 1` vaut `-9223372036854775808`), de façon identique sur tous les moteurs et documentée (#6).
+- `input()` affiche d'abord la question : la sortie de `print` est vidée avant chaque lecture.
+
+**Corrections**
+
+- VM : une fonction qui finissait par `if … { return; }` arrêtait tout le programme en silence quand la condition était fausse (#2).
+- `sort` sur un tableau mixte (`[3, "a", 1.5]`) : erreur rattrapable au lieu d'un panic Go (interpréteur, VM, binaire Go) ; le binaire C renvoyait le tableau non trié ou plantait (#3).
+- Binaire C typé : une fonction nommée comme un mot réservé du C (`double`, `int`, `printf`…) ne compilait pas ; le programme passe en mode dynamique.
+- Binaire C : compilé avec `-fwrapv` (débordement d'entier défini, sans coût mesurable) ; `minint / -1` ne plante plus.
+
+**Performance**
+
+- Binaire Go typé : les programmes qui divisent sont environ 2× plus rapides (la pile d'appels est relevée sur la pile Go en cas d'erreur, au lieu d'être tenue à chaque appel). Le contrôle de profondeur coûte environ 25 % sur `fib` (Go typé et dynamique) ; rien pour l'interpréteur, la VM et le C.
+
+**Playground et site**
+
+- Playground : `input()` interactif ; le code au-delà de la hauteur visible de l'éditeur n'est plus masqué ; curseur toujours visible ; Ctrl+Entrée sans effet pendant une exécution ; un worker neuf par exécution.
+- Site : en-tête fixé en haut (navigation et langue toujours accessibles) ; le bouton de langue marche après un clic sur une section et la doc change de langue ; lien vers le dépôt GitHub ; statistiques de visite GoatCounter (sans cookie) et décompte des défis réussis.
+- Documentation : bibliothèque standard en tableaux (FR/EN), section structs génériques, entiers 64 bits, retour obligatoire et profondeur d'appel.
+- Licence MIT.
