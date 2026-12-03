@@ -453,6 +453,21 @@ func TestDeepRecursionIsCatchable(t *testing.T) {
 	}
 }
 
+// Régression (#6) : JSON sans perte sur les grands entiers, int(float) hors
+// limites refusé.
+func TestBigIntegers(t *testing.T) {
+	src := `
+		print(json_parse("[9223372036854775807, 12345678901234567890, 9007199254740993, 2.0]"));
+		try { print(int(1000000000000000000000.0)); } catch e { print("caught:", e); }
+		print(9223372036854775807 + 1);
+	`
+	want := "[9223372036854775807, 1.2345678901234567e+19, 9007199254740993, 2]\n" +
+		"caught: int: 1e+21 is out of range\n-9223372036854775808\n"
+	if got := run(t, src); got != want {
+		t.Errorf("attendu %q, obtenu %q", want, got)
+	}
+}
+
 func TestTryNoError(t *testing.T) {
 	src := `
 		try { print("ok"); } catch e { print("never"); }

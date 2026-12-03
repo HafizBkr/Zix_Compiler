@@ -171,7 +171,7 @@ func TestNoGC(t *testing.T) {
 			name := strings.ReplaceAll(strings.TrimSuffix(path, ".zix"), "/", "_")
 			cfile, exe := filepath.Join(dir, name+".c"), filepath.Join(dir, name)
 			os.WriteFile(cfile, []byte(src), 0o644)
-			cc := exec.Command("gcc", "-std=gnu11", "-O1", "-g", "-w", "-fsanitize=address,undefined",
+			cc := exec.Command("gcc", "-std=gnu11", "-O1", "-g", "-w", "-fwrapv", "-fsanitize=address,undefined",
 				"-fno-omit-frame-pointer", "-o", exe, cfile, "-lm", "-ldl")
 			if out, err := cc.CombinedOutput(); err != nil {
 				t.Skipf("gcc -fsanitize indisponible : %v\n%s", err, out)

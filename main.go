@@ -401,7 +401,9 @@ func buildCExecutable(cSrc, out string) error {
 	if err := os.WriteFile(file, []byte(cSrc), 0o644); err != nil {
 		return err
 	}
-	cmd := exec.Command(cc, "-std=gnu11", "-O2", "-w", "-o", out, file, "-lm", "-ldl")
+	// -fwrapv : un entier qui déborde boucle (comme en Go, sans comportement
+	// indéfini), sans coût mesurable.
+	cmd := exec.Command(cc, "-std=gnu11", "-O2", "-fwrapv", "-w", "-o", out, file, "-lm", "-ldl")
 	if msg, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%s failed: %v\n%s", cc, err, msg)
 	}

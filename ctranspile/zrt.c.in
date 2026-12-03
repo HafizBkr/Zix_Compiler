@@ -2,7 +2,8 @@
  * zrt.c — runtime des programmes Zix compilés en C (zix -c, mode dynamique)
  *
  * Ce fichier est recopié en tête de chaque programme généré : le résultat est
- * un unique fichier C autonome (gcc -O2 prog.c -lm -ldl). Il reproduit la
+ * un unique fichier C autonome (gcc -O2 -fwrapv prog.c -lm -ldl ; -fwrapv :
+ * les entiers débordent en bouclant, comme en Go). Il reproduit la
  * sémantique de l'interpréteur de référence : valeurs, opérateurs, affichage
  * (jusqu'au format des flottants), messages d'erreur et bibliothèque standard.
  *
@@ -315,6 +316,8 @@ static void zshortest(double f, char *digits, int *nd, int *dp) {
     digits[n] = 0; *nd = n; *dp = e + 1;
 }
 /* Format 'f' (fmt == 'f') ou 'e' / 'g' de Go avec précision la plus courte. */
+/* La troncature de f tient dans un int64 : [-2^63, 2^63), NaN exclu. */
+static int zfloat_fits_int(double f) { return f >= -9223372036854775808.0 && f < 9223372036854775808.0; }
 static void zfmt_float(ZBuf *b, double f, char fmt) {
     if (isnan(f)) { zb_puts(b, "NaN"); return; }
     if (isinf(f)) { zb_puts(b, f > 0 ? "+Inf" : "-Inf"); return; }
@@ -1103,7 +1106,12 @@ ZB(int) {
     (void)self; ARGC(1, ("int expects 1 argument, got %lld", (long long)n));
     switch (a[0].t) {
     case ZINT: return a[0];
-    case ZFLOAT: return zr_int((int64_t)a[0].u.f);
+    case ZFLOAT:
+        if (!zfloat_fits_int(a[0].u.f)) {   /* NaN, infini ou hors de int64 */
+            ZBuf t = {0}; zfmt_float(&t, a[0].u.f, 'G'); zthrow_owned = t.d;
+            zthrow("int: %s is out of range", t.d);
+        }
+        return zr_int((int64_t)a[0].u.f);
     case ZSTR: {
         ZStr *s = ZS(a[0]); int64_t x, y; ztrim_bounds(s->s, s->len, &x, &y);
         const char *p = s->s + x; int64_t len = y - x; int neg = 0, ok = len > 0;
@@ -1704,10 +1712,20 @@ static V zj_value(ZJ *j) {
             if (j->i >= j->n || j->s[j->i] < '0' || j->s[j->i] > '9') zj_fail(j, "in exponent of numeric literal");
             while (j->i < j->n && j->s[j->i] >= '0' && j->s[j->i] <= '9') j->i++;
         }
-        char tmp[64]; int64_t len = j->i - start; if (len > 63) len = 63;
+        /* Comme l'interpréteur : entier lu exactement s'il tient dans un
+         * int64, sinon un float ; 2.0 ou 1e3 deviennent des int s'ils tiennent. */
+        int64_t len = j->i - start;
+        char *tmp = malloc((size_t)len + 1);
         memcpy(tmp, j->s + start, (size_t)len); tmp[len] = 0;
-        double f = strtod(tmp, NULL);
-        if (f == trunc(f)) return zr_int((int64_t)f);
+        int frac = strpbrk(tmp, ".eE") != NULL;
+        if (!frac) {
+            errno = 0; long long v = strtoll(tmp, NULL, 10);
+            if (errno != ERANGE) { free(tmp); return zr_int((int64_t)v); }
+        }
+        errno = 0; double f = strtod(tmp, NULL);
+        if (errno == ERANGE && isinf(f)) { zthrow_owned = tmp; zthrow("json_parse: number %s is out of range", tmp); }
+        free(tmp);
+        if (frac && f == trunc(f) && zfloat_fits_int(f)) return zr_int((int64_t)f);
         return zr_float(f);
     }
     zj_fail(j, "looking for beginning of value");
