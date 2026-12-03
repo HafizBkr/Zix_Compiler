@@ -152,7 +152,9 @@
 		let seen = false;
 		try { seen = localStorage.getItem("zix-tour-" + name) === "1"; } catch (e) { /* privé */ }
 		const asked = /[?&]visite\b/.test(location.search);
-		if (asked || (opts.auto && !seen)) setTimeout(() => start(name, steps, opts), opts.delay || 600);
+		// Les nouveautés (news.js) passent d'abord : la visite attend leur fermeture.
+		const go = () => start(name, steps, opts);
+		if (asked || (opts.auto && !seen)) setTimeout(() => (root.ZixNews ? root.ZixNews.after(go) : go()), opts.delay || 600);
 	}
 
 	root.ZixTour = { setup, start, stop };

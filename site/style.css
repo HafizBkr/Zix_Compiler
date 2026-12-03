@@ -221,3 +221,13 @@ html[data-lang="fr"] [data-l="en"], html[data-lang="en"] [data-l="fr"] { display
 
 .bench-hl { display: inline-block; margin: 6px 0 4px; padding: 10px 14px; border: 1px solid var(--line); border-left: 4px solid var(--accent, #4f6bed); border-radius: var(--radius); background: var(--panel); font-size: 15px; }
 #bench tr.zix td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+
+
+/* Barres de défilement fines, aux couleurs du site (clair et sombre). */
+:root { --scroll: color-mix(in srgb, var(--muted) 45%, transparent); --scroll-hover: color-mix(in srgb, var(--muted) 75%, transparent); }
+* { scrollbar-width: thin; scrollbar-color: var(--scroll) transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-hover); }
+::-webkit-scrollbar-corner { background: transparent; }

@@ -18,7 +18,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Exemples proposés dans le playground (fichier, titre, fichiers importés).
@@ -69,6 +71,10 @@ func main() {
 		}
 		analytics = `<script data-goatcounter="https://` + *goat + `.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>`
 	}
+	// Les .css et .js du site sont demandés avec ?v=<build> : un navigateur ne
+	// garde pas l'ancienne version en cache après une mise à jour du site.
+	assetV := strconv.FormatInt(time.Now().Unix(), 36)
+	assetRef := regexp.MustCompile(`((?:href|src)="(?:\.\./|\./)?[\w./-]+\.(?:css|js))"`)
 	subst := strings.NewReplacer("@SITE_URL@", *url, "@FEEDBACK_URL@", *feedback, "@REPO_URL@", *repo, "@VERSION@", *version, "@ANALYTICS@", analytics)
 
 	// Vide le dossier de sortie, sauf .git (dépôt de publication, voir make deploy).
@@ -92,14 +98,25 @@ func main() {
 		if ext := filepath.Ext(p); ext == ".html" || ext == ".sh" || ext == ".ps1" || ext == ".js" || ext == ".md" {
 			data = []byte(subst.Replace(string(data)))
 		}
+		if filepath.Ext(p) == ".html" {
+			data = assetRef.ReplaceAll(data, []byte(`$1?v=`+assetV+`"`))
+		}
 		return write(filepath.Join(*out, rel), data, d.Name() == "install.sh")
 	}))
 	// Documentation (Markdown, rendue dans le navigateur).
-	for _, d := range []string{"docs/LANGUAGE.md", "docs/LANGUAGE.en.md", "TESTER.md", "TESTER.en.md"} {
+	for _, d := range []string{"docs/LANGUAGE.md", "docs/LANGUAGE.en.md", "TESTER.md", "TESTER.en.md", "RELEASE_NOTES.md"} {
 		data, err := os.ReadFile(d)
 		check(err)
 		check(write(filepath.Join(*out, "docs", filepath.Base(d)), []byte(subst.Replace(string(data))), false))
 	}
+	// Fenêtre « Nouveautés » (site/news.js) : la dernière entrée des notes de version.
+	notes, err := os.ReadFile("RELEASE_NOTES.md")
+	check(err)
+	title, body := latestNotes(string(notes))
+	h := sha256.Sum256([]byte(title + "\n" + body))
+	news, err := json.Marshal(map[string]string{"id": hex.EncodeToString(h[:6]), "title": title, "md": body})
+	check(err)
+	check(write(filepath.Join(*out, "news-data.js"), []byte("// Généré par cmd/zix-site depuis RELEASE_NOTES.md.\nwindow.ZIX_NEWS = "+string(news)+";\n"), false))
 	// Playground : moteur et exemples.
 	data, err := os.ReadFile(*wasm)
 	check(err)
@@ -151,6 +168,33 @@ func main() {
 	// GitHub Pages : ne pas passer par Jekyll.
 	check(write(filepath.Join(*out, ".nojekyll"), nil, false))
 	fmt.Printf("site prêt dans %s/ (%d exemples, %d binaires) — adresse : %s\n", *out, len(list), len(bins), *url)
+}
+
+// latestNotes renvoie la dernière entrée des notes de version : la dernière
+// section « ## », ou, si elle en a, sa dernière sous-section « ### » (les
+// modifications les plus récentes d'une version en cours).
+func latestNotes(md string) (title, body string) {
+	lines := strings.Split(strings.ReplaceAll(md, "\r", ""), "\n")
+	sec, sub := -1, -1
+	for i, l := range lines {
+		if strings.HasPrefix(l, "## ") {
+			sec, sub = i, -1
+		} else if strings.HasPrefix(l, "### ") && sec >= 0 {
+			sub = i
+		}
+	}
+	if sec < 0 {
+		fail(fmt.Errorf("RELEASE_NOTES.md : aucune section « ## »"))
+	}
+	title = strings.TrimSpace(strings.TrimPrefix(lines[sec], "## "))
+	start := sec + 1
+	if sub >= 0 {
+		title += " — " + strings.TrimSpace(strings.TrimPrefix(lines[sub], "### "))
+		start = sub + 1
+	}
+	body = strings.TrimSpace(strings.Join(lines[start:], "\n"))
+	body = strings.TrimSpace(strings.TrimSuffix(body, "---"))
+	return title, body
 }
 
 func write(path string, data []byte, exe bool) error {
