@@ -1,0 +1,8 @@
+// Récursion avec division : la pile des erreurs de division et la limite de
+// profondeur passent par le même relevé de pile.
+func f(n int, d int) int {
+    if n == 0 { return 10 / d; }
+    return 1 + f(n - 1, d);
+}
+print(f(30, 2));
+print(f(25, 0));

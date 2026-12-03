@@ -2760,6 +2760,12 @@ func (i *Interpreter) evalCall(n *ast.CallExpression, env *object.Environment) o
 		if len(n.Arguments) != len(fn.Parameters) {
 			return newError("%s expects %d argument(s), got %d", n.Callee, len(fn.Parameters), len(n.Arguments))
 		}
+		// Récursion trop profonde : erreur rattrapable, avant que la pile Go
+		// (1 Go) ne déborde en erreur fatale. Même limite que la VM, qui
+		// compte le programme principal comme un appel (d'où le +1).
+		if len(callStack)+1 >= MaxCallDepth && parallelDepth.Load() == 0 {
+			return newError("stack overflow (too much recursion)")
+		}
 		var local *object.Environment
 		if fn.Poolable {
 			local = i.acquireEnv(fn.Env) // portée recyclée
@@ -2975,19 +2981,42 @@ type callFrame struct {
 
 var callStack []callFrame
 
+// MaxCallDepth : nombre maximal d'appels imbriqués de fonctions Zix, commun à
+// l'interpréteur, à la VM et au binaire Go (au-delà : « stack overflow »).
+const MaxCallDepth = 1 << 14
+
 // stackTrace décrit la pile, de l'appel le plus profond au programme principal.
 func stackTrace() string {
 	if len(callStack) == 0 {
 		return ""
 	}
-	var b strings.Builder
+	lines := make([]string, 0, len(callStack)+1)
 	line := curLine
 	for k := len(callStack) - 1; k >= 0; k-- {
-		fmt.Fprintf(&b, "  in %s, line %d\n", callStack[k].name, line)
+		lines = append(lines, fmt.Sprintf("  in %s, line %d\n", callStack[k].name, line))
 		line = callStack[k].line
 	}
-	fmt.Fprintf(&b, "  in main, line %d\n", line)
-	return b.String()
+	lines = append(lines, fmt.Sprintf("  in main, line %d\n", line))
+	return ElideTrace(lines)
+}
+
+// Au-delà de TraceMax lignes, une pile n'en montre que les TraceKeep plus
+// profondes et les TraceKeep plus externes (récursion profonde : 16 384
+// lignes sinon). Règle commune à tous les moteurs.
+const (
+	TraceMax  = 20
+	TraceKeep = 10
+)
+
+// ElideTrace assemble les lignes d'une pile (la plus profonde d'abord, chacune
+// terminée par \n) en abrégeant le milieu au-delà de TraceMax lignes.
+func ElideTrace(lines []string) string {
+	if len(lines) > TraceMax {
+		hidden := len(lines) - 2*TraceKeep
+		mid := fmt.Sprintf("  ... (%d more calls)\n", hidden)
+		lines = append(append(append([]string{}, lines[:TraceKeep]...), mid), lines[len(lines)-TraceKeep:]...)
+	}
+	return strings.Join(lines, "")
 }
 
 // curLine : ligne de l'instruction/expression en cours d'évaluation, utilisée

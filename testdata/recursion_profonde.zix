@@ -1,0 +1,10 @@
+// Régression : une récursion trop profonde lève une erreur Zix rattrapable
+// (interpréteur, VM, binaire Go dynamique) au lieu du débordement fatal de la
+// pile Go. Le try force le mode dynamique du backend Go.
+func prof(n int) int { if n == 0 { return 0; } return 1 + prof(n - 1); }
+try { print(prof(100000000)); } catch e { print("attrapé :", e); }
+var g = func(n int) int { return 0; };
+g = func(n int) int { if n == 0 { return 0; } return 1 + g(n - 1); };
+try { print(g(100000000)); } catch e { print("attrapé :", e); }
+print(prof(10000));
+print("survécu");

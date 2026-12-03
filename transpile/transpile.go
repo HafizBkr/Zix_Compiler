@@ -78,10 +78,15 @@ func generateTyped(prog *ast.Program, div bool) (string, []string) {
 
 	t.line(0, "package main")
 	t.line(0, "")
-	if t.lines {
+	// Profondeur d'appel bornée (comme l'interpréteur) dès qu'il y a des
+	// fonctions : la pile Zix est relevée sur la pile Go en cas d'erreur.
+	traced := t.lines || len(funcs) > 0
+	if traced {
 		t.line(0, `import (`)
 		t.line(1, `"fmt"`)
 		t.line(1, `"os"`)
+		t.line(1, `"runtime"`)
+		t.line(1, `"strings"`)
 		t.line(0, `)`)
 	} else {
 		t.line(0, `import "fmt"`)
@@ -89,32 +94,18 @@ func generateTyped(prog *ast.Program, div bool) (string, []string) {
 	t.line(0, "")
 	t.line(0, "var _ = fmt.Println")
 	t.line(0, "")
+	if traced {
+		t.emitTraceHelpers(funcs)
+	}
 	if t.lines {
 		t.line(0, "var zl int // ligne courante (messages d'erreur)")
-		t.line(0, "")
-		t.line(0, "// Pile d'appels, pour la trace d'erreur de l'interpréteur.")
-		t.line(0, "type zframe struct {")
-		t.line(1, "name string")
-		t.line(1, "line int")
-		t.line(0, "}")
-		t.line(0, "")
-		t.line(0, "var zst []zframe")
-		t.line(0, "")
-		t.line(0, "func zpop() { zst = zst[:len(zst)-1] }")
 		t.line(0, "")
 		t.line(0, "func zfail(msg string) {")
 		t.line(1, "if zl > 0 {")
 		t.line(2, `msg = fmt.Sprintf("line %d: %s", zl, msg)`)
 		t.line(1, "}")
-		t.line(1, "if len(zst) > 0 {")
-		t.line(2, "line := zl")
-		t.line(2, "for k := len(zst) - 1; k >= 0; k-- {")
-		t.line(3, `msg += fmt.Sprintf("\n  in %s, line %d", zst[k].name, line)`)
-		t.line(3, "line = zst[k].line")
-		t.line(2, "}")
-		t.line(2, `msg += fmt.Sprintf("\n  in main, line %d", line)`)
-		t.line(1, "}")
-		t.line(1, "fmt.Fprintln(os.Stderr, msg)")
+		t.line(1, "tr, _ := ztrace(0, zl)")
+		t.line(1, "fmt.Fprintln(os.Stderr, msg+tr)")
 		t.line(1, "os.Exit(1)")
 		t.line(0, "}")
 		t.line(0, "")
@@ -154,6 +145,9 @@ func generateTyped(prog *ast.Program, div bool) (string, []string) {
 		t.line(0, "")
 	}
 	t.line(0, "func main() {")
+	if len(funcs) > 0 {
+		t.line(1, "const zd = 1")
+	}
 	t.push()
 	t.genBody(top, 1)
 	t.pop()
@@ -366,10 +360,12 @@ func (t *Transpiler) genFunc(fn *ast.FunctionDeclaration) {
 	if t.lines { // zrt.Call fixe la ligne de l'appel, arguments évalués
 		params = append([]string{"zl0 int"}, params...)
 	}
+	params = append([]string{"zd int"}, params...) // profondeur d'appel (main : 1)
 	t.line(0, fmt.Sprintf("func %s(%s)%s {", fn.Name, strings.Join(params, ", "), ret))
+	t.line(1, "if zd > zmaxd {")
+	t.line(2, "zoverflow()")
+	t.line(1, "}")
 	if t.lines {
-		t.line(1, fmt.Sprintf("zst = append(zst, zframe{%q, zl0})", fn.Name))
-		t.line(1, "defer zpop()")
 		t.line(1, "zl = zl0")
 	}
 	t.genBody(fn.Body.Statements, 1)
@@ -734,15 +730,85 @@ func (t *Transpiler) genCall(n *ast.CallExpression) string {
 			return "nil"
 		}
 		return t.genExpr(n.Arguments[0]) + "[" + t.genExpr(n.Arguments[1]) + ":" + t.genExpr(n.Arguments[2]) + "]"
-	default:
-		if t.lines {
-			args := t.exprList(n.Arguments)
-			if args != "" {
-				args = ", " + args
-			}
-			return fmt.Sprintf("%s(%d%s)", n.Callee, n.Line, args)
+	default: // fonction Zix (seuls appels admis par le mode typé)
+		args := t.exprList(n.Arguments)
+		if args != "" {
+			args = ", " + args
 		}
-		return n.Callee + "(" + t.exprList(n.Arguments) + ")"
+		if t.lines {
+			args = fmt.Sprintf(", %d", n.Line) + args
+		}
+		// /*line*/ : la pile Go donne la ligne Zix de l'appel (traces d'erreur).
+		return fmt.Sprintf("/*line zix:%d:1*/%s(zd + 1%s)", n.Line, n.Callee, args)
+	}
+}
+
+// emitTraceHelpers écrit la limite de profondeur et le relevé de la pile Zix
+// (noms et lignes d'appel, lus sur la pile Go grâce aux directives /*line*/),
+// au même format que l'interpréteur (milieu abrégé au-delà de 20 lignes).
+func (t *Transpiler) emitTraceHelpers(funcs []*ast.FunctionDeclaration) {
+	names := make([]string, len(funcs))
+	for k, fn := range funcs {
+		names[k] = fmt.Sprintf("%q: true", fn.Name)
+	}
+	for _, l := range []string{
+		"const zmaxd = 16384 // interp.MaxCallDepth",
+		"",
+		"var zfuncs = map[string]bool{" + strings.Join(names, ", ") + "}",
+		"",
+		"// ztrace : pile Zix (la plus profonde d'abord), sans ses skip premiers",
+		"// frames ; top (si > 0) remplace la ligne du plus profond. Renvoie aussi",
+		"// la ligne du plus profond.",
+		"func ztrace(skip, top int) (string, int) {",
+		"\tpcs := make([]uintptr, 1024)",
+		"\tfor runtime.Callers(1, pcs) == len(pcs) {",
+		"\t\tpcs = make([]uintptr, 2*len(pcs))",
+		"\t}",
+		"\tframes := runtime.CallersFrames(pcs[:runtime.Callers(1, pcs)])",
+		"\tvar tr []string",
+		"\tfor {",
+		"\t\tf, more := frames.Next()",
+		"\t\tname := strings.TrimPrefix(f.Function, \"main.\")",
+		"\t\tif zfuncs[name] || name == \"main\" {",
+		"\t\t\tif skip > 0 {",
+		"\t\t\t\tskip--",
+		"\t\t\t} else {",
+		"\t\t\t\tline := f.Line",
+		"\t\t\t\tif len(tr) == 0 {",
+		"\t\t\t\t\tif top > 0 {",
+		"\t\t\t\t\t\tline = top",
+		"\t\t\t\t\t}",
+		"\t\t\t\t\ttop = line",
+		"\t\t\t\t}",
+		"\t\t\t\ttr = append(tr, fmt.Sprintf(\"\\n  in %s, line %d\", name, line))",
+		"\t\t\t}",
+		"\t\t}",
+		"\t\tif !more {",
+		"\t\t\tbreak",
+		"\t\t}",
+		"\t}",
+		"\tif len(tr) <= 1 { // erreur dans le programme principal : pas de pile",
+		"\t\treturn \"\", top",
+		"\t}",
+		"\tif len(tr) > 20 {",
+		"\t\tmid := fmt.Sprintf(\"\\n  ... (%d more calls)\", len(tr)-20)",
+		"\t\ttr = append(append(append([]string{}, tr[:10]...), mid), tr[len(tr)-10:]...)",
+		"\t}",
+		"\treturn strings.Join(tr, \"\"), top",
+		"}",
+		"",
+		"// zoverflow : appel au-delà de zmaxd (l'appelé, qui l'a détecté, n'est",
+		"// pas dans la pile, comme pour l'interpréteur).",
+		"//",
+		"//go:noinline",
+		"func zoverflow() {",
+		"\ttr, line := ztrace(1, 0)",
+		"\tfmt.Fprintln(os.Stderr, fmt.Sprintf(\"line %d: stack overflow (too much recursion)\", line)+tr)",
+		"\tos.Exit(1)",
+		"}",
+		"",
+	} {
+		t.buf.WriteString(l + "\n")
 	}
 }
 

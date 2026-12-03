@@ -797,7 +797,8 @@ func (g *cdyn) topFunction(fn *ast.FunctionDeclaration) {
 	for k := range fn.Parameters {
 		args[k] = fmt.Sprintf("a[%d]", k)
 	}
-	fmt.Fprintf(&g.funcs, "static V zw_%s(ZFunc *self, V *a, int64_t n) { (void)self; (void)n; return zt_%s(%s); }\n\n",
+	// zw_ : la fonction comme valeur ; zr_call l'a déjà entrée dans la pile.
+	fmt.Fprintf(&g.funcs, "static V zw_%s(ZFunc *self, V *a, int64_t n) { (void)self; (void)n; return zu_%s(%s); }\n\n",
 		fn.Name, fn.Name, strings.Join(args, ", "))
 }
 

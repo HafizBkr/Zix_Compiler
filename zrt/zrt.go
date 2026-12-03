@@ -342,6 +342,35 @@ func Try(body func() (int, object.Object)) (ctl int, rv object.Object, msg strin
 	return
 }
 
+// depth : appels de fonctions Zix en cours (programme principal compris,
+// comme la VM). Propre à chaque tâche ; non suivi pendant parallel_map.
+var depth = 1
+
+// Enter ouvre l'appel d'une fonction Zix générée (suivi de « defer Leave() ») :
+// au-delà de interp.MaxCallDepth, une erreur rattrapable plutôt que le
+// débordement fatal de la pile Go. Chemin rapide inlinable.
+func Enter() {
+	if depth >= interp.MaxCallDepth || interp.InParallel() {
+		enterSlow()
+		return
+	}
+	depth++
+}
+
+func enterSlow() {
+	if interp.InParallel() {
+		return
+	}
+	Fail("stack overflow (too much recursion)")
+}
+
+// Leave ferme l'appel ouvert par Enter (aussi quand une erreur le traverse).
+func Leave() {
+	if !interp.InParallel() {
+		depth--
+	}
+}
+
 // Exit termine le programme (builtin exit) après avoir vidé la sortie.
 func Exit(code int) {
 	out.Flush()
@@ -351,28 +380,29 @@ func Exit(code int) {
 // goTrace reconstruit la pile Zix à partir de la pile Go (fonctions z_<nom>
 // générées) ; seule la ligne de l'erreur est connue.
 func goTrace() string {
-	pcs := make([]uintptr, 64)
+	pcs := make([]uintptr, 256)
+	for n := runtime.Callers(0, pcs); n == len(pcs); n = runtime.Callers(0, pcs) {
+		pcs = make([]uintptr, 2*len(pcs)) // pile profonde : tout relever
+	}
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(0, pcs)])
-	var b strings.Builder
-	first := true
+	var lines []string
 	for {
 		f, more := frames.Next()
 		if name, ok := strings.CutPrefix(f.Function, "main.z_"); ok && !strings.Contains(name, ".") {
-			if first {
-				fmt.Fprintf(&b, "  in %s, line %d\n", name, Line)
-				first = false
+			if len(lines) == 0 {
+				lines = append(lines, fmt.Sprintf("  in %s, line %d\n", name, Line))
 			} else {
-				fmt.Fprintf(&b, "  in %s\n", name)
+				lines = append(lines, fmt.Sprintf("  in %s\n", name))
 			}
 		}
 		if !more {
 			break
 		}
 	}
-	if b.Len() == 0 {
+	if len(lines) == 0 {
 		return ""
 	}
-	return b.String() + "  in main\n"
+	return interp.ElideTrace(append(lines, "  in main\n"))
 }
 
 // Run exécute le programme principal : une erreur non rattrapée est affichée
@@ -409,11 +439,11 @@ func callParallel(fn object.Object, args []object.Object) (res object.Object) {
 }
 
 func init() {
-	// La ligne courante est propre à chaque tâche.
+	// La ligne courante et la profondeur d'appel sont propres à chaque tâche.
 	sched.Register(sched.Hook{
-		Save:    func() any { return Line },
-		Restore: func(v any) { Line = v.(int) },
-		Init:    func() { Line = 0 },
+		Save:    func() any { return [2]int{Line, depth} },
+		Restore: func(v any) { st := v.([2]int); Line, depth = st[0], st[1] },
+		Init:    func() { Line, depth = 0, 1 },
 	})
 }
 

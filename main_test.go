@@ -147,7 +147,7 @@ var programs = []string{
 	"examples/mini_lexer.zix", "examples/scripting.zix", "examples/script.zix",
 	"examples/selfhost_calc.zix", "examples/showcase.zix",
 	"examples/stdlib2.zix", "examples/structs.zix", "examples/vm.zix", "examples/methods.zix", "examples/interfaces.zix", "examples/concurrence.zix", "examples/parallele.zix", "examples/stdlib3.zix", "examples/copies.zix", "examples/tableaux_types.zix", "examples/boucles_natives.zix", "examples/emprunts.zix", "examples/affectations.zix", "examples/chaines.zix", "examples/maps_typees.zix", "examples/enums.zix", "examples/option_result.zix", "examples/emprunts_elements.zix", "examples/generiques.zix",
-	"testdata/sort_mixte.zix",
+	"testdata/sort_mixte.zix", "testdata/recursion_profonde.zix",
 }
 
 // TestVMParity : la VM produit exactement la sortie de l'interpréteur.
@@ -406,8 +406,9 @@ func TestCBackendParity(t *testing.T) {
 }
 
 // TestGoTypedParity : programmes traduits par le mode typé du backend Go
-// (divisions, range) : même sortie, même message d'erreur (ligne et pile)
-// et même code de sortie que l'interpréteur.
+// (divisions, range, récursion trop profonde) : même sortie, même message
+// d'erreur (ligne et pile) et même code de sortie que l'interpréteur ; de
+// même pour le binaire C.
 func TestGoTypedParity(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compilation Go : ignoré en mode -short")
@@ -439,7 +440,7 @@ func TestGoTypedParity(t *testing.T) {
 		t.Fatal("aucun programme dans testdata/go_typed")
 	}
 	for _, f := range files {
-		if code, _ := transpile.Generate(load(t, f)); !strings.Contains(code, "func zdiv") && !strings.Contains(code, "zra1") {
+		if code, _ := transpile.Generate(load(t, f)); !strings.Contains(code, "func zdiv") && !strings.Contains(code, "zra1") && !strings.Contains(code, "func zoverflow") {
 			t.Fatalf("%s : le mode typé n'est pas utilisé", f)
 		}
 		o1, e1, c1 := exec3(zix, f)
@@ -450,6 +451,16 @@ func TestGoTypedParity(t *testing.T) {
 		o2, e2, c2 := exec3(exe)
 		if o1 != o2 || e1 != e2 || c1 != c2 {
 			t.Fatalf("%s diffère\n--- interpréteur (%d) ---\n%s%s\n--- Go (%d) ---\n%s%s", f, c1, o1, e1, c2, o2, e2)
+		}
+		// Binaire C (typé ou dynamique) : même sortie, même erreur, même pile.
+		if _, err := exec.LookPath("gcc"); err == nil {
+			cexe := exe + ".c.bin"
+			if _, e, c := exec3(zix, "-build", "-c", f, "-o", cexe); c != 0 {
+				t.Fatalf("%s : -build -c : %s", f, e)
+			}
+			if o3, e3, c3 := exec3(cexe); o1 != o3 || e1 != e3 || c1 != c3 {
+				t.Fatalf("%s diffère\n--- interpréteur (%d) ---\n%s%s\n--- C (%d) ---\n%s%s", f, c1, o1, e1, c3, o3, e3)
+			}
 		}
 	}
 }
