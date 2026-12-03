@@ -22,7 +22,7 @@ dist:
 	mkdir -p dist
 	for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do \
 		os=$${t%/*}; arch=$${t#*/}; ext=; [ $$os = windows ] && ext=.exe; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -ldflags "-X main.Version=$(VERSION)" \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -ldflags "-X main.Version=$(VERSION) -X main.SiteURL=$(SITE_URL)" \
 			-o dist/zix-$$os-$$arch$$ext . || exit 1; \
 	done
 	@ls -l dist

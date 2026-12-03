@@ -44,11 +44,24 @@ if [ -z "$want" ] || [ "$want" != "$got" ]; then
 	exit 1
 fi
 
+# Version déjà installée (mise à jour) : zix X.Y.Z (os/arch, go…) -> X.Y.Z.
+old=
+if [ -x "$DEST/zix" ]; then
+	old=$(ZIX_NO_UPDATE_CHECK=1 "$DEST/zix" -version 2>/dev/null | head -n 1 | cut -d' ' -f2) || old=
+fi
 mkdir -p "$DEST"
 chmod +x "$tmp/zix"
 mv "$tmp/zix" "$DEST/zix"
-v=$("$DEST/zix" -version)
-m "Installé : $DEST/zix ($v)" "Installed: $DEST/zix ($v)"
+new=$(ZIX_NO_UPDATE_CHECK=1 "$DEST/zix" -version | head -n 1 | cut -d' ' -f2)
+if [ -z "$old" ]; then
+	m "Installé : $DEST/zix ($new)" "Installed: $DEST/zix ($new)"
+elif [ "$old" = "$new" ]; then
+	m "Déjà à jour : $DEST/zix ($new)" "Already up to date: $DEST/zix ($new)"
+else
+	m "Mis à jour : $DEST/zix ($old → $new)" "Updated: $DEST/zix ($old → $new)"
+	m "Nouveautés : $BASE/docs/?doc=RELEASE_NOTES" "What's new: $BASE/docs/?doc=RELEASE_NOTES.en"
+fi
+m "Pour les prochaines mises à jour : zix -update" "For future updates: zix -update"
 
 case ":$PATH:" in
 	*":$DEST:"*) ;;

@@ -1157,3 +1157,9 @@ Le grand rapport de test #7, traité en entier, sur tous les moteurs (interprét
 
 - §9 corrigée : les chaînes se copient, un paramètre `ref` renvoyé donne une copie.
 - Documentés : `;` facultatif en fin de ligne, valeurs vraies et fausses dans `if` (faux : `false`, `null`, `0`), `m[k]` (erreur) et `get` (`null`) pour une clé absente, `1.0 / 0.0` (erreur) et `sqrt(-1.0)` (`NaN`), affichage des grands flottants (`1e+20`), redéclarations.
+
+**Mises à jour**
+
+- `zix -update` télécharge la dernière version publiée, vérifie son empreinte SHA-256 et remplace l'exécutable en place (sous Windows aussi, où un `.exe` en cours d'exécution ne peut pas être écrasé), puis affiche le titre des nouveautés et le lien vers les notes de version.
+- `zix -version` dit si une version plus récente est publiée. Zix ne se connecte au site que pour ces deux commandes ; hors ligne, `-version` reste silencieux.
+- Relancer la commande d'installation sur une installation existante affiche « Mis à jour : ancienne → nouvelle » (ou « Déjà à jour ») au lieu de « Installé ».

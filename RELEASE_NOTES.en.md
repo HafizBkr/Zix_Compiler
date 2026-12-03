@@ -65,3 +65,9 @@ The large test report #7, handled in full, on every engine (interpreter, VM, Go,
 
 - §9 fixed: strings are copied, a returned `ref` parameter gives a copy.
 - Documented: `;` optional at the end of a line, true and false values in `if` (false: `false`, `null`, `0`), `m[k]` (error) and `get` (`null`) for a missing key, `1.0 / 0.0` (error) and `sqrt(-1.0)` (`NaN`), printing of large floats (`1e+20`), redeclarations.
+
+**Updates**
+
+- `zix -update` downloads the latest published version, checks its SHA-256 fingerprint and replaces the executable in place (on Windows too, where a running `.exe` cannot be overwritten), then shows the title of what's new and the link to the release notes.
+- `zix -version` tells whether a newer version is published. Zix only contacts the site for these two commands; offline, `-version` stays silent.
+- Running the install command again on an existing installation prints "Updated: old → new" (or "Already up to date") instead of "Installed".

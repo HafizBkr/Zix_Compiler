@@ -74,10 +74,19 @@ func main() {
 	outPath := flag.String("o", "", "output file for -build (default: program name)")
 	doFmt := flag.Bool("fmt", false, "reformat the source and print it, then exit")
 	cpuProfile := flag.String("cpuprofile", "", "write a CPU profile to this file")
-	showVersion := flag.Bool("version", false, "print the zix version and exit")
+	showVersion := flag.Bool("version", false, "print the zix version (and whether a newer one is published), then exit")
+	update := flag.Bool("update", false, "download and install the latest published version of zix")
 	flag.Parse()
 	if *showVersion {
 		fmt.Printf("zix %s (%s/%s, %s)\n", Version, runtime.GOOS, runtime.GOARCH, runtime.Version())
+		reportLatest()
+		return
+	}
+	if *update {
+		if err := selfUpdate(); err != nil {
+			fmt.Fprintf(os.Stderr, "zix -update: %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 	// Options après le fichier (zix -build prog.zix -o prog) : prises en compte

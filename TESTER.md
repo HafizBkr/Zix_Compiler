@@ -27,6 +27,10 @@ zix -version
 zix bonjour.zix
 ```
 
+**Mettre à jour** : `zix -version` dit si une nouvelle version est publiée,
+`zix -update` l'installe (relancer la commande d'installation marche aussi).
+Avant un rapport de bug, mets-toi à jour et donne la sortie de `zix -version`.
+
 Pour les exécutables natifs : **Go 1.23+** (`zix -build`) et **gcc** ou clang
 (`zix -build -c`, Linux et macOS). L'interpréteur et la machine virtuelle n'ont
 besoin de rien.

@@ -977,6 +977,8 @@ Other options:
 | `zix -tokens prog.zix`   | prints the token stream |
 | `zix -ast prog.zix`      | prints the syntax tree |
 | `zix -check prog.zix`    | stops after semantic + ownership analysis |
+| `zix -version`           | zix version, and whether a newer one is published |
+| `zix -update`            | installs the latest published version (SHA-256 fingerprint checked) |
 | `zix -drops prog.zix`    | traces memory releases |
 | `zix -bytecode prog.zix` | prints the VM bytecode |
 | `zix -cpuprofile f.prof prog.zix` | CPU profile (read with `go tool pprof`) |

@@ -990,6 +990,8 @@ Autres options :
 | `zix -tokens prog.zix`   | affiche le flux de tokens |
 | `zix -ast prog.zix`      | affiche l'arbre syntaxique |
 | `zix -check prog.zix`    | s'arrête après l'analyse sémantique + ownership |
+| `zix -version`           | version de zix, et si une version plus récente est publiée |
+| `zix -update`            | installe la dernière version publiée (empreinte SHA-256 vérifiée) |
 | `zix -drops prog.zix`    | trace les libérations de mémoire |
 | `zix -bytecode prog.zix` | affiche le bytecode de la VM |
 | `zix -cpuprofile f.prof prog.zix` | profil CPU (à lire avec `go tool pprof`) |

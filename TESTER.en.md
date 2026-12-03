@@ -27,6 +27,10 @@ zix -version
 zix hello.zix
 ```
 
+**Update**: `zix -version` tells whether a new version is published,
+`zix -update` installs it (running the install command again works too).
+Before a bug report, update and give the output of `zix -version`.
+
 For native executables: **Go 1.23+** (`zix -build`) and **gcc** or clang
 (`zix -build -c`, Linux and macOS). The interpreter and the virtual machine
 need nothing else.
