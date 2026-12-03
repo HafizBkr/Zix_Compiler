@@ -38,6 +38,9 @@
 .news-body ul { margin: 4px 0 8px; padding-left: 20px; }
 .news-body li { margin: 4px 0; }
 .news-body code { font-size: 0.88em; }
+.news-update { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 20px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--accent) 7%, var(--panel)); font-size: 14px; }
+.news-update code { font-size: 0.95em; padding: 3px 8px; }
+.news-update .copy { border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); border-radius: 6px; padding: 3px 10px; font: 500 13px var(--sans); cursor: pointer; }
 .news-foot { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line); }
 .news-foot a { flex: 1; color: var(--accent); font-size: 14px; }
 .news-ok { border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); border-radius: 6px; padding: 7px 16px; font: 500 14px var(--sans); cursor: pointer; }
@@ -87,6 +90,9 @@
 		<button type="button" class="news-x" aria-label="${tr("Fermer", "Close")}">×</button>
 	</div>
 	<div class="news-body"></div>
+	<div class="news-update"><b>${tr("Mettre à jour", "Update")}</b> <code>zix -update</code>
+		<button type="button" class="copy" data-copy="zix -update">${tr("Copier", "Copy")}</button>
+		<span>${tr("(ou relancer la commande d'installation)", "(or run the install command again)")}</span></div>
 	<div class="news-foot">
 		<a href="${base}docs/?doc=${tr("RELEASE_NOTES", "RELEASE_NOTES.en")}">${tr("Toutes les notes de version", "All release notes")}</a>
 		<button type="button" class="news-ok">${tr("Compris", "Got it")}</button>
@@ -121,6 +127,28 @@
 		const asked = /[?&](nouveautes|news)\b/.test(location.search);
 		if (asked || seen() !== n.id) show();
 	}
+
+	// Boutons « Copier » (data-copy="texte") : accueil et fenêtre Nouveautés.
+	document.addEventListener("click", (e) => {
+		const b = e.target.closest && e.target.closest("[data-copy]");
+		if (!b) return;
+		const text = b.getAttribute("data-copy");
+		const done = () => {
+			const label = b.textContent;
+			b.textContent = tr("Copié !", "Copied!");
+			setTimeout(() => { b.textContent = label; }, 1500);
+		};
+		const fallback = () => { // http://, ancien navigateur
+			const ta = document.createElement("textarea");
+			ta.value = text;
+			document.body.appendChild(ta);
+			ta.select();
+			try { document.execCommand("copy"); done(); } catch (_) {}
+			ta.remove();
+		};
+		if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, fallback);
+		else fallback();
+	});
 
 	if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", setup);
 	else setup();
