@@ -1332,12 +1332,17 @@ static int zcmp_str(const void *x, const void *y) { return zstr_cmp(ZS(*(const V
 ZB(sort) {
     (void)self; ARGC(1, ("sort expects 1 argument"));
     if (a[0].t != ZARR) zthrow("sort expects an array");
-    V r = zr_array_shared(ZA(a[0])->len, ZA(a[0])->items);
-    int64_t len = ZA(r)->len;
+    int64_t len = ZA(a[0])->len;
+    V *src = ZA(a[0])->items;
+    /* Tous du type du premier, vérifié avant la copie : un tableau mixte
+     * ferait lire un entier comme une chaîne (ou l'inverse) au comparateur. */
+    if (len > 0 && src[0].t != ZINT && src[0].t != ZSTR) zthrow("sort: array of integers or strings expected");
+    for (int64_t k = 1; k < len; k++)
+        if (src[k].t != src[0].t) zthrow("sort: array of integers or strings expected");
+    V r = zr_array_shared(len, src);
     if (len == 0) return r;
     if (ZA(r)->items[0].t == ZINT) qsort(ZA(r)->items, (size_t)len, sizeof(V), zcmp_int);
-    else if (ZA(r)->items[0].t == ZSTR) qsort(ZA(r)->items, (size_t)len, sizeof(V), zcmp_str);
-    else zthrow("sort: array of integers or strings expected");
+    else qsort(ZA(r)->items, (size_t)len, sizeof(V), zcmp_str);
     return r;
 }
 ZB(repeat) {

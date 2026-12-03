@@ -423,6 +423,20 @@ func TestTryCatch(t *testing.T) {
 	}
 }
 
+// Régression : un tableau mixte donne une erreur rattrapable, pas une panique.
+func TestSortMixedArrayIsCatchable(t *testing.T) {
+	src := `
+		try { print(sort([3, "a", 1.5])); } catch e { print("caught:", e); }
+		try { print(sort(["b", 2])); } catch e { print("caught:", e); }
+		print(sort([3, 1, 2]));
+	`
+	want := "caught: sort: array of integers or strings expected\n" +
+		"caught: sort: array of integers or strings expected\n[1, 2, 3]\n"
+	if got := run(t, src); got != want {
+		t.Errorf("attendu %q, obtenu %q", want, got)
+	}
+}
+
 func TestTryNoError(t *testing.T) {
 	src := `
 		try { print("ok"); } catch e { print("never"); }
