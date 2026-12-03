@@ -1,0 +1,4 @@
+// Syntaxe : chaine formatee non fermee
+var a = 1;
+var s = f"x {a}
+print(2);

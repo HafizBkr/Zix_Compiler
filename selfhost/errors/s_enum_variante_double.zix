@@ -1,0 +1,7 @@
+// Variante d'enum en double
+// Commande : zix v02_enum_double.zix
+// Ce qui devrait se passer : refusé : A déclaré deux fois
+// Résultat chez moi : A{}
+
+enum E { A, B(x int), A }
+print(A);

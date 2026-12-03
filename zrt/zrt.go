@@ -252,6 +252,17 @@ func Call(line int, name string, fn object.Object, args ...object.Object) object
 	return NULL
 }
 
+// CallV : appel d'une valeur calculée (adder(5)(10)), nommé lambda.
+func CallV(line int, fn object.Object, args ...object.Object) object.Object {
+	switch fn.(type) {
+	case *object.NativeFunction, *object.Builtin:
+		return Call(line, "lambda", fn, args...)
+	}
+	L(line)
+	Fail("cannot call a value of type %s", fn.Type())
+	return NULL
+}
+
 // --- bibliothèque standard ---------------------------------------------------
 
 var (

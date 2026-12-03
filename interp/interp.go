@@ -175,6 +175,10 @@ func (i *Interpreter) initBuiltins() {
 		"getenv": {Name: "getenv", Fn: builtinGetenv},
 		"exit":   {Name: "exit", Fn: i.builtinExit},
 		"format": {Name: "format", Fn: builtinFormat},
+		"equal":  {Name: "equal", Fn: builtinEqual},
+		// __call(f, args...) : appel d'une valeur calculée (traité par
+		// evalCall et par chaque moteur ; jamais appelé par cette entrée).
+		"__call": {Name: "__call", Fn: func(...object.Object) object.Object { return newError("__call: internal call") }},
 		// --- JSON ---
 		"json_parse": {Name: "json_parse", Fn: builtinJSONParse},
 		"json_str":   {Name: "json_str", Fn: builtinJSONStr},
@@ -293,25 +297,33 @@ func builtinSlice(args ...object.Object) object.Object {
 	if !ok1 || !ok2 {
 		return newError("slice: start and end must be integers")
 	}
+	// Bornes vérifiées comme t[i] : 0 <= start <= end <= taille.
+	bounds := func(n int) (int, int, object.Object) {
+		a, b := start.Value, end.Value
+		if a < 0 || b > int64(n) || a > b {
+			return 0, 0, newError("slice: bounds [%d:%d] out of range (size %d)", a, b, n)
+		}
+		return int(a), int(b), nil
+	}
 	switch v := args[0].(type) {
 	case *object.String:
 		if v.IsASCII() {
-			a, b := clamp(start.Value, len(v.Value)), clamp(end.Value, len(v.Value))
-			if a > b {
-				a = b
+			a, b, err := bounds(len(v.Value))
+			if err != nil {
+				return err
 			}
 			return &object.String{Value: v.Value[a:b]}
 		}
 		r := v.Runes()
-		a, b := clamp(start.Value, len(r)), clamp(end.Value, len(r))
-		if a > b {
-			a = b
+		a, b, err := bounds(len(r))
+		if err != nil {
+			return err
 		}
 		return &object.String{Value: string(r[a:b])}
 	case *object.Array:
-		a, b := clamp(start.Value, len(v.Elements)), clamp(end.Value, len(v.Elements))
-		if a > b {
-			a = b
+		a, b, err := bounds(len(v.Elements))
+		if err != nil {
+			return err
 		}
 		out := make([]object.Object, b-a)
 		copy(out, v.Elements[a:b])
@@ -319,16 +331,6 @@ func builtinSlice(args ...object.Object) object.Object {
 	default:
 		return newError("slice does not accept %s", v.Type())
 	}
-}
-
-func clamp(i int64, n int) int {
-	if i < 0 {
-		return 0
-	}
-	if i > int64(n) {
-		return n
-	}
-	return int(i)
 }
 
 // --- Maps -----------------------------------------------------------------
@@ -630,28 +632,86 @@ func builtinAbs(args ...object.Object) object.Object {
 	return newError("abs expects a number, got %s", args[0].Type())
 }
 
-// builtinMinMax fabrique min/max (variadiques, au moins 1 argument entier).
+// builtinMinMax fabrique min/max : variadiques, au moins 1 nombre (int et
+// float mêlés) ; renvoie l'argument choisi tel quel (le premier en cas
+// d'égalité). NaN compte comme plus grand que tout.
 func builtinMinMax(name string, isMin bool) func(...object.Object) object.Object {
 	return func(args ...object.Object) object.Object {
 		if len(args) == 0 {
 			return newError("%s expects at least 1 argument", name)
 		}
-		best, ok := args[0].(*object.Integer)
-		if !ok {
-			return newError("%s expects integers", name)
+		for _, a := range args {
+			if !isNumeric(a) {
+				return newError("%s expects numbers, got %s", name, a.Type())
+			}
 		}
-		res := best.Value
+		best := args[0]
 		for _, a := range args[1:] {
-			n, ok := a.(*object.Integer)
-			if !ok {
-				return newError("%s expects integers", name)
-			}
-			if (isMin && n.Value < res) || (!isMin && n.Value > res) {
-				res = n.Value
+			c := numCompare(a, best)
+			if (isMin && c < 0) || (!isMin && c > 0) {
+				best = a
 			}
 		}
-		return makeInt(res)
+		return best
 	}
+}
+
+// numCompare compare deux nombres (int ou float) par valeur : -1, 0 ou 1.
+// NaN est plus grand que tout nombre, et égal à NaN.
+func numCompare(a, b object.Object) int {
+	if x, ok := a.(*object.Integer); ok {
+		if y, ok := b.(*object.Integer); ok {
+			switch {
+			case x.Value < y.Value:
+				return -1
+			case x.Value > y.Value:
+				return 1
+			}
+			return 0
+		}
+	}
+	fa, fb := toFloat(a), toFloat(b)
+	an, bn := math.IsNaN(fa), math.IsNaN(fb)
+	switch {
+	case an && bn:
+		return 0
+	case an:
+		return 1
+	case bn:
+		return -1
+	case fa < fb:
+		return -1
+	case fa > fb:
+		return 1
+	}
+	return 0
+}
+
+// sortCompare : ordre total des nombres pour sort (identique à zsort_num du
+// runtime C) : par valeur, puis, à valeur égale, un int avant un float et
+// -0.0 avant 0.0. Le résultat ne dépend donc pas de l'algorithme de tri.
+func sortCompare(a, b object.Object) int {
+	if c := numCompare(a, b); c != 0 {
+		return c
+	}
+	_, ai := a.(*object.Integer)
+	_, bi := b.(*object.Integer)
+	switch {
+	case ai && !bi:
+		return -1
+	case !ai && bi:
+		return 1
+	case ai:
+		return 0
+	}
+	sa, sb := math.Signbit(toFloat(a)), math.Signbit(toFloat(b))
+	switch {
+	case sa && !sb:
+		return -1
+	case !sa && sb:
+		return 1
+	}
+	return 0
 }
 
 // builtinRange : range(n) -> [0..n-1] ; range(a, b) -> [a..b-1].
@@ -704,7 +764,8 @@ func builtinReverse(args ...object.Object) object.Object {
 	}
 }
 
-// builtinSort trie un tableau d'entiers ou de chaînes (nouveau tableau).
+// builtinSort trie un tableau de nombres (int et float mêlés) ou de chaînes
+// (nouveau tableau).
 func builtinSort(args ...object.Object) object.Object {
 	if len(args) != 1 {
 		return newError("sort expects 1 argument")
@@ -718,24 +779,21 @@ func builtinSort(args ...object.Object) object.Object {
 	if len(out) == 0 {
 		return &object.Array{Elements: out}
 	}
-	// Tous les éléments doivent avoir le type du premier : un tableau mixte
-	// ferait paniquer les assertions de type du comparateur.
-	for _, el := range out[1:] {
-		if el.Type() != out[0].Type() {
-			return newError("sort: array of integers or strings expected")
+	// Que des nombres, ou que des chaînes : un tableau mixte ferait paniquer
+	// les assertions de type du comparateur.
+	_, strs := out[0].(*object.String)
+	for _, el := range out {
+		_, s := el.(*object.String)
+		if s != strs || (!s && !isNumeric(el)) {
+			return newError("sort: array of numbers or strings expected")
 		}
 	}
-	switch out[0].(type) {
-	case *object.Integer:
-		sort.Slice(out, func(a, b int) bool {
-			return out[a].(*object.Integer).Value < out[b].(*object.Integer).Value
-		})
-	case *object.String:
+	if strs {
 		sort.Slice(out, func(a, b int) bool {
 			return out[a].(*object.String).Value < out[b].(*object.String).Value
 		})
-	default:
-		return newError("sort: array of integers or strings expected")
+	} else {
+		sort.Slice(out, func(a, b int) bool { return sortCompare(out[a], out[b]) < 0 })
 	}
 	return &object.Array{Elements: out}
 }
@@ -773,6 +831,9 @@ func builtinChr(args ...object.Object) object.Object {
 	n, ok := args[0].(*object.Integer)
 	if !ok {
 		return newError("chr expects an integer")
+	}
+	if n.Value < 0 || n.Value > 0x10FFFF || (n.Value >= 0xD800 && n.Value <= 0xDFFF) {
+		return newError("chr: invalid code point %d", n.Value)
 	}
 	return &object.String{Value: string(rune(n.Value))}
 }
@@ -895,6 +956,9 @@ func builtinFormat(args ...object.Object) object.Object {
 	tmpl, ok := args[0].(*object.String)
 	if !ok {
 		return newError("format: first argument must be a string")
+	}
+	if holes := strings.Count(tmpl.Value, "{}"); holes != len(args)-1 {
+		return newError("format: %d placeholder(s) {} but %d argument(s)", holes, len(args)-1)
 	}
 	var b strings.Builder
 	rest := args[1:]
@@ -2839,6 +2903,9 @@ func (i *Interpreter) evalCall(n *ast.CallExpression, env *object.Environment) o
 		return out
 	}
 
+	if n.Callee == "__call" { // appel d'une valeur calculée : adder(5)(10)
+		return i.evalValueCall(n, env)
+	}
 	// Sinon : builtin (print, len, push, map, …).
 	if b, ok := i.builtins[n.Callee]; ok {
 		args, err := i.evalExpressions(n.Arguments, env)
@@ -2849,6 +2916,46 @@ func (i *Interpreter) evalCall(n *ast.CallExpression, env *object.Environment) o
 	}
 
 	return newError("undefined function: %s", n.Callee)
+}
+
+// evalValueCall : __call(f, args...) appelle la valeur f (une fonction
+// renvoyée, un élément de tableau...) ; dans la pile, l'appel s'appelle lambda.
+func (i *Interpreter) evalValueCall(n *ast.CallExpression, env *object.Environment) object.Object {
+	args, err := i.evalExpressions(n.Arguments, env)
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return newError("__call expects a function")
+	}
+	switch fn := args[0].(type) {
+	case *object.Builtin:
+		return fn.Fn(args[1:]...)
+	case *object.Function:
+		if len(args)-1 != len(fn.Parameters) {
+			return newError("lambda expects %d argument(s), got %d", len(fn.Parameters), len(args)-1)
+		}
+		if len(callStack)+1 >= MaxCallDepth && parallelDepth.Load() == 0 {
+			return newError("stack overflow (too much recursion)")
+		}
+		local := object.NewEnclosed(fn.Env)
+		for k, p := range fn.Parameters {
+			local.Set(p, args[k+1])
+		}
+		tracked := parallelDepth.Load() == 0
+		if tracked {
+			callStack = append(callStack, callFrame{name: "lambda", line: n.Line})
+		}
+		result := i.execScope(fn.Body.Statements, local)
+		if tracked {
+			callStack = callStack[:len(callStack)-1]
+		}
+		if rv, ok := result.(*object.ReturnValue); ok {
+			return rv.Value
+		}
+		return result
+	}
+	return newError("cannot call a value of type %s", args[0].Type())
 }
 
 func (i *Interpreter) evalPrefix(op string, right object.Object) object.Object {
@@ -2910,8 +3017,79 @@ func evalFloatInfix(op string, l, r float64) object.Object {
 	}
 }
 
+// builtinEqual : égalité de contenu (tableaux, maps et structs comparés
+// élément par élément), alors que == compare l'identité de ces valeurs.
+func builtinEqual(args ...object.Object) object.Object {
+	if len(args) != 2 {
+		return newError("equal expects 2 arguments, got %d", len(args))
+	}
+	return boolToObj(deepEqual(args[0], args[1]))
+}
+
+func deepEqual(a, b object.Object) bool {
+	if r, ok := a.(*object.Reference); ok {
+		a = r.Deref()
+	}
+	if r, ok := b.(*object.Reference); ok {
+		b = r.Deref()
+	}
+	switch x := a.(type) {
+	case *object.Array:
+		y, ok := b.(*object.Array)
+		if !ok || len(x.Elements) != len(y.Elements) {
+			return false
+		}
+		for k := range x.Elements {
+			if !deepEqual(x.Elements[k], y.Elements[k]) {
+				return false
+			}
+		}
+		return true
+	case *object.Map:
+		y, ok := b.(*object.Map)
+		if !ok || len(x.Pairs) != len(y.Pairs) {
+			return false
+		}
+		for k := range x.Pairs {
+			yv, ok := y.Pairs[k]
+			if !ok || !deepEqual(x.Pairs[k], yv) {
+				return false
+			}
+		}
+		return true
+	case *object.Struct:
+		y, ok := b.(*object.Struct)
+		if !ok || x.TypeName != y.TypeName || len(x.FieldNames) != len(y.FieldNames) {
+			return false
+		}
+		for _, f := range x.FieldNames {
+			if !deepEqual(x.Fields[f], y.Fields[f]) {
+				return false
+			}
+		}
+		return true
+	}
+	switch b.(type) {
+	case *object.Array, *object.Map, *object.Struct:
+		return false
+	}
+	if isNumeric(a) && isNumeric(b) {
+		return numCompare(a, b) == 0 && !math.IsNaN(toFloat(a))
+	}
+	if x, ok := a.(*object.String); ok {
+		y, ok := b.(*object.String)
+		return ok && x.Value == y.Value
+	}
+	return a == b
+}
+
 func (i *Interpreter) evalInfix(op string, left, right object.Object) object.Object {
 	switch {
+	case op == "+" && left.Type() == object.ArrayType && right.Type() == object.ArrayType:
+		// Concaténation : un nouveau tableau (les opérandes ne changent pas).
+		l, r := left.(*object.Array).Elements, right.(*object.Array).Elements
+		out := make([]object.Object, 0, len(l)+len(r))
+		return &object.Array{Elements: append(append(out, l...), r...)}
 	case left.Type() == object.IntegerType && right.Type() == object.IntegerType:
 		return evalIntegerInfix(op, left.(*object.Integer), right.(*object.Integer))
 	case isNumeric(left) && isNumeric(right):

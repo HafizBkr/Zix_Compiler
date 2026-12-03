@@ -430,8 +430,8 @@ func TestSortMixedArrayIsCatchable(t *testing.T) {
 		try { print(sort(["b", 2])); } catch e { print("caught:", e); }
 		print(sort([3, 1, 2]));
 	`
-	want := "caught: sort: array of integers or strings expected\n" +
-		"caught: sort: array of integers or strings expected\n[1, 2, 3]\n"
+	want := "caught: sort: array of numbers or strings expected\n" +
+		"caught: sort: array of numbers or strings expected\n[1, 2, 3]\n"
 	if got := run(t, src); got != want {
 		t.Errorf("attendu %q, obtenu %q", want, got)
 	}

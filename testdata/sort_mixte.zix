@@ -1,9 +1,11 @@
-// Régression : sort sur un tableau mixte lève une erreur Zix rattrapable
-// (et ne fait pas paniquer le runtime ni lire un entier comme une chaîne en C).
+// Régression : sort sur un tableau mixte (nombres et chaînes) lève une erreur
+// Zix rattrapable (et ne fait pas paniquer le runtime ni lire un entier comme
+// une chaîne en C) ; ints et floats se trient ensemble.
 try { print(sort([3, "a", 1.5])); } catch e { print("attrapé :", e); }
 try { print(sort(["b", 2])); } catch e { print("attrapé :", e); }
 try { print(sort([1.5, 0.5])); } catch e { print("attrapé :", e); }
 print(sort([3, 1, 2]));
+print(sort([3.5, -1, 2, 2.0, -0.0, 0]));
 print(sort(["b", "a", "c"]));
 print(sort([]));
 print("fin");

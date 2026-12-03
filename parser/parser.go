@@ -170,6 +170,10 @@ func (p *Parser) peekPrecedence() int {
 
 // ParseProgram lit toutes les instructions jusqu'à EOF.
 func (p *Parser) ParseProgram() *ast.Program {
+	if msg := lexer.CheckSource(p.lex.Source()); msg != "" {
+		p.errorf("%s", msg)
+		return &ast.Program{}
+	}
 	p.maybePrelude()
 	p.RegisterDecls(ScanDecls(p.lex.Source())) // match avant la déclaration de l'enum
 	prog := &ast.Program{}
@@ -466,6 +470,11 @@ func (p *Parser) parseStatement() ast.Statement {
 		return p.parseStructDeclaration()
 	case token.ENUM:
 		return p.parseEnumDeclaration()
+	case token.LBRACE:
+		// Bloc nu { ... } : une portée, écrite if true { ... } (même arbre dans
+		// zix.zix, donc même exécution sur tous les moteurs).
+		block := p.parseBlockBody(&ast.BlockStatement{})
+		return &ast.IfStatement{Condition: &ast.BooleanLiteral{Value: true}, Consequence: block}
 	case token.IDENT:
 		if p.cur.Literal == "interface" && p.peekIs(token.IDENT) {
 			p.parseInterface()
@@ -476,10 +485,11 @@ func (p *Parser) parseStatement() ast.Statement {
 		}
 		return p.parseExpressionStatement()
 	case token.IMPORT:
+		line := p.cur.Pos.Line
 		if !p.expectPeek(token.STRING) {
 			return nil
 		}
-		stmt := &ast.ImportStatement{Path: p.cur.Literal}
+		stmt := &ast.ImportStatement{Path: p.cur.Literal, Line: line}
 		if p.peekIs(token.IDENT) && p.peek.Literal == "as" { // import "x" as m
 			p.next()
 			if !p.expectPeek(token.IDENT) {
@@ -531,6 +541,12 @@ func (p *Parser) parseEnumDeclaration() ast.Statement {
 			return nil
 		}
 		v := variant{name: p.field(p.cur.Literal)}
+		for _, w := range vs {
+			if w.name == v.name {
+				p.errorf("line %d: %s is already declared in enum %s", p.cur.Pos.Line, v.name, decl.Name)
+				return nil
+			}
+		}
 		if p.peekIs(token.LPAREN) {
 			p.next()
 			v.data = true
@@ -1045,13 +1061,14 @@ func (p *Parser) parseBlock() *ast.BlockStatement {
 
 // parseBlockBody : instructions jusqu'à « } » (cur == '{' à l'entrée).
 func (p *Parser) parseBlockBody(block *ast.BlockStatement) *ast.BlockStatement {
+	open := p.cur.Pos.Line
 	p.next()
 	for !p.curIs(token.RBRACE) && !p.curIs(token.EOF) {
 		block.Statements = append(block.Statements, p.parseStatements()...)
 		p.next()
 	}
 	if !p.curIs(token.RBRACE) {
-		p.errorf("line %d: expected '}' at end of block", p.cur.Pos.Line)
+		p.errorf("line %d: expected '}' at end of block (opened on line %d)", p.cur.Pos.Line, open)
 	}
 	return block
 }
@@ -1275,6 +1292,9 @@ func (p *Parser) parseFunctionDeclaration() ast.Statement {
 		return nil
 	}
 	fn.Parameters = p.parseParameters()
+	if len(cons) > 0 {
+		fn.Constraints = cons
+	}
 	if recv != nil {
 		name := fn.Name
 		if p.methods == nil {
@@ -1659,9 +1679,11 @@ func (p *Parser) parseBorrow() ast.Expression {
 		p.next()
 		mutable = true
 	}
-	if !p.expectPeek(token.IDENT) {
+	if !p.peekIs(token.IDENT) {
+		p.errorf("line %d: only a variable, an element or a field can be borrowed (found '%s')", p.peek.Pos.Line, p.peek.Literal)
 		return nil
 	}
+	p.next()
 	if !p.peekIs(token.LBRACKET) && !p.peekIs(token.DOT) {
 		return &ast.BorrowExpression{Mutable: mutable, Name: p.cur.Literal, Line: line}
 	}
@@ -1840,8 +1862,12 @@ func (p *Parser) parseArrayLiteral() ast.Expression {
 	return arr
 }
 
-// parseCall traite `callee(args...)`. On n'autorise que l'appel d'un
-// identifiant simple (pas d'expression-fonction) pour garder la grammaire nette.
+// parseCall traite `callee(args...)`. L'appel du résultat d'une expression
+// (adder(5)(10), t[0](x)) devient __call(valeur, args...) : un builtin dont la
+// valeur appelée est un argument ordinaire pour toutes les analyses.
+// CallValue : builtin caché de l'appel d'une valeur calculée.
+const CallValue = "__call"
+
 func (p *Parser) parseCall(left ast.Expression) ast.Expression {
 	// Appel de méthode : `x.f(a, b)` est l'appel `f(x, a, b)` (syntaxe d'appel
 	// uniforme) ; marche avec les fonctions de l'utilisateur et les builtins.
@@ -1852,8 +1878,12 @@ func (p *Parser) parseCall(left ast.Expression) ast.Expression {
 	}
 	ident, ok := left.(*ast.Identifier)
 	if !ok {
-		p.errorf("line %d: only a function name can be called", p.cur.Pos.Line)
-		return nil
+		if left == nil {
+			return nil
+		}
+		call := &ast.CallExpression{Callee: CallValue, Line: p.cur.Pos.Line}
+		call.Arguments = append([]ast.Expression{left}, p.parseExpressionList(token.RPAREN)...)
+		return call
 	}
 	call := &ast.CallExpression{Callee: ident.Name, Line: ident.Line}
 	call.Arguments = p.parseExpressionList(token.RPAREN)

@@ -52,6 +52,7 @@ func param_type(t) {
 // =====================================================================
 var TC_ERR = [];
 var TC_SC = [];                    // pile de portées : nom -> [type, arité]
+var TC_DECL = [];                  // ... et noms déclarés par var / func dans chacune
 var TC_IN_FUNC = false;
 var TC_FN_NAME = "";               // fonction en cours (vérification des return)
 var TC_FN_RET = param_type("");    // ... et son type de retour déclaré ("unknown")
@@ -70,7 +71,7 @@ var b_arity = ["print", -1, "len", 1, "push", 2, "slice", 3, "map", 0, "put", 3,
     "ceil", 1, "round", 1, "pow", 2, "random", 0, "random_int", 1, "now", 0,
     "getenv", 1, "exit", -1, "format", -1, "json_parse", 1, "json_str", 1,
     "exists", 1, "list_dir", 1, "match", 2, "find_all", 2, "http_get", 1,
-    "type_of", 1, "type_name", 1, "select", 1, "parallel_map", 2, "clone", 1, "try_int", 1, "try_float", 1, "spawn", -1, "channel", -1, "send", 2, "recv", 1, "close", 1, "yield", 0, "starts_with", 2, "ends_with", 2, "is_dir", 1, "matches", 2, "json_pretty", 1, "raise", 1, "exec", 1, "date", 1, "sleep", 1,
+    "type_of", 1, "type_name", 1, "select", 1, "parallel_map", 2, "clone", 1, "try_int", 1, "try_float", 1, "spawn", -1, "channel", -1, "send", 2, "recv", 1, "close", 1, "yield", 0, "starts_with", 2, "ends_with", 2, "is_dir", 1, "matches", 2, "json_pretty", 1, "raise", 1, "exec", 1, "date", 1, "sleep", 1, "equal", 2, "__call", -1,
     "path_join", 2, "path_base", 1, "path_dir", 1, "path_ext", 1,
     "mkdir", 1, "remove", 1, "date_format", 2, "parse_flags", 1];
 var bi = 0;
@@ -101,8 +102,26 @@ func tc_unused_push(e) {
     }
     tc_err("result of push is unused (assign the result)");
 }
-func tc_push() { TC_SC = push(TC_SC, map()); }
-func tc_pop() { TC_SC = slice(TC_SC, 0, len(TC_SC) - 1); }
+func tc_push() {
+    TC_SC = push(TC_SC, map());
+    TC_DECL = push(TC_DECL, map());
+}
+func tc_pop() {
+    TC_SC = slice(TC_SC, 0, len(TC_SC) - 1);
+    TC_DECL = slice(TC_DECL, 0, len(TC_DECL) - 1);
+}
+// Déclaration (var, func) dans la portée courante ; false si le nom y est déjà
+// déclaré (Scope.Declare).
+func contains_str(list, s) bool {
+    for x in list { if x == s { return true; } }
+    return false;
+}
+func tc_declare(name) bool {
+    var top = TC_DECL[len(TC_DECL) - 1];
+    if has(top, name) { return false; }
+    top[name] = true;
+    return true;
+}
 func tc_define(name, t, arity) {
     var top = TC_SC[len(TC_SC) - 1];
     top[name] = [t, arity];
@@ -122,7 +141,9 @@ func tc_define_func(name, fnode) {
     var params = [];
     for t in sig[0] { params = push(params, decl_type(fnode, t)); }
     var top = TC_SC[len(TC_SC) - 1];
-    top[name] = ["func", nn[fnode], decl_type(fnode, sig[3]), params];
+    var cons = map();
+    if has(FN_CONS, str(fnode)) { cons = FN_CONS[str(fnode)]; }
+    top[name] = ["func", nn[fnode], decl_type(fnode, sig[3]), params, cons];
 }
 // Type déclaré ; un paramètre de type T devient "type:T".
 func decl_type(fnode, t) {
@@ -346,7 +367,7 @@ var br_list = ["len", "int", "str", "string", "int", "int", "float", "float", "u
     "sqrt", "float", "pow", "float", "random", "float", "split", "array", "keys", "array",
     "range", "array", "sort", "array", "push", "array", "read_lines", "array", "find_all", "array",
     "list_dir", "array", "cli_args", "array", "type_of", "string", "type_name", "string", "parallel_map", "array",
-    "starts_with", "bool", "ends_with", "bool", "is_dir", "bool", "matches", "bool", "json_pretty", "string"];
+    "starts_with", "bool", "ends_with", "bool", "is_dir", "bool", "matches", "bool", "json_pretty", "string", "equal", "bool"];
 var bri = 0;
 while bri < len(br_list) {
     BRESULT[br_list[bri]] = br_list[bri + 1];
@@ -364,6 +385,7 @@ func tc_check(stmts) bool {
     tc_push();
     var top = flatten(stmts);
     var declared_fn = map();
+    var declared_struct = map();
     for st in top {                    // pré-passe : appels avant définition
         var k = nk[st];
         if k == 29 {
@@ -372,9 +394,17 @@ func tc_check(stmts) bool {
                 tc_err("function " + ns[st] + " is already declared");
             }
             declared_fn[ns[st]] = true;
+            tc_declare(ns[st]);
             tc_define_func(ns[st], na[st]);
         }
-        else if k == 30 { tc_register_struct(st); }
+        else if k == 30 {
+            if has(declared_struct, ns[st]) {
+                TC_LINE = nl[st];
+                tc_err("struct " + ns[st] + " is already declared");
+            }
+            declared_struct[ns[st]] = true;
+            tc_register_struct(st);
+        }
         else if k == 31 { tc_register_enum(st); }
     }
     for st in top { tc_stmt(st); }
@@ -474,6 +504,8 @@ func tc_stmt(st) {
     if sline > 0 { TC_LINE = sline; }
     switch nk[st] {
         case 20 {
+            if !tc_declare(ns[st]) { tc_err(ns[st] + " is already declared"); }
+            if nk[na[st]] == 13 { tc_define(ns[st], "func", 0); }   // lambda récursive
             var t = tc_expr(na[st]);
             var want = nv[st];
             if type_of(want) == "string" && want != "" {
@@ -552,6 +584,10 @@ func tc_stmt(st) {
         case 28 { if TC_LOOP == 0 { tc_err("'continue' outside a loop"); } }
         case 29 {
             var fnode = na[st];
+            if len(TC_SC) > 1 && !tc_declare(ns[st]) {
+                TC_LINE = nl[st];
+                tc_err(ns[st] + " is already declared");
+            }
             tc_define_func(ns[st], fnode);         // récursion
             TC_LINE = nl[st];
             check_type_args(nv[fnode][3]);         // Pile[int] : bon nombre d'arguments
@@ -571,6 +607,10 @@ func tc_stmt(st) {
         }
         case 26 {
             var itt = tc_expr(na[st]);
+            if itt == "int" || itt == "float" || itt == "bool" {
+                TC_LINE = sline;
+                tc_err("for: " + itt + " is not iterable (array or string expected)");
+            }
             TC_LOOP = TC_LOOP + 1;
             tc_push();
             var lvt = elem_type(itt);
@@ -669,6 +709,14 @@ func tc_expr(e) {
                 return "string";
             }
             var tt = tc_expr(tn);
+            if type_of(tt) == "string" {
+                var fbase = split_type(tt)[0];
+                if has(TC_STRUCTS, fbase) && !contains_str(TC_STRUCTS[fbase], ns[e]) {
+                    TC_LINE = nl[e];
+                    tc_err("unknown field '" + ns[e] + "' for struct " + fbase);
+                    return "unknown";
+                }
+            }
             return field_type(tt, ns[e]);
         }
     }
@@ -688,6 +736,10 @@ func tc_infix(e, op) {
             return "unknown";
         }
         return "string";
+    }
+    if op == "+" && (lt == "array" || elem_type(lt) != "") && (rt == "array" || elem_type(rt) != "") {
+        if lt == rt { return lt; }        // array[T] + array[T] garde T
+        return "array";
     }
     if lt != "unknown" && rt != "unknown" {
         if !is_numeric(lt) || !is_numeric(rt) {
@@ -772,6 +824,9 @@ func tc_call(e) {
     var k = 0;
     while k < len(sym[3]) {
         var pt = sym[3][k];
+        if type_param(pt) && k < argc && has(sym[4], slice(pt, 5, len(pt))) && scalar_type(arg_types[k]) {
+            tc_err(arg_types[k] + " does not implement " + sym[4][slice(pt, 5, len(pt))]);
+        }
         if type_param(pt) && k < argc && scalar_type(arg_types[k]) {
             if has(bound, pt) && bound[pt] != arg_types[k] {
                 tc_err(format("{}: {} cannot be both {} and {}", name, slice(pt, 5, len(pt)), bound[pt], arg_types[k]));
@@ -1194,7 +1249,14 @@ func oc_check(stmts) bool {
         for st in top { if nk[st] == 29 { fds = push(fds, st); } }
         infer_borrows(clone(fds));
         OC_FNREADS = map();
-        for fd in fds { cap_stmts(nx[nb[na[fd]]], OC_FNREADS); }
+        for fd in fds {
+            // un paramètre masque la globale de même nom
+            var fnames = map();
+            cap_stmts(nx[nb[na[fd]]], fnames);
+            var fparams = map();
+            for pn in nx[na[fd]] { fparams[pn] = true; }
+            for kn in keys(fnames) { if !has(fparams, kn) { OC_FNREADS[kn] = true; } }
+        }
     }
     if STRICT {
         var main_stmts = [];
@@ -1935,6 +1997,11 @@ func oc_call(e) {
     var i = 0;
     while i < len(args) {
         var a2 = args[i];
+        if name == "__call" && i == 0 {          // adder(5)(10) : la valeur appelée est lue
+            oc_read(a2);
+            i = i + 1;
+            continue;
+        }
         if STRICT && nc[e] == 1 && i == 0 {
             // x.m(...) : le récepteur est emprunté si la méthode le prend par ref
             var rm = receiver_mode(name);

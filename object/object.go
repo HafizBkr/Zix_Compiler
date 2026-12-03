@@ -11,22 +11,23 @@ import (
 	"hafizbkrcompiler/ast"
 )
 
-// Type catégorise une valeur d'exécution.
+// Type catégorise une valeur d'exécution. Les noms visibles (messages
+// d'erreur) sont ceux du langage et du vérificateur : int, array, func…
 type Type string
 
 const (
-	IntegerType   Type = "INTEGER"
-	FloatType     Type = "FLOAT"
-	StringType    Type = "STRING"
-	BooleanType   Type = "BOOLEAN"
-	ArrayType     Type = "ARRAY"
-	NullType      Type = "NULL"
+	IntegerType   Type = "int"
+	FloatType     Type = "float"
+	StringType    Type = "string"
+	BooleanType   Type = "bool"
+	ArrayType     Type = "array"
+	NullType      Type = "null"
 	ReturnType    Type = "RETURN_VALUE"
-	FunctionType  Type = "FUNCTION"
-	BuiltinType   Type = "BUILTIN"
-	ReferenceType Type = "REFERENCE"
-	StructType    Type = "STRUCT"
-	MapType       Type = "MAP"
+	FunctionType  Type = "func"
+	BuiltinType   Type = "func"
+	ReferenceType Type = "ref"
+	StructType    Type = "struct"
+	MapType       Type = "map"
 	ErrorType     Type = "ERROR"
 )
 
@@ -324,7 +325,7 @@ func (f *NativeFunction) Inspect() string {
 // modifient) la même variable, comme dans l'interpréteur.
 type Cell struct{ Value Object }
 
-func (*Cell) Type() Type        { return "CELL" }
+func (*Cell) Type() Type        { return "cell" }
 func (c *Cell) Inspect() string { return c.Value.Inspect() }
 
 // Closure : une fonction compilée + les cellules des variables qu'elle capture.
@@ -343,7 +344,7 @@ type Pointer struct {
 	Mutable bool // emprunt `ref mut` (écriture permise)
 }
 
-func (*Pointer) Type() Type { return "POINTER" }
+func (*Pointer) Type() Type { return "pointer" }
 func (p *Pointer) Inspect() string {
 	if p.Elem != nil {
 		return (*p.Elem).Inspect()

@@ -151,12 +151,13 @@ func (*NullLiteral) expressionNode() {}
 func (*NullLiteral) String() string  { return "null" }
 
 type FunctionDeclaration struct {
-	Line       int // ligne du mot-clé func
-	Name       string
-	TypeParams []string // paramètres de type [T, U] (effacés à l'exécution)
-	Parameters []*Param
-	ReturnType string
-	Body       *BlockStatement
+	Line        int // ligne du mot-clé func
+	Name        string
+	TypeParams  []string          // paramètres de type [T, U] (effacés à l'exécution)
+	Constraints map[string]string // paramètre de type -> interface ([T Forme])
+	Parameters  []*Param
+	ReturnType  string
+	Body        *BlockStatement
 }
 
 func (*FunctionDeclaration) statementNode() {}
@@ -176,6 +177,7 @@ func (f *FunctionDeclaration) String() string {
 type ImportStatement struct {
 	Path  string
 	Alias string // `import "x.zix" as m;` : noms du module accessibles par m.nom
+	Line  int
 }
 
 func (*ImportStatement) statementNode() {}

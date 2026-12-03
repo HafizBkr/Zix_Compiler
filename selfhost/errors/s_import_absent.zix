@@ -1,0 +1,7 @@
+// Import d'un fichier qui n'existe pas
+// Commande : zix m04_import_manquant.zix
+// Ce qui devrait se passer : message avec le numéro de ligne de l'import
+// Résultat chez moi : Syntax errors: / - cannot read nexistepas.zix: open nexistepas.zix: no such file or directory
+
+import "nexistepas.zix";
+print(1);

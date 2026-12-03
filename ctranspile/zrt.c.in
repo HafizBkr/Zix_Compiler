@@ -650,11 +650,11 @@ static V zr_iter_array(V v) {
 /* ------------------------------------------------------------ types et affichage */
 static const char *ztype(V v) {
     switch (v.t) {
-    case ZNULL: return "NULL"; case ZBOOL: return "BOOLEAN"; case ZINT: return "INTEGER";
-    case ZFLOAT: return "FLOAT"; case ZSTR: return "STRING"; case ZARR: return "ARRAY";
-    case ZMAP: return "MAP"; case ZSTRUCT: return "STRUCT"; case ZPTR: return "POINTER";
-    case ZCELL: return "CELL"; case ZCHAN: return "CHANNEL";
-    case ZFUNC: return ((ZFunc *)v.u.p)->builtin ? "BUILTIN" : "FUNCTION";
+    case ZNULL: return "null"; case ZBOOL: return "bool"; case ZINT: return "int";
+    case ZFLOAT: return "float"; case ZSTR: return "string"; case ZARR: return "array";
+    case ZMAP: return "map"; case ZSTRUCT: return "struct"; case ZPTR: return "pointer";
+    case ZCELL: return "cell"; case ZCHAN: return "chan";
+    case ZFUNC: return "func";
     }
     return "?";
 }
@@ -723,6 +723,13 @@ static int zstr_cmp(ZStr *a, ZStr *b) {
     return a->len < b->len ? -1 : a->len > b->len ? 1 : 0;
 }
 static V zinfix(const char *op, V l, V r) {
+    if (op[0] == '+' && l.t == ZARR && r.t == ZARR) {   /* concaténation : nouveau tableau */
+        int64_t nl = ZA(l)->len, nr = ZA(r)->len;
+        V c = zr_arr(nl + nr);
+        for (int64_t k = 0; k < nl; k++) ZA(c)->items[k] = zr_own(ZA(l)->items[k]);
+        for (int64_t k = 0; k < nr; k++) ZA(c)->items[nl + k] = zr_own(ZA(r)->items[k]);
+        return c;
+    }
     if (l.t == ZINT && r.t == ZINT) {
         int64_t a = l.u.i, b = r.u.i;
         switch (op[0]) {
@@ -991,6 +998,11 @@ static V zr_call(const char *name, V f, int64_t argc, V *args) {
     zstk_n--;
     return r;
 }
+/* zr_callv : appel d'une valeur calculée (adder(5)(10)), nommé lambda. */
+static V zr_callv(V f, int64_t argc, V *args) {
+    if (f.t != ZFUNC) zthrow("cannot call a value of type %s", ztype(f));
+    return zr_call("lambda", f, argc, args);
+}
 static V zr_arity_error(const char *name, int64_t want, int64_t got) {
     zthrow("%s expects %lld argument(s), got %lld", name, (long long)want, (long long)got);
 }
@@ -1040,20 +1052,18 @@ ZB(push) {
     if (a[0].t != ZARR) zthrow("push expects an array as first argument, got %s", ztype(a[0]));
     return zarr_append(a[0], a[1]);
 }
-static int64_t zclamp(int64_t i, int64_t n) { return i < 0 ? 0 : i > n ? n : i; }
 ZB(slice) {
     (void)self; ARGC(3, ("slice expects 3 arguments (value, start, end), got %lld", (long long)n));
     if (a[1].t != ZINT || a[2].t != ZINT) zthrow("slice: start and end must be integers");
-    if (a[0].t == ZSTR) {
-        int64_t len = zstr_len(ZS(a[0])), x = zclamp(a[1].u.i, len), y = zclamp(a[2].u.i, len);
-        if (x > y) x = y;
-        return zstr_sub(ZS(a[0]), x, y);
-    }
-    if (a[0].t == ZARR) {
-        int64_t len = ZA(a[0])->len, x = zclamp(a[1].u.i, len), y = zclamp(a[2].u.i, len);
-        if (x > y) x = y;
-        return zr_array_shared(y - x, ZA(a[0])->items + x);
-    }
+    int64_t x = a[1].u.i, y = a[2].u.i, len;
+    if (a[0].t == ZSTR) len = zstr_len(ZS(a[0]));
+    else if (a[0].t == ZARR) len = ZA(a[0])->len;
+    else zthrow("slice does not accept %s", ztype(a[0]));
+    /* Bornes vérifiées comme t[i] : 0 <= début <= fin <= taille. */
+    if (x < 0 || y > len || x > y)
+        zthrow("slice: bounds [%lld:%lld] out of range (size %lld)", (long long)x, (long long)y, (long long)len);
+    if (a[0].t == ZSTR) return zstr_sub(ZS(a[0]), x, y);
+    if (a[0].t == ZARR) return zr_array_shared(y - x, ZA(a[0])->items + x);
     zthrow("slice does not accept %s", ztype(a[0]));
 }
 ZB(map) { (void)self; (void)a; ARGC(0, ("map expects no argument")); return zr_map(); }
@@ -1319,15 +1329,35 @@ ZB(abs) {
     if (a[0].t == ZFLOAT) return zr_float(fabs(a[0].u.f));
     zthrow("abs expects a number, got %s", ztype(a[0]));
 }
+/* Comparaison de deux nombres par valeur (interp.numCompare) : NaN est plus
+ * grand que tout nombre, et égal à NaN. */
+static int znum_cmp(V x, V y) {
+    if (x.t == ZINT && y.t == ZINT) return x.u.i < y.u.i ? -1 : x.u.i > y.u.i;
+    double a = x.t == ZINT ? (double)x.u.i : x.u.f, b = y.t == ZINT ? (double)y.u.i : y.u.f;
+    int an = isnan(a), bn = isnan(b);
+    if (an || bn) return an - bn;
+    return a < b ? -1 : a > b;
+}
+/* Ordre total de sort (interp.sortCompare) : valeur, puis int avant float,
+ * puis -0.0 avant 0.0. */
+static int zsort_num(const void *px, const void *py) {
+    V x = *(const V *)px, y = *(const V *)py;
+    int c = znum_cmp(x, y);
+    if (c) return c;
+    if (x.t != y.t) return x.t == ZINT ? -1 : 1;
+    if (x.t == ZINT) return 0;
+    return (signbit(y.u.f) != 0) - (signbit(x.u.f) != 0);
+}
 static V zminmax(const char *name, V *a, int64_t n, int is_min) {
     if (n == 0) zthrow("%s expects at least 1 argument", name);
-    if (a[0].t != ZINT) zthrow("%s expects integers", name);
-    int64_t best = a[0].u.i;
+    for (int64_t i = 0; i < n; i++)
+        if (a[i].t != ZINT && a[i].t != ZFLOAT) zthrow("%s expects numbers, got %s", name, ztype(a[i]));
+    V best = a[0];
     for (int64_t i = 1; i < n; i++) {
-        if (a[i].t != ZINT) zthrow("%s expects integers", name);
-        if (is_min ? a[i].u.i < best : a[i].u.i > best) best = a[i].u.i;
+        int c = znum_cmp(a[i], best);
+        if (is_min ? c < 0 : c > 0) best = a[i];
     }
-    return zr_int(best);
+    return best;
 }
 ZB(min) { (void)self; return zminmax("min", a, n, 1); }
 ZB(max) { (void)self; return zminmax("max", a, n, 0); }
@@ -1355,24 +1385,22 @@ ZB(reverse) {
     }
     zthrow("reverse does not accept %s", ztype(a[0]));
 }
-static int zcmp_int(const void *x, const void *y) {
-    int64_t a = ((const V *)x)->u.i, b = ((const V *)y)->u.i; return a < b ? -1 : a > b;
-}
 static int zcmp_str(const void *x, const void *y) { return zstr_cmp(ZS(*(const V *)x), ZS(*(const V *)y)); }
 ZB(sort) {
     (void)self; ARGC(1, ("sort expects 1 argument"));
     if (a[0].t != ZARR) zthrow("sort expects an array");
     int64_t len = ZA(a[0])->len;
     V *src = ZA(a[0])->items;
-    /* Tous du type du premier, vérifié avant la copie : un tableau mixte
-     * ferait lire un entier comme une chaîne (ou l'inverse) au comparateur. */
-    if (len > 0 && src[0].t != ZINT && src[0].t != ZSTR) zthrow("sort: array of integers or strings expected");
-    for (int64_t k = 1; k < len; k++)
-        if (src[k].t != src[0].t) zthrow("sort: array of integers or strings expected");
+    /* Que des nombres ou que des chaînes, vérifié avant la copie : un tableau
+     * mixte ferait lire un entier comme une chaîne au comparateur. */
+    int strs = len > 0 && src[0].t == ZSTR;
+    for (int64_t k = 0; k < len; k++)
+        if (strs ? src[k].t != ZSTR : (src[k].t != ZINT && src[k].t != ZFLOAT))
+            zthrow("sort: array of numbers or strings expected");
     V r = zr_array_shared(len, src);
     if (len == 0) return r;
-    if (ZA(r)->items[0].t == ZINT) qsort(ZA(r)->items, (size_t)len, sizeof(V), zcmp_int);
-    else qsort(ZA(r)->items, (size_t)len, sizeof(V), zcmp_str);
+    if (strs) qsort(ZA(r)->items, (size_t)len, sizeof(V), zcmp_str);
+    else qsort(ZA(r)->items, (size_t)len, sizeof(V), zsort_num);
     return r;
 }
 ZB(repeat) {
@@ -1392,7 +1420,8 @@ ZB(chr) {
     (void)self; ARGC(1, ("chr expects 1 argument"));
     if (a[0].t != ZINT) zthrow("chr expects an integer");
     int64_t r = a[0].u.i;
-    return zr_char(r < 0 || r > 0x10FFFF ? 0xFFFD : (int32_t)r);
+    if (r < 0 || r > 0x10FFFF || (r >= 0xD800 && r <= 0xDFFF)) zthrow("chr: invalid code point %lld", (long long)r);
+    return zr_char((int32_t)r);
 }
 static double znum(const char *name, V *a, int64_t n) {
     if (n != 1) zthrow("%s expects 1 argument", name);
@@ -1432,12 +1461,52 @@ ZB(format) {
     if (n == 0) zthrow("format expects at least a template string");
     if (a[0].t != ZSTR) zthrow("format: first argument must be a string");
     ZBuf b = {0}; const char *s = ZS(a[0])->s, *end = s + ZS(a[0])->len; int64_t k = 1;
+    int64_t holes = 0;
+    for (const char *q = s; (q = zmemmem(q, end - q, "{}", 2)) != NULL; q += 2) holes++;
+    if (holes != n - 1) zthrow("format: %lld placeholder(s) {} but %lld argument(s)", (long long)holes, (long long)(n - 1));
     for (;;) {
         const char *q = zmemmem(s, end - s, "{}", 2);
         if (!q || k >= n) { zb_put(&b, s, (size_t)(end - s)); break; }
         zb_put(&b, s, (size_t)(q - s)); zinspect(&b, a[k++]); s = q + 2;
     }
     V v = zr_str_n(b.d ? b.d : "", b.n); free(b.d); return v;
+}
+/* Égalité de contenu (interp.deepEqual) : tableaux, maps et structs comparés
+ * élément par élément ; == compare l'identité de ces valeurs. */
+static int zdeep_eq(V x, V y) {
+    x = zr_deref(x); y = zr_deref(y);
+    int xc = x.t == ZARR || x.t == ZMAP || x.t == ZSTRUCT, yc = y.t == ZARR || y.t == ZMAP || y.t == ZSTRUCT;
+    if (xc || yc) {
+        if (x.t != y.t) return 0;
+        if (x.t == ZARR) {
+            if (ZA(x)->len != ZA(y)->len) return 0;
+            for (int64_t k = 0; k < ZA(x)->len; k++) if (!zdeep_eq(ZA(x)->items[k], ZA(y)->items[k])) return 0;
+            return 1;
+        }
+        if (x.t == ZMAP) {
+            ZMap *m = ZM(x), *o = ZM(y);
+            if (m->n != o->n) return 0;
+            for (int64_t k = 0; k < m->n; k++) {
+                int64_t j = zmap_find(o, m->keys[k]->s, m->keys[k]->len);
+                if (j < 0 || !zdeep_eq(m->vals[k], o->vals[j])) return 0;
+            }
+            return 1;
+        }
+        ZStruct *s = (ZStruct *)x.u.p, *t = (ZStruct *)y.u.p;
+        if (strcmp(s->name, t->name) != 0 || s->n != t->n) return 0;
+        for (int64_t k = 0; k < s->n; k++) if (!zdeep_eq(s->vals[k], t->vals[k])) return 0;
+        return 1;
+    }
+    if ((x.t == ZINT || x.t == ZFLOAT) && (y.t == ZINT || y.t == ZFLOAT)) {
+        if ((x.t == ZFLOAT && isnan(x.u.f)) || (y.t == ZFLOAT && isnan(y.u.f))) return 0;
+        return znum_cmp(x, y) == 0;
+    }
+    if (x.t == ZSTR && y.t == ZSTR) return zstr_cmp(ZS(x), ZS(y)) == 0;
+    return zsame(x, y);
+}
+ZB(equal) {
+    (void)self; ARGC(2, ("equal expects 2 arguments, got %lld", (long long)n));
+    return zr_bool(zdeep_eq(a[0], a[1]));
 }
 ZB(type_of) {
     (void)self; ARGC(1, ("type_of expects 1 argument"));

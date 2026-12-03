@@ -109,7 +109,7 @@ var definitions = map[Opcode]*Definition{
 	OpPrint:        {"OpPrint", []int{1}},
 	OpGetLocal:     {"OpGetLocal", []int{1}},
 	OpSetLocal:     {"OpSetLocal", []int{1}},
-	OpCall:         {"OpCall", []int{1}},
+	OpCall:         {"OpCall", []int{1, 2}}, // nombre d'arguments, nom appelé (constante ; NoName : aucun)
 	OpReturnValue:  {"OpReturnValue", []int{}},
 	OpReturn:       {"OpReturn", []int{}},
 	OpIndex:        {"OpIndex", []int{}},
@@ -229,3 +229,10 @@ func (ins Instructions) String() string {
 	}
 	return out.String()
 }
+
+// NoName : opérande « nom » d'OpCall quand l'appelé n'a pas de nom (appel du
+// résultat d'une expression, tâche de spawn).
+const NoName = 0xFFFF
+
+// ValueCall : nom d'OpCall pour l'appel d'une valeur calculée (adder(5)(10)).
+const ValueCall = 0xFFFE

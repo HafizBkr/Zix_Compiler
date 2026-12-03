@@ -64,7 +64,7 @@ var builtinType = map[string]types.Type{
 	"ends_with": types.Bool, "is_dir": types.Bool, "str": types.String, "upper": types.String,
 	"lower": types.String, "trim": types.String, "join": types.String, "replace": types.String,
 	"repeat": types.String, "chr": types.String, "format": types.String, "read_file": types.String,
-	"json_str": types.String, "json_pretty": types.String, "date": types.String, "exec": types.String,
+	"json_str": types.String, "json_pretty": types.String, "equal": types.Bool, "date": types.String, "exec": types.String,
 	"type_of": types.String, "type_name": types.String, "split": types.Array, "keys": types.Array,
 	"range": types.Array, "read_lines": types.Array, "list_dir": types.Array, "cli_args": types.Array,
 	"find_all": types.Array, "parallel_map": types.Array, "push": types.Array, "map": "map",

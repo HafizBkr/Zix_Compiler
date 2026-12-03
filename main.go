@@ -524,6 +524,9 @@ func loadModule(path, alias string, seen, structNames map[string]bool, reg *pars
 			if err != nil {
 				return nil, []string{err.Error()}
 			}
+			if _, err := os.Stat(ipath); err != nil {
+				return nil, []string{fmt.Sprintf("line %d: cannot import \"%s\": file not found", imp.Line, imp.Path)}
+			}
 			sub, errs := loadModule(ipath, imp.Alias, seen, structNames, reg)
 			if len(errs) > 0 {
 				return nil, errs
@@ -607,6 +610,9 @@ func loadFileReg(path string, seen, structNames map[string]bool, reg *parser.Reg
 			ipath, err := resolveImport(dir, imp.Path)
 			if err != nil {
 				return nil, []string{err.Error()}
+			}
+			if _, err := os.Stat(ipath); err != nil {
+				return nil, []string{fmt.Sprintf("line %d: cannot import \"%s\": file not found", imp.Line, imp.Path)}
 			}
 			sub, errs := loadModule(ipath, imp.Alias, seen, structNames, reg)
 			if len(errs) > 0 {

@@ -10,7 +10,7 @@
 		"upper", "lower", "trim", "split", "join", "contains", "replace", "read_file", "write_file",
 		"read_lines", "input", "cli_args", "abs", "min", "max", "range", "reverse", "sort", "repeat",
 		"ord", "chr", "sqrt", "floor", "ceil", "round", "pow", "random", "random_int", "now", "getenv",
-		"exit", "format", "json_parse", "json_str", "json_pretty", "exists", "list_dir", "match",
+		"exit", "format", "equal", "json_parse", "json_str", "json_pretty", "exists", "list_dir", "match",
 		"find_all", "matches", "http_get", "type_of", "type_name", "spawn", "channel", "send", "recv",
 		"close", "yield", "select", "parallel_map", "clone", "try_int", "try_float", "starts_with", "ends_with", "is_dir",
 		"exec", "date", "date_format", "sleep", "raise", "path_join", "path_base", "path_dir",
@@ -31,6 +31,11 @@
 				if (j < 0) j = n;
 				out += span("c", src.slice(i, j));
 				i = j;
+			} else if (c === "/" && src[i + 1] === "*") { // commentaire /* … */
+				let j = src.indexOf("*/", i + 2);
+				j = j < 0 ? n : j + 2;
+				out += span("c", src.slice(i, j));
+				i = j;
 			} else if (c === '"') {
 				let j = i + 1;
 				while (j < n && src[j] !== '"' && src[j] !== "\n") j += src[j] === "\\" ? 2 : 1;
@@ -38,7 +43,7 @@
 				out += span("s", src.slice(i, j));
 				i = j;
 			} else if (/[0-9]/.test(c)) {
-				const m = /^[0-9]+(\.[0-9]+)?/.exec(src.slice(i));
+				const m = /^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?/.exec(src.slice(i));
 				out += span("n", m[0]);
 				i += m[0].length;
 			} else if (/[A-Za-z_]/.test(c)) {

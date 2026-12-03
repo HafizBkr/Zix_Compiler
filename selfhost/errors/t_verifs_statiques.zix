@@ -1,0 +1,13 @@
+// Vérificateur : champ inconnu, for sur un entier, contrainte d'interface (ticket #7)
+struct P { x int }
+var p = P{x: 1};
+print(p.y);
+for i in 5 { print(i); }
+interface Forme { aire() float; }
+struct Carre { c float }
+func (c Carre) aire() float { return c.c * c.c; }
+func decrire[T Forme](f T) float { return f.aire(); }
+print(decrire(5));
+print(decrire(Carre{c: 2.0}));
+var fact = func(n int) int { if n <= 1 { return 1; } return n * fact(n - 1); };
+print(fact(5), p.z);
