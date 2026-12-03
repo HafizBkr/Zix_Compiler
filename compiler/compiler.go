@@ -71,7 +71,6 @@ type funcState struct {
 	freeSyms     map[*symbol]*symbol // symbole d'origine -> symbole libre local
 	captured     map[string]bool     // noms de cette fonction capturés par une fonction imbriquée
 	instructions code.Instructions
-	lastOp       code.Opcode
 	lines        []object.LineInfo
 	lastLine     int
 	tryDepth     int
@@ -148,7 +147,6 @@ func (c *Compiler) emit(op code.Opcode, operands ...int) int {
 	ins := code.Make(op, operands...)
 	pos := len(c.fn.instructions)
 	c.fn.instructions = append(c.fn.instructions, ins...)
-	c.fn.lastOp = op
 	return pos
 }
 
@@ -720,7 +718,9 @@ func (c *Compiler) compileFunction(name string, params []*ast.Param, body *ast.B
 		}
 	}
 	err := c.stmts(body.Statements)
-	if err == nil && fs.lastOp != code.OpReturnValue && fs.lastOp != code.OpReturn {
+	// Toujours émis : un return écrit en dernier peut être dans une branche
+	// non prise (if sans else), et sortir du bytecode arrêterait la VM.
+	if err == nil {
 		c.emit(code.OpReturn)
 	}
 
