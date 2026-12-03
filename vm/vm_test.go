@@ -195,6 +195,24 @@ func TestVMFunctions(t *testing.T) {
 	}
 }
 
+// Une fonction dont le dernier return est dans une branche non prise doit
+// rendre la main à l'appelant (et non sortir du bytecode, ce qui arrêtait
+// tout le programme en silence).
+func TestVMReturnInUntakenBranch(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{`func f() { if false { return; } } f(); print("après");`, "après\n"},
+		{`func f(n int) int { if n > 0 { return n; } } print(f(-1)); print("après");`, "null\naprès\n"},
+		{`func f(n int) int { if n > 0 { return n; } } print(f(3));`, "3\n"},
+		{`var g = func() { if false { return; } }; g(); print("après");`, "après\n"},
+		{`func f() { while true { if true { return; } } } f(); print("après");`, "après\n"},
+	}
+	for _, c := range cases {
+		if got := run(t, c.src); got != c.want {
+			t.Errorf("src %q: attendu %q, obtenu %q", c.src, c.want, got)
+		}
+	}
+}
+
 // --- Parité avec l'interpréteur (VM « mise à niveau ») -------------------
 
 func expect(t *testing.T, src, want string) {

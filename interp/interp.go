@@ -715,6 +715,13 @@ func builtinSort(args ...object.Object) object.Object {
 	if len(out) == 0 {
 		return &object.Array{Elements: out}
 	}
+	// Tous les éléments doivent avoir le type du premier : un tableau mixte
+	// ferait paniquer les assertions de type du comparateur.
+	for _, el := range out[1:] {
+		if el.Type() != out[0].Type() {
+			return newError("sort: array of integers or strings expected")
+		}
+	}
 	switch out[0].(type) {
 	case *object.Integer:
 		sort.Slice(out, func(a, b int) bool {
