@@ -1,0 +1,12 @@
+// Régression (#6) : grands entiers. JSON : entier exact s'il tient dans un
+// int64, sinon float (jamais de valeur corrompue) ; int(float) hors limites :
+// erreur ; l'arithmétique entière boucle comme en Go (MAX + 1 = MIN), pareil
+// sur tous les moteurs.
+print(json_parse("{\"big\": 12345678901234567890}"));
+print(json_parse("[9223372036854775807, -9223372036854775808, 9223372036854775808, 9007199254740993, 1.5, 1e3, 2.0, 1e30, -0]"));
+try { print(json_parse("[1e400]")); } catch e { print("attrapé :", e); }
+try { print(int(1000000000000000000000.0)); } catch e { print("attrapé :", e); }
+print(int(-9223372036854775808.0), int(-2.7));
+var max = 9223372036854775807;
+var min = -max - 1;
+print(max + 1 == min, min - 1 == max, max * 2, -min, abs(min), min / -1, min % -1);

@@ -403,10 +403,70 @@ func tc_func_body(fnode, name) {
         i = i + 1;
     }
     for st in nx[nb[fnode]] { tc_stmt(st); }
+    var ret = sig[3];
+    if type_of(ret) == "string" && ret != "" && !tc_terminates(nx[nb[fnode]]) {
+        TC_LINE = nl[fnode];
+        var shown = TC_FN_NAME;
+        if ends_with(shown, "__g") { shown = slice(shown, 0, len(shown) - 3); }
+        tc_err("missing return: " + shown + " must return " + ret + " on every path");
+    }
     tc_pop();
     TC_IN_FUNC = was;
     TC_FN_NAME = outer_name;
     TC_FN_RET = outer_ret;
+}
+
+// Instructions terminales (checker.terminates) : la suite ne peut pas se
+// terminer normalement (return, raise, exit, while true sans break, if / else,
+// switch avec default, try / catch, match exhaustif aux branches terminales).
+func tc_terminates(stmts) bool {
+    if stmts == NULL || len(stmts) == 0 { return false; }
+    return tc_terminal(stmts[len(stmts) - 1]);
+}
+func tc_is_true(e) bool { return nk[e] == 1 && type_of(nv[e]) == "bool" && nv[e]; }
+func tc_terminal(st) bool {
+    var k = nk[st];
+    if k == 23 { return true; }
+    if k == 22 {
+        var e = na[st];
+        return nk[e] == 8 && (ns[e] == "raise" || ns[e] == "exit");
+    }
+    if k == 35 { return tc_terminates(nx[st]); }
+    if k == 24 { return tc_terminal_if(st, nn[st] == 1); }
+    if k == 25 { return tc_is_true(na[st]) && !tc_breaks(nx[nb[st]]); }
+    if k == 34 { return tc_terminates(nx[na[st]]) && tc_terminates(nx[nb[st]]); }
+    if k == 32 {
+        var has_default = false;
+        for cs in nx[st] {
+            if len(nx[cs]) == 0 { has_default = true; }
+            if !tc_terminates(nx[nb[cs]]) { return false; }
+        }
+        return has_default;
+    }
+    return false;
+}
+// Sans else : condition toujours vraie, ou chaîne d'un match exhaustif.
+func tc_terminal_if(n, ex) bool {
+    if !tc_terminates(nx[nb[n]]) { return false; }
+    if nc[n] < 0 { return ex || tc_is_true(na[n]); }
+    var alt = nx[nc[n]];
+    if ex && len(alt) == 1 && nk[alt[0]] == 24 { return tc_terminal_if(alt[0], true); }
+    return tc_terminates(alt);
+}
+// Un break qui sort de la boucle courante (pas d'une boucle imbriquée).
+func tc_breaks(stmts) bool {
+    if stmts == NULL { return false; }
+    for st in stmts {
+        var k = nk[st];
+        if k == 27 { return true; }
+        if k == 35 && tc_breaks(nx[st]) { return true; }
+        if k == 24 && (tc_breaks(nx[nb[st]]) || (nc[st] >= 0 && tc_breaks(nx[nc[st]]))) { return true; }
+        if k == 34 && (tc_breaks(nx[na[st]]) || tc_breaks(nx[nb[st]])) { return true; }
+        if k == 32 {
+            for cs in nx[st] { if tc_breaks(nx[nb[cs]]) { return true; } }
+        }
+    }
+    return false;
 }
 
 func tc_stmt(st) {

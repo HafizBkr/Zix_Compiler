@@ -80,6 +80,13 @@ string.
 Mixed arithmetic: an `int` is promoted to `float` when combined with a `float`
 (`7 / 2` gives `3`, `7.0 / 2` gives `3.5`).
 
+**Integers**: an `int` is a signed 64-bit integer, from
+`-9223372036854775808` to `9223372036854775807`. As in Go or Java, arithmetic
+that goes past these bounds **wraps around** without an error, identically on
+every engine: `9223372036854775807 + 1` is `-9223372036854775808`. Use a
+`float` for larger values. A conversion that would not fit is an error:
+`int(1e21)`, `int("99999999999999999999")`.
+
 ---
 
 ## 3. Variables and scopes
@@ -203,6 +210,17 @@ func map_(f, arr) {
 }
 print(map_(func(n int) int { return n + 1; }, [1, 2, 3]));   // [2, 3, 4]
 ```
+
+**Return required**: a function (or lambda) that declares a return type must
+end every path with `return`, `raise(…)`, `exit(…)` or a `while true` loop
+without `break`; an `if` without `else`, a `switch` without `default` or an
+ordinary loop is not enough. Otherwise:
+`missing return: f must return int on every path`. An exhaustive `match` whose
+cases all return a value counts as terminating.
+
+**Call depth**: at most 16,384 nested calls, main program included, on every
+engine. Beyond that, the `stack overflow (too much recursion)` error can be
+caught with `try`; the printed stack is shortened past 20 lines.
 
 ---
 
@@ -722,7 +740,7 @@ called as methods: `upper(s)` can be written `s.upper()`, `len(t)` `t.len()`.
 | `print(a, b, …)` | prints its arguments, separated by a space | `print("x", 1)` → `x 1` |
 | `len(x)` | length of a string, an array or a map | `len([1, 2, 3])` → `3` |
 | `str(x)` | converts to a string | `str(42) + "!"` → `"42!"` |
-| `int(x)` | converts to an integer (a float is truncated) | `int("12")` → `12`; `int(3.9)` → `3` |
+| `int(x)` | converts to an integer (a float is truncated; out of `int` range: error) | `int("12")` → `12`; `int(3.9)` → `3` |
 | `float(x)` | converts to a float | `float("2.5")` → `2.5` |
 | `try_int(s)`, `try_float(s)` | converts without an error: `[success, value or message]` | `try_int("12")` → `[true, 12]` |
 | `range(n)`, `range(a, b)` | integers from 0 (or `a`) up to `n` (or `b`) excluded | `range(2, 5)` → `[2, 3, 4]` |
@@ -779,7 +797,7 @@ Brackets do the same: `m["a"] = 1` and `m["a"]`.
 
 | Function | What it does | Example → result |
 |----------|--------------|------------------|
-| `json_parse(s)` | reads JSON (objects → maps) | `json_parse("{\"x\": [1, 2]}")` → `{x: [1, 2]}` |
+| `json_parse(s)` | reads JSON (objects → maps; an integer that does not fit an `int` becomes a `float`) | `json_parse("{\"x\": [1, 2]}")` → `{x: [1, 2]}` |
 | `json_str(x)` | writes compact JSON | `json_str(m)` → `{"a":1}` |
 | `json_pretty(x)` | writes JSON indented with 2 spaces | `json_pretty(m)` |
 

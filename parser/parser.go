@@ -1156,8 +1156,10 @@ func (p *Parser) parseMatch() ast.Statement {
 	if !p.expectPeek(token.RBRACE) {
 		return nil
 	}
+	exhaustive := false
 	if !hasWild && len(arms) > 0 {
 		if e, ok := p.enumOf[arms[0].variant]; ok {
+			exhaustive = true
 			var missing []string
 			for _, m := range p.variants[e] {
 				if !seen[m] {
@@ -1192,6 +1194,9 @@ func (p *Parser) parseMatch() ast.Statement {
 		ifs := &ast.IfStatement{Condition: cond, Consequence: &ast.BlockStatement{Statements: append(stmts, a.body...)}, Alternative: alt}
 		chain = ifs
 		alt = &ast.BlockStatement{Statements: []ast.Statement{ifs}}
+	}
+	if ifs, ok := chain.(*ast.IfStatement); ok && exhaustive {
+		ifs.Exhaustive = true
 	}
 	if chain == nil { // seulement _ (ou rien)
 		chain = &ast.IfStatement{Condition: &ast.BooleanLiteral{Value: true}, Consequence: &ast.BlockStatement{Statements: wild}}

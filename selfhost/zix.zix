@@ -1029,12 +1029,14 @@ func parse_match(line) int {
         }
     }
     eat("}");
+    var exhaustive = false;
     if !has_wild && len(arms) > 0 && has(ENUM_OF, arms[0][0]) {
         var missing = [];
         for m in ENUM_VARIANTS[ENUM_OF[arms[0][0]]] { if !has(seen, m) { missing = push(missing, m); } }
         if len(missing) > 0 {
             perr_at(line, "match is not exhaustive: missing " + join(missing, ", ") + " (add them or a _ case)");
         }
+        exhaustive = true;
     }
     var chain = -1;
     var alt = wild;
@@ -1053,6 +1055,7 @@ func parse_match(line) int {
         nx[alt] = [ifs];
         k = k - 1;
     }
+    if exhaustive && chain >= 0 { nn[chain] = 1; }   // tête d'un match exhaustif (missing return)
     if chain < 0 {                       // seulement _ (ou rien)
         var wb = wild;
         if wb < 0 {

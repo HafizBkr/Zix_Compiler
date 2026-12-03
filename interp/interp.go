@@ -445,6 +445,9 @@ func builtinInt(args ...object.Object) object.Object {
 	case *object.Integer:
 		return a
 	case *object.Float:
+		if !floatFitsInt(a.Value) { // NaN, infini ou hors de int64 : pas de valeur fausse
+			return newError("int: %s is out of range", a.Inspect())
+		}
 		return makeInt(int64(a.Value)) // troncature
 	case *object.String:
 		v, err := strconv.ParseInt(strings.TrimSpace(a.Value), 10, 64)
@@ -912,23 +915,47 @@ func builtinFormat(args ...object.Object) object.Object {
 
 // --- JSON ------------------------------------------------------------------
 
+// floatFitsInt : la troncature de f tient dans un int64 (NaN et infinis exclus).
+func floatFitsInt(f float64) bool {
+	return f >= -9223372036854775808.0 && f < 9223372036854775808.0 // [-2^63, 2^63)
+}
+
+// jsonNumber : un entier JSON est lu exactement s'il tient dans un int64, sinon
+// en float (jamais de valeur corrompue) ; un nombre à virgule ou exposant entier
+// (2.0, 1e3) devient un int s'il tient, sinon il reste un float.
+func jsonNumber(n json.Number) object.Object {
+	s := string(n)
+	if !strings.ContainsAny(s, ".eE") {
+		if v, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return makeInt(v)
+		}
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil { // au-delà de float64 (1e400)
+		return newError("json_parse: number %s is out of range", s)
+	}
+	if f == math.Trunc(f) && floatFitsInt(f) && strings.ContainsAny(s, ".eE") {
+		return makeInt(int64(f))
+	}
+	return &object.Float{Value: f}
+}
+
 func jsonToObject(v any) object.Object {
 	switch x := v.(type) {
 	case nil:
 		return NULL
 	case bool:
 		return boolToObj(x)
-	case float64:
-		if x == math.Trunc(x) {
-			return makeInt(int64(x))
-		}
-		return &object.Float{Value: x}
+	case json.Number:
+		return jsonNumber(x)
 	case string:
 		return &object.String{Value: x}
 	case []any:
 		elems := make([]object.Object, len(x))
 		for i, e := range x {
-			elems[i] = jsonToObject(e)
+			if elems[i] = jsonToObject(e); isError(elems[i]) {
+				return elems[i]
+			}
 		}
 		return &object.Array{Elements: elems}
 	case map[string]any:
@@ -939,7 +966,11 @@ func jsonToObject(v any) object.Object {
 		}
 		sort.Strings(keys) // ordre déterministe
 		for _, k := range keys {
-			m.Put(k, jsonToObject(x[k]))
+			v := jsonToObject(x[k])
+			if isError(v) {
+				return v
+			}
+			m.Put(k, v)
 		}
 		return m
 	default:
@@ -955,8 +986,15 @@ func builtinJSONParse(args ...object.Object) object.Object {
 	if !ok {
 		return newError("json_parse expects a string")
 	}
+	// Validation (mêmes messages d'erreur qu'Unmarshal), puis lecture des
+	// nombres en texte (json.Number) : pas d'arrondi par float64.
+	if err := json.Unmarshal([]byte(s.Value), new(json.RawMessage)); err != nil {
+		return newError("json_parse: %v", err)
+	}
+	dec := json.NewDecoder(strings.NewReader(s.Value))
+	dec.UseNumber()
 	var v any
-	if err := json.Unmarshal([]byte(s.Value), &v); err != nil {
+	if err := dec.Decode(&v); err != nil {
 		return newError("json_parse: %v", err)
 	}
 	return jsonToObject(v)

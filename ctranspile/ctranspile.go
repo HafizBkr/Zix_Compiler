@@ -34,12 +34,68 @@ type gen struct {
 // traduit à l'identique ; mode DYNAMIQUE (runtime zrt.c) pour tout le reste.
 // Le résultat a toujours la sémantique de l'interpréteur.
 func Generate(prog *ast.Program) (string, []string) {
-	if transpile.TypedSafe(prog) {
+	if transpile.TypedSafe(prog) && !usesCReserved(prog.Statements) {
 		if src, errs := generateTyped(prog); len(errs) == 0 {
 			return src, nil
 		}
 	}
 	return generateDynamic(prog)
+}
+
+// cReserved : noms que le C typé ne peut pas reprendre tels quels (mots-clés
+// et identifiants de la bibliothèque C ou du code généré) : un programme qui
+// en utilise passe en mode dynamique, où les noms sont préfixés.
+var cReserved = map[string]bool{
+	"auto": true, "break": true, "case": true, "char": true, "const": true, "continue": true,
+	"default": true, "do": true, "double": true, "else": true, "enum": true, "extern": true,
+	"float": true, "for": true, "goto": true, "if": true, "inline": true, "int": true,
+	"long": true, "register": true, "restrict": true, "return": true, "short": true,
+	"signed": true, "sizeof": true, "static": true, "struct": true, "switch": true,
+	"typedef": true, "union": true, "unsigned": true, "void": true, "volatile": true,
+	"while": true, "bool": true, "true": true, "false": true, "main": true,
+	"printf": true, "fprintf": true, "puts": true, "exit": true, "abs": true, "labs": true,
+	"stdout": true, "stderr": true, "NULL": true, "errno": true,
+	"zd": true, "zl0": true, "zfn": true, "zcl": true, "zoverflow": true,
+}
+
+// usesCReserved : un nom déclaré (fonction, paramètre, variable, boucle)
+// est réservé en C, ou commence par le préfixe zx_ des copies générées.
+func usesCReserved(stmts []ast.Statement) bool {
+	bad := func(name string) bool { return cReserved[name] || strings.HasPrefix(name, "zx_") }
+	for _, s := range stmts {
+		switch n := s.(type) {
+		case *ast.FunctionDeclaration:
+			if bad(n.Name) || usesCReserved(n.Body.Statements) {
+				return true
+			}
+			for _, p := range n.Parameters {
+				if bad(p.Name) {
+					return true
+				}
+			}
+		case *ast.VariableDeclaration:
+			if bad(n.Name) {
+				return true
+			}
+		case *ast.ForStatement:
+			if bad(n.Var) || usesCReserved(n.Body.Statements) {
+				return true
+			}
+		case *ast.WhileStatement:
+			if usesCReserved(n.Body.Statements) {
+				return true
+			}
+		case *ast.IfStatement:
+			if usesCReserved(n.Consequence.Statements) || (n.Alternative != nil && usesCReserved(n.Alternative.Statements)) {
+				return true
+			}
+		case *ast.BlockStatement:
+			if usesCReserved(n.Statements) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // GenerateDynamic force le mode dynamique (tests, comparaisons).
@@ -60,6 +116,8 @@ func generateTyped(prog *ast.Program) (string, []string) {
 		}
 	}
 
+	g.line(0, "/* Zix -> C (mode typé). Compiler avec -fwrapv : un entier qui déborde")
+	g.line(0, " * boucle, comme dans les autres moteurs (gcc -O2 -fwrapv prog.c). */")
 	g.line(0, "#include <stdio.h>")
 	if len(funcs) > 0 {
 		g.line(0, "#include <stdlib.h>")

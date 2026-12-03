@@ -29,6 +29,18 @@ func TestGeneratesC(t *testing.T) {
 	}
 }
 
+// Un nom réservé en C (double, int, printf...) ne peut pas devenir un nom de
+// fonction C : le programme passe en mode dynamique, qui préfixe les noms.
+func TestCReservedNamesUseDynamicMode(t *testing.T) {
+	code, errs := cgen(t, `func double(n int) int { return n * 2; } print(double(3));`)
+	if len(errs) > 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	if strings.Contains(code, "long double(") || !strings.Contains(code, "mode dynamique") {
+		t.Fatal("expected the dynamic mode for a function named double")
+	}
+}
+
 // Ce que le mode typé ne couvre pas (ici une struct) passe en mode dynamique,
 // qui couvre tout le langage : le programme compile et s'exécute.
 func TestStructUsesDynamicMode(t *testing.T) {
@@ -49,7 +61,7 @@ func TestStructUsesDynamicMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(dir, "p")
-	if out, err := exec.Command(gcc, "-std=gnu11", "-O2", "-w", "-o", bin, src, "-lm", "-ldl").CombinedOutput(); err != nil {
+	if out, err := exec.Command(gcc, "-std=gnu11", "-O2", "-fwrapv", "-w", "-o", bin, src, "-lm", "-ldl").CombinedOutput(); err != nil {
 		t.Fatalf("gcc: %v\n%s", err, out)
 	}
 	out, err := exec.Command(bin).Output()
@@ -89,7 +101,7 @@ func TestEndToEnd(t *testing.T) {
 	if err := os.WriteFile(cfile, []byte(code), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(gcc, "-O2", "-o", bin, cfile).CombinedOutput(); err != nil {
+	if out, err := exec.Command(gcc, "-O2", "-fwrapv", "-o", bin, cfile).CombinedOutput(); err != nil {
 		t.Fatalf("gcc failed: %v\n%s\n--- generated ---\n%s", err, out, code)
 	}
 	out, err := exec.Command(bin).CombinedOutput()

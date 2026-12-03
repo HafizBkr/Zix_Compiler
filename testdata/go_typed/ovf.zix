@@ -1,0 +1,7 @@
+// Débordement en mode typé (Go natif, C natif) : bouclage identique à
+// l'interpréteur.
+func deux_fois(n int) int { return n * 2; }
+func suivant(n int) int { return n + 1; }
+func oppose(n int) int { return -n; }
+print(suivant(9223372036854775807), deux_fois(9223372036854775807));
+print(oppose(suivant(9223372036854775807)), suivant(9223372036854775807) - 1);
