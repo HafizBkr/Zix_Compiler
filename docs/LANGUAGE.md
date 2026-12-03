@@ -43,7 +43,11 @@ print("script exécutable");
 chmod +x script.zix && ./script.zix
 ```
 
-Chaque instruction se termine par `;`. Les commentaires commencent par `//`.
+Une instruction se termine par `;`, qui peut être omis en fin de ligne
+(`var x = 1` puis `print(x)` sur la ligne suivante). Deux instructions sur une
+même ligne restent séparées par `;`. Les commentaires s'écrivent `// …` jusqu'à
+la fin de la ligne, ou `/* … */` sur une ou plusieurs lignes (non imbriqués ;
+un `/*` sans `*/` est l'erreur `unterminated comment`).
 
 ---
 
@@ -52,7 +56,7 @@ Chaque instruction se termine par `;`. Les commentaires commencent par `//`.
 | Type     | Exemple                | Sémantique mémoire |
 |----------|------------------------|--------------------|
 | `int`    | `42`, `-7`             | copié (Copy)       |
-| `float`  | `3.14`, `2.0`          | copié (Copy)       |
+| `float`  | `3.14`, `2.0`, `1e20`, `2.5e-3` | copié (Copy) |
 | `bool`   | `true`, `false`        | copié (Copy)       |
 | `string` | `"salut"`              | copié (immuable)   |
 | `array`  | `[1, 2, 3]`            | **déplacé (Move)** |
@@ -72,6 +76,11 @@ print(f"{{accolades}}");                                // {accolades}
 
 Une expression entre accolades ne contient pas de guillemet : pour une chaîne,
 passer par une variable.
+
+**Flottants** : un littéral avec un exposant (`1e20`, `2.5e-3`, `1E3`) est un
+`float`. À l'affichage, un flottant très grand ou très petit s'écrit avec
+un exposant, comme en Go : `print(1e20)` affiche `1e+20` ; `1e-7` s'affiche
+`1e-07`.
 
 Arithmétique mixte : un `int` est promu en `float` au contact d'un `float`
 (`7 / 2` donne `3`, `7.0 / 2` donne `3.5`).
@@ -101,6 +110,22 @@ Les variables sont à portée de bloc. Une variable à propriétaire unique
 `t[f()] += 1` est refusé (l'indice serait calculé deux fois) : écrire
 `var i = f(); t[i] += 1;`.
 
+**Redéclaration** : un nom ne peut être déclaré qu'une fois par portée. Une
+seconde déclaration (`var`, `func` ou `struct` du même nom dans la même
+portée) est l'erreur `x is already declared`. Un bloc intérieur peut
+masquer une variable extérieure (`var x = 2;` dans un `if` ou un bloc nu).
+
+**Bloc nu** : `{ … }` seul, comme instruction, ouvre une portée :
+
+```zix
+var x = 1;
+{
+    var x = 2;      // masque x jusqu'à la fin du bloc
+    print(x);       // 2
+}
+print(x);           // 1
+```
+
 ---
 
 ## 4. Opérateurs
@@ -108,7 +133,15 @@ Les variables sont à portée de bloc. Une variable à propriétaire unique
 - Arithmétiques : `+` `-` `*` `/` `%`
 - Comparaison : `==` `!=` `<` `>` `<=` `>=`
 - Logiques (court-circuit) : `&&` `||`
-- `+` concatène aussi les chaînes.
+- `+` concatène aussi les chaînes, et les tableaux : `[1, 2] + [3]` donne
+  `[1, 2, 3]` (un nouveau tableau).
+
+**Égalité** : `==` compare la valeur des nombres, booléens et chaînes, mais
+**l'identité** des tableaux, maps et structs : `[1, 2] == [1, 2]` vaut `false`
+(deux tableaux distincts). Pour comparer le contenu, utiliser
+`equal(a, b)` (comparaison profonde) : `equal([1, [2]], [1, [2]])` vaut
+`true`. Les opérandes de `==` peuvent être de types différents
+(`1 == "1"` vaut `false`) ; `1 == 1.0` vaut `true`.
 
 ---
 
@@ -140,6 +173,14 @@ switch jour {
     default { print("semaine"); }
 }
 ```
+
+**Conditions** : `if` et `while` acceptent une valeur de n'importe quel type.
+Sont fausses : `false`, `null` et l'entier `0`. Tout le reste est vrai, y
+compris `0.0`, `""` et `[]`. Pour tester une chaîne ou un tableau vide, écrire
+`len(s) == 0`.
+
+`for` parcourt un tableau ou une chaîne ; sur un autre type, le checker refuse
+le programme (`for: int is not iterable (array or string expected)`).
 
 `break` et `continue` fonctionnent dans `while` et `for`. Le `switch` **ne fait
 pas de fallthrough** : la première branche qui correspond termine le switch.
@@ -208,6 +249,27 @@ func map_(f, arr) {
     return out;
 }
 print(map_(func(n int) int { return n + 1; }, [1, 2, 3]));   // [2, 3, 4]
+```
+
+**Appel d'une valeur** : le résultat d'un appel ou un élément de tableau qui
+est une fonction s'appelle directement. Dans les messages d'erreur, un tel
+appel s'appelle `lambda` :
+
+```zix
+func ajouteur(n int) { return func(x) { return x + n; }; }
+print(ajouteur(5)(10));                         // 15
+var ops = [func(a) { return a * 2; }];
+print(ops[0](7));                               // 14
+// ajouteur(1)(1, 2) : lambda expects 1 argument(s), got 2
+// var t = [1]; t[0](3) : cannot call a value of type int
+```
+
+**Lambda récursive** : le nom d'une variable est visible dans la lambda qui
+l'initialise, qui peut donc s'appeler elle-même :
+
+```zix
+var fact = func(n) { if n <= 1 { return 1; } return n * fact(n - 1); };
+print(fact(5));                                 // 120
 ```
 
 **Retour obligatoire** : une fonction (ou une lambda) qui déclare un type de
@@ -440,15 +502,20 @@ Le type des valeurs d'un littéral est vérifié pour **toute** struct :
 
 Zix garantit la sûreté mémoire **à la compilation**, sans ramasse-miettes.
 
-- Les types **Copy** (`int`, `float`, `bool`) se copient : réutilisables librement.
-- Les types **Move** (`string`, `array`, struct) ont un **unique propriétaire**.
-  Les **déplacer** (affectation, passage par valeur) invalide la source :
+- Les types **Copy** (`int`, `float`, `bool`) et les chaînes (immuables) se
+  copient : réutilisables librement.
+- Les types **Move** (tableau, map, struct, closure) ont un **unique
+  propriétaire**. Les **déplacer** (affectation, passage à une fonction qui
+  garde la valeur) invalide la source :
 
 ```zix
+var t = [1, 2];
+var u = t;          // t est DÉPLACÉ vers u
+// print(t);        // ERREUR de compilation : t a été déplacé
+print(u);           // OK
 var s = "bonjour";
-var t = s;          // s est DÉPLACÉ vers t
-// print(s);        // ERREUR de compilation : s a été déplacé
-print(t);           // OK
+var s2 = s;         // une chaîne se copie : s reste utilisable
+print(s, s2);
 ```
 
 ### Emprunts (`ref` / `ref mut`)
@@ -516,7 +583,10 @@ var premier = comptes[0];   // extraire d'un conteneur donne une copie
   une fonction), la valeur est **copiée** au lieu d'être partagée.
 - Pour modifier une valeur de l'appelant : paramètre `ref mut` (et récepteur
   de méthode `ref mut`), comme `&mut` en Rust.
-- Un emprunt (`ref x`) ne peut être ni stocké ni renvoyé.
+- Un emprunt (`ref x`) ne peut être ni stocké ni renvoyé : `return ref x` ou
+  `var r = ref x` sont refusés. Un paramètre `ref` renvoyé ou stocké tel quel
+  (`func f(r ref array) array { return r; }`) donne une **copie** : modifier le
+  résultat ne touche pas la variable de l'appelant.
 - Closure : une variable qu'elle modifie lui est transférée ; une variable
   qu'elle lit ne peut plus être modifiée à l'extérieur.
 - `put(m, k, v)` modifie `m` en place ; `push`, `send` et `spawn` prennent les
@@ -767,8 +837,8 @@ comme des méthodes : `upper(s)` s'écrit `s.upper()`, `len(t)` s'écrit `t.len(
 | `starts_with(s, p)`, `ends_with(s, p)` | commence / finit par `p` ? | `ends_with("zix.zix", ".zix")` → `true` |
 | `replace(s, avant, après)` | remplace toutes les occurrences | `replace("a-b-c", "-", "+")` → `"a+b+c"` |
 | `repeat(s, n)` | répète `n` fois | `repeat("ab", 3)` → `"ababab"` |
-| `ord(c)`, `chr(n)` | code d'un caractère, et l'inverse | `ord("A")` → `65` ; `chr(90)` → `"Z"` |
-| `format(modèle, …)` | remplace chaque `{}` par un argument | `format("{} + {} = {}", 1, 2, 3)` → `"1 + 2 = 3"` |
+| `ord(c)`, `chr(n)` | code d'un caractère, et l'inverse (`chr` d'un code invalide, négatif ou au-delà de `0x10FFFF` : erreur) | `ord("A")` → `65` ; `chr(90)` → `"Z"` |
+| `format(modèle, …)` | remplace chaque `{}` par un argument ; il faut autant d'arguments que de `{}`, sinon erreur | `format("{} + {} = {}", 1, 2, 3)` → `"1 + 2 = 3"` |
 
 Pour insérer des variables dans un texte, les chaînes formatées sont souvent
 plus lisibles : `f"{nom} a {age} ans"`.
@@ -778,27 +848,36 @@ plus lisibles : `f"{nom} a {age} ans"`.
 | Fonction | Ce qu'elle fait | Exemple → résultat |
 |----------|-----------------|--------------------|
 | `push(t, x)` | renvoie le tableau avec `x` à la fin (à réaffecter) | `t = push([1, 2], 3)` → `[1, 2, 3]` |
-| `slice(x, début, fin)` | morceau d'un tableau ou d'une chaîne (`fin` exclue) | `slice([1, 2, 3, 4], 1, 3)` → `[2, 3]` |
+| `slice(x, début, fin)` | morceau d'un tableau ou d'une chaîne (`fin` exclue) ; des bornes hors de `0 ≤ début ≤ fin ≤ len(x)` sont une erreur, comme `t[i]` | `slice([1, 2, 3, 4], 1, 3)` → `[2, 3]` |
 | `reverse(x)` | inverse un tableau ou une chaîne | `reverse("zix")` → `"xiz"` |
-| `sort(t)` | tableau trié (nombres ou chaînes) | `sort([3, 1, 2])` → `[1, 2, 3]` |
+| `sort(t)` | tableau trié : nombres (`int` et `float` mêlés) ou chaînes ; un tableau mêlant nombres et chaînes est une erreur | `sort([3.5, -1, 2])` → `[-1, 2, 3.5]` |
+| `equal(a, b)` | égalité du contenu (tableaux, maps, structs, en profondeur) | `equal([1, 2], [1, 2])` → `true` |
 | `map()` | crée une map vide | `var m = map();` |
 | `put(m, clé, v)` | ajoute ou remplace (modifie `m`) | `put(m, "a", 1);` → `m` vaut `{a: 1}` |
-| `get(m, clé)` | valeur d'une clé | `get(m, "a")` → `1` |
+| `get(m, clé)` | valeur d'une clé, `null` si elle n'existe pas | `get(m, "a")` → `1` |
 | `has(m, clé)` | la clé existe-t-elle ? | `has(m, "z")` → `false` |
 | `keys(m)` | tableau des clés | `keys(m)` → `["a"]` |
 
-Les crochets font la même chose : `m["a"] = 1` et `m["a"]`.
+Les crochets font presque la même chose : `m["a"] = 1` et `m["a"]`. Une
+différence : lire `m["z"]` sur une clé absente est une **erreur**
+(`key not found: "z"`, rattrapable avec `try`), alors que `get(m, "z")` renvoie
+`null`. Utiliser `has` ou `get` quand la clé peut manquer.
 
 ### Maths
 
 | Fonction | Ce qu'elle fait | Exemple → résultat |
 |----------|-----------------|--------------------|
 | `abs(x)` | valeur absolue | `abs(-3)` → `3` |
-| `min(a, b)`, `max(a, b)` | plus petit, plus grand | `max(2, 7)` → `7` |
+| `min(a, b)`, `max(a, b)` | plus petit, plus grand (nombres, `int` et `float` mêlés ; à égalité, le premier) | `max(2, 7.5)` → `7.5` |
 | `sqrt(x)`, `pow(x, y)` | racine carrée, puissance (flottants) | `sqrt(16)` → `4` ; `pow(2, 10)` → `1024` |
 | `floor(x)`, `ceil(x)`, `round(x)` | arrondi vers le bas, le haut, le plus proche (entier) | `round(2.5)` → `3` |
 | `random()` | flottant au hasard, entre 0 et 1 (exclu) | `random()` → `0.42…` |
 | `random_int(n)` | entier au hasard, de 0 à `n` exclu | `random_int(6) + 1` → un dé |
+
+Une division par zéro est une erreur (`division by zero`), y compris entre
+flottants : `1.0 / 0.0` ne donne pas `+Inf`. Les autres calculs flottants
+suivent IEEE 754 : `sqrt(-1.0)` vaut `NaN`, un dépassement donne `+Inf`
+(`1e300 * 1e10`).
 
 ### JSON
 
@@ -911,6 +990,8 @@ Autres options :
 | `zix -tokens prog.zix`   | affiche le flux de tokens |
 | `zix -ast prog.zix`      | affiche l'arbre syntaxique |
 | `zix -check prog.zix`    | s'arrête après l'analyse sémantique + ownership |
+| `zix -version`           | version de zix, et si une version plus récente est publiée |
+| `zix -update`            | installe la dernière version publiée (empreinte SHA-256 vérifiée) |
 | `zix -drops prog.zix`    | trace les libérations de mémoire |
 | `zix -bytecode prog.zix` | affiche le bytecode de la VM |
 | `zix -cpuprofile f.prof prog.zix` | profil CPU (à lire avec `go tool pprof`) |

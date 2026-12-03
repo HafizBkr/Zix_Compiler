@@ -186,7 +186,7 @@ func (c *Chan) takeReceiver() *waiter {
 	return nil
 }
 
-func (*Chan) Type() object.Type  { return "CHANNEL" }
+func (*Chan) Type() object.Type  { return "chan" }
 func (*Chan) Inspect() string    { return "chan" }
 func NewChan(capacity int) *Chan { return &Chan{Cap: capacity} }
 

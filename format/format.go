@@ -66,6 +66,18 @@ func scan(src string) []tok {
 			i++
 		case c == ' ' || c == '\t' || c == '\r':
 			i++
+		case c == '/' && i+1 < len(rs) && rs[i+1] == '*': // /* … */ : gardé tel quel
+			j := i + 2
+			for j < len(rs) && !(rs[j] == '*' && j+1 < len(rs) && rs[j+1] == '/') {
+				j++
+			}
+			j = min(j+2, len(rs))
+			k := i
+			for k > 0 && (rs[k-1] == ' ' || rs[k-1] == '\t') {
+				k--
+			}
+			out = append(out, tok{k: kComment, text: string(rs[i:j]), pre: string(rs[k:i])})
+			i = j
 		case c == '/' && i+1 < len(rs) && rs[i+1] == '/':
 			j := i
 			for j < len(rs) && rs[j] != '\n' {
@@ -98,6 +110,16 @@ func scan(src string) []tok {
 			j := i
 			for j < len(rs) && (unicode.IsDigit(rs[j]) || (rs[j] == '.' && j+1 < len(rs) && unicode.IsDigit(rs[j+1]))) {
 				j++
+			}
+			if j < len(rs) && (rs[j] == 'e' || rs[j] == 'E') { // exposant (comme le lexer)
+				e := j + 1
+				if e < len(rs) && (rs[e] == '+' || rs[e] == '-') {
+					e++
+				}
+				if e < len(rs) && unicode.IsDigit(rs[e]) {
+					for j = e; j < len(rs) && unicode.IsDigit(rs[j]); j++ {
+					}
+				}
 			}
 			out = append(out, tok{k: kNumber, text: string(rs[i:j])})
 			i = j
@@ -301,7 +323,8 @@ func space(line []tok, i int, stack []bool) bool {
 		return true
 	}
 	if unary(line, i-1) { // -x, !ok : rien après l'opérateur unaire
-		return false
+		// sauf - -5 : « --5 » serait le décrément
+		return p.text == "-" && t.k == kOp && strings.HasPrefix(t.text, "-")
 	}
 	switch t.k {
 	case kComma, kSemi, kColon, kDot:

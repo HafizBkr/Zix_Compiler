@@ -1,0 +1,14 @@
+// Vérificateur : déclarations en double (ticket #7)
+struct P { x int }
+struct P { y string }
+func f() int { return 1; }
+var f = 5;
+var x int = 1;
+var x = "texte";
+func g() {
+    var a = 1;
+    if a > 0 { var a = 2; print(a); }
+    var a = 3;
+    func h() { }
+    func h() { }
+}

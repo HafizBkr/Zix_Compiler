@@ -168,6 +168,10 @@ func main() {
 	}
 	if len(bins) > 0 {
 		check(write(filepath.Join(*out, "dl", "SHA256SUMS"), []byte(sums.String()), false))
+		// Dernière version publiée, lue par `zix -version` et `zix -update`.
+		rel, err := json.Marshal(map[string]string{"version": *version, "title": title, "title_en": titleEn})
+		check(err)
+		check(write(filepath.Join(*out, "dl", "version.json"), append(rel, '\n'), false))
 	}
 	// GitHub Pages : ne pas passer par Jekyll.
 	check(write(filepath.Join(*out, ".nojekyll"), nil, false))

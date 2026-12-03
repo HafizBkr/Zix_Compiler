@@ -47,7 +47,11 @@ print("executable script");
 chmod +x script.zix && ./script.zix
 ```
 
-Every statement ends with `;`. Comments start with `//`.
+A statement ends with `;`, which may be left out at the end of a line
+(`var x = 1` then `print(x)` on the next line). Two statements on the same
+line are still separated by `;`. Comments are written `// …` up to the end of
+the line, or `/* … */` over one or several lines (not nested; a `/*` without
+`*/` is the error `unterminated comment`).
 
 ---
 
@@ -56,7 +60,7 @@ Every statement ends with `;`. Comments start with `//`.
 | Type     | Example                | Memory semantics   |
 |----------|------------------------|--------------------|
 | `int`    | `42`, `-7`             | copied (Copy)      |
-| `float`  | `3.14`, `2.0`          | copied (Copy)      |
+| `float`  | `3.14`, `2.0`, `1e20`, `2.5e-3` | copied (Copy) |
 | `bool`   | `true`, `false`        | copied (Copy)      |
 | `string` | `"hi"`                 | copied (immutable) |
 | `array`  | `[1, 2, 3]`            | **moved (Move)**   |
@@ -76,6 +80,10 @@ print(f"{{braces}}");                              // {braces}
 
 An expression between braces cannot contain a quote: use a variable for a
 string.
+
+**Floats**: a literal with an exponent (`1e20`, `2.5e-3`, `1E3`) is a
+`float`. When printed, a very large or very small float is written with an
+exponent, as in Go: `print(1e20)` prints `1e+20`; `1e-7` prints `1e-07`.
 
 Mixed arithmetic: an `int` is promoted to `float` when combined with a `float`
 (`7 / 2` gives `3`, `7.0 / 2` gives `3.5`).
@@ -104,6 +112,22 @@ Variables are block-scoped. A single-owner variable (array, map, struct)
 becomes invalid once it has been moved (see §9). `t[f()] += 1` is rejected
 (the index would be computed twice): write `var i = f(); t[i] += 1;`.
 
+**Redeclaration**: a name can be declared only once per scope. A second
+declaration (`var`, `func` or `struct` of the same name in the same scope) is
+the error `x is already declared`. An inner block may shadow an outer
+variable (`var x = 2;` inside an `if` or a bare block).
+
+**Bare block**: `{ … }` on its own, as a statement, opens a scope:
+
+```zix
+var x = 1;
+{
+    var x = 2;      // shadows x until the end of the block
+    print(x);       // 2
+}
+print(x);           // 1
+```
+
 ---
 
 ## 4. Operators
@@ -111,7 +135,14 @@ becomes invalid once it has been moved (see §9). `t[f()] += 1` is rejected
 - Arithmetic: `+` `-` `*` `/` `%`
 - Comparison: `==` `!=` `<` `>` `<=` `>=`
 - Logical (short-circuit): `&&` `||`
-- `+` also concatenates strings.
+- `+` also concatenates strings, and arrays: `[1, 2] + [3]` gives
+  `[1, 2, 3]` (a new array).
+
+**Equality**: `==` compares the value of numbers, booleans and strings, but
+the **identity** of arrays, maps and structs: `[1, 2] == [1, 2]` is `false`
+(two distinct arrays). To compare contents, use `equal(a, b)` (deep
+comparison): `equal([1, [2]], [1, [2]])` is `true`. The operands of `==` may
+have different types (`1 == "1"` is `false`); `1 == 1.0` is `true`.
 
 ---
 
@@ -143,6 +174,13 @@ switch day {
     default { print("weekday"); }
 }
 ```
+
+**Conditions**: `if` and `while` accept a value of any type. `false`, `null`
+and the integer `0` are false. Everything else is true, including `0.0`, `""`
+and `[]`. To test for an empty string or array, write `len(s) == 0`.
+
+`for` iterates over an array or a string; on another type, the checker rejects
+the program (`for: int is not iterable (array or string expected)`).
 
 `break` and `continue` work in `while` and `for`. `switch` **does not fall
 through**: the first matching branch ends the switch.
@@ -209,6 +247,27 @@ func map_(f, arr) {
     return out;
 }
 print(map_(func(n int) int { return n + 1; }, [1, 2, 3]));   // [2, 3, 4]
+```
+
+**Calling a value**: the result of a call, or an array element that is a
+function, can be called directly. In error messages, such a call is named
+`lambda`:
+
+```zix
+func adder(n int) { return func(x) { return x + n; }; }
+print(adder(5)(10));                            // 15
+var ops = [func(a) { return a * 2; }];
+print(ops[0](7));                               // 14
+// adder(1)(1, 2): lambda expects 1 argument(s), got 2
+// var t = [1]; t[0](3): cannot call a value of type int
+```
+
+**Recursive lambda**: a variable's name is visible inside the lambda that
+initializes it, which can therefore call itself:
+
+```zix
+var fact = func(n) { if n <= 1 { return 1; } return n * fact(n - 1); };
+print(fact(5));                                 // 120
 ```
 
 **Return required**: a function (or lambda) that declares a return type must
@@ -437,15 +496,20 @@ The types of a literal's values are checked for **every** struct:
 
 Zix guarantees memory safety **at compile time**, without a garbage collector.
 
-- **Copy** types (`int`, `float`, `bool`) are copied: they can be reused freely.
-- **Move** types (`string`, `array`, struct) have a **single owner**.
-  **Moving** them (assignment, pass by value) invalidates the source:
+- **Copy** types (`int`, `float`, `bool`) and strings (immutable) are copied:
+  they can be reused freely.
+- **Move** types (array, map, struct, closure) have a **single owner**.
+  **Moving** them (assignment, passing to a function that keeps the value)
+  invalidates the source:
 
 ```zix
+var t = [1, 2];
+var u = t;          // t is MOVED to u
+// print(t);        // COMPILE ERROR: t has been moved
+print(u);           // OK
 var s = "hello";
-var t = s;          // s is MOVED to t
-// print(s);        // COMPILE ERROR: s has been moved
-print(t);           // OK
+var s2 = s;         // a string is copied: s stays usable
+print(s, s2);
 ```
 
 ### Borrows (`ref` / `ref mut`)
@@ -514,7 +578,10 @@ var first = accounts[0];    // taking from a container gives a copy
   value is **copied** instead of shared.
 - To modify a caller's value: a `ref mut` parameter (and `ref mut` method
   receiver), like `&mut` in Rust.
-- A borrow (`ref x`) can be neither stored nor returned.
+- A borrow (`ref x`) can be neither stored nor returned: `return ref x` or
+  `var r = ref x` are rejected. A `ref` parameter returned or stored as is
+  (`func f(r ref array) array { return r; }`) gives a **copy**: modifying the
+  result does not touch the caller's variable.
 - Closure: a variable it modifies is moved into it; a variable it reads can no
   longer be modified outside.
 - `put(m, k, v)` modifies `m` in place; `push`, `send` and `spawn` take the
@@ -760,8 +827,8 @@ called as methods: `upper(s)` can be written `s.upper()`, `len(t)` `t.len()`.
 | `starts_with(s, p)`, `ends_with(s, p)` | starts / ends with `p`? | `ends_with("zix.zix", ".zix")` → `true` |
 | `replace(s, old, new)` | replaces every occurrence | `replace("a-b-c", "-", "+")` → `"a+b+c"` |
 | `repeat(s, n)` | repeats `n` times | `repeat("ab", 3)` → `"ababab"` |
-| `ord(c)`, `chr(n)` | code of a character, and back | `ord("A")` → `65`; `chr(90)` → `"Z"` |
-| `format(template, …)` | replaces each `{}` with an argument | `format("{} + {} = {}", 1, 2, 3)` → `"1 + 2 = 3"` |
+| `ord(c)`, `chr(n)` | code of a character, and back (`chr` of an invalid code, negative or above `0x10FFFF`: error) | `ord("A")` → `65`; `chr(90)` → `"Z"` |
+| `format(template, …)` | replaces each `{}` with an argument; there must be as many arguments as `{}`, otherwise error | `format("{} + {} = {}", 1, 2, 3)` → `"1 + 2 = 3"` |
 
 To put variables into a text, formatted strings are often easier to read:
 `f"{name} is {age}"`.
@@ -771,27 +838,35 @@ To put variables into a text, formatted strings are often easier to read:
 | Function | What it does | Example → result |
 |----------|--------------|------------------|
 | `push(t, x)` | returns the array with `x` at the end (reassign it) | `t = push([1, 2], 3)` → `[1, 2, 3]` |
-| `slice(x, start, end)` | part of an array or a string (`end` excluded) | `slice([1, 2, 3, 4], 1, 3)` → `[2, 3]` |
+| `slice(x, start, end)` | part of an array or a string (`end` excluded); bounds outside `0 ≤ start ≤ end ≤ len(x)` are an error, like `t[i]` | `slice([1, 2, 3, 4], 1, 3)` → `[2, 3]` |
 | `reverse(x)` | reverses an array or a string | `reverse("zix")` → `"xiz"` |
-| `sort(t)` | sorted array (numbers or strings) | `sort([3, 1, 2])` → `[1, 2, 3]` |
+| `sort(t)` | sorted array: numbers (`int` and `float` mixed) or strings; an array mixing numbers and strings is an error | `sort([3.5, -1, 2])` → `[-1, 2, 3.5]` |
+| `equal(a, b)` | equality of contents (arrays, maps, structs, deep) | `equal([1, 2], [1, 2])` → `true` |
 | `map()` | creates an empty map | `var m = map();` |
 | `put(m, key, v)` | adds or replaces (modifies `m`) | `put(m, "a", 1);` → `m` is `{a: 1}` |
-| `get(m, key)` | value of a key | `get(m, "a")` → `1` |
+| `get(m, key)` | value of a key, `null` if it does not exist | `get(m, "a")` → `1` |
 | `has(m, key)` | does the key exist? | `has(m, "z")` → `false` |
 | `keys(m)` | array of the keys | `keys(m)` → `["a"]` |
 
-Brackets do the same: `m["a"] = 1` and `m["a"]`.
+Brackets do almost the same: `m["a"] = 1` and `m["a"]`. One difference:
+reading `m["z"]` for a missing key is an **error** (`key not found: "z"`,
+catchable with `try`), whereas `get(m, "z")` returns `null`. Use `has` or `get`
+when the key may be missing.
 
 ### Math
 
 | Function | What it does | Example → result |
 |----------|--------------|------------------|
 | `abs(x)` | absolute value | `abs(-3)` → `3` |
-| `min(a, b)`, `max(a, b)` | smaller, larger | `max(2, 7)` → `7` |
+| `min(a, b)`, `max(a, b)` | smaller, larger (numbers, `int` and `float` mixed; on a tie, the first) | `max(2, 7.5)` → `7.5` |
 | `sqrt(x)`, `pow(x, y)` | square root, power (floats) | `sqrt(16)` → `4`; `pow(2, 10)` → `1024` |
 | `floor(x)`, `ceil(x)`, `round(x)` | rounds down, up, to the nearest (integer) | `round(2.5)` → `3` |
 | `random()` | random float, from 0 to 1 (excluded) | `random()` → `0.42…` |
 | `random_int(n)` | random integer, from 0 to `n` excluded | `random_int(6) + 1` → a die |
+
+A division by zero is an error (`division by zero`), including between
+floats: `1.0 / 0.0` does not give `+Inf`. Other float computations follow
+IEEE 754: `sqrt(-1.0)` is `NaN`, an overflow gives `+Inf` (`1e300 * 1e10`).
 
 ### JSON
 
@@ -902,6 +977,8 @@ Other options:
 | `zix -tokens prog.zix`   | prints the token stream |
 | `zix -ast prog.zix`      | prints the syntax tree |
 | `zix -check prog.zix`    | stops after semantic + ownership analysis |
+| `zix -version`           | zix version, and whether a newer one is published |
+| `zix -update`            | installs the latest published version (SHA-256 fingerprint checked) |
 | `zix -drops prog.zix`    | traces memory releases |
 | `zix -bytecode prog.zix` | prints the VM bytecode |
 | `zix -cpuprofile f.prof prog.zix` | CPU profile (read with `go tool pprof`) |

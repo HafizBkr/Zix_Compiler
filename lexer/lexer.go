@@ -16,6 +16,7 @@ type Lexer struct {
 	line    int
 	col     int
 	queue   []token.Token // jetons déjà produits (chaîne formatée f"…")
+	err     string        // première erreur lexicale (chaîne non fermée)
 }
 
 // New crée un lexer à partir du texte source.
@@ -202,6 +203,21 @@ func (l *Lexer) skipWhitespaceAndComments() {
 			for l.ch != '\n' && l.ch != 0 {
 				l.readChar()
 			}
+		case l.ch == '/' && l.peekChar() == '*': // commentaire /* … */ (non imbriqué)
+			line := l.line
+			l.readChar()
+			l.readChar()
+			for l.ch != 0 && !(l.ch == '*' && l.peekChar() == '/') {
+				l.readChar()
+			}
+			if l.ch == 0 {
+				if l.err == "" {
+					l.err = "line " + itoa(line) + ": unterminated comment"
+				}
+				return
+			}
+			l.readChar()
+			l.readChar()
 		default:
 			return
 		}
@@ -216,8 +232,8 @@ func (l *Lexer) readIdentifier() string {
 	return string(l.input[start:l.pos])
 }
 
-// readNumber lit un entier ou un flottant (123 ou 3.14) ; renvoie le littéral et
-// s'il comporte une partie décimale.
+// readNumber lit un entier ou un flottant (123, 3.14, 1e20, 2.5e-3) ; renvoie
+// le littéral et s'il est flottant (partie décimale ou exposant).
 func (l *Lexer) readNumber() (string, bool) {
 	start := l.pos
 	for isDigit(l.ch) {
@@ -231,12 +247,55 @@ func (l *Lexer) readNumber() (string, bool) {
 			l.readChar()
 		}
 	}
+	if l.ch == 'e' || l.ch == 'E' { // exposant : e, E, suivi de [+-] et de chiffres
+		next := l.peekChar()
+		if isDigit(next) || ((next == '+' || next == '-') && l.readPos+1 < len(l.input) && isDigit(l.input[l.readPos+1])) {
+			isFloat = true
+			l.readChar()
+			if l.ch == '+' || l.ch == '-' {
+				l.readChar()
+			}
+			for isDigit(l.ch) {
+				l.readChar()
+			}
+		}
+	}
 	return string(l.input[start:l.pos]), isFloat
+}
+
+// Err : première erreur lexicale (« line N: unterminated string », N étant la
+// ligne où la chaîne s'ouvre), vide sinon.
+func (l *Lexer) Err() string { return l.err }
+
+// unterminated note une chaîne ouverte à la ligne line et jamais fermée.
+func (l *Lexer) unterminated(line int) {
+	if l.ch == 0 && l.err == "" {
+		l.err = "line " + itoa(line) + ": unterminated string"
+	}
+}
+
+func itoa(n int) string {
+	if n < 10 {
+		return string(rune('0' + n))
+	}
+	return itoa(n/10) + string(rune('0'+n%10))
+}
+
+// CheckSource lit tout le source et renvoie sa première erreur lexicale ("" si
+// aucune). Une chaîne non fermée avale la fin du fichier : le parseur la
+// signale avant toute autre erreur (comme zix.zix, qui lit tout le fichier
+// d'abord).
+func CheckSource(src string) string {
+	l := New(src)
+	for t := l.Next(); t.Type != token.EOF; t = l.Next() {
+	}
+	return l.err
 }
 
 // readString lit le contenu entre guillemets, en gérant les séquences
 // d'échappement (\" \n \t \r \\).
 func (l *Lexer) readString() string {
+	line := l.line
 	l.readChar() // consomme le guillemet ouvrant
 	var sb []rune
 	for l.ch != '"' && l.ch != 0 {
@@ -262,6 +321,7 @@ func (l *Lexer) readString() string {
 		sb = append(sb, l.ch)
 		l.readChar()
 	}
+	l.unterminated(line)
 	l.readChar() // consomme le guillemet fermant (ou EOF)
 	return string(sb)
 }
@@ -282,6 +342,7 @@ func (l *Lexer) Push(toks []token.Token) {
 // guillemet (la chaîne s'arrête au premier " non échappé, comme en Python
 // avant 3.12). Ses jetons prennent la ligne de la chaîne.
 func (l *Lexer) fstring(pos token.Position) []token.Token {
+	line := l.line
 	l.readChar() // guillemet ouvrant
 	var src []rune
 	for l.ch != '"' && l.ch != 0 { // contenu brut, jusqu'au guillemet non échappé
@@ -295,6 +356,7 @@ func (l *Lexer) fstring(pos token.Position) []token.Token {
 		src = append(src, l.ch)
 		l.readChar()
 	}
+	l.unterminated(line)
 	l.readChar() // guillemet fermant
 	return FStringTokens(string(src), pos)
 }

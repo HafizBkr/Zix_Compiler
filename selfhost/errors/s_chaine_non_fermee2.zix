@@ -1,0 +1,6 @@
+// Chaîne non fermée
+// Commande : zix m01_chaine_non_fermee.zix
+// Ce qui devrait se passer : message du genre : chaîne non fermée, ouverte ligne 6
+// Résultat chez moi : Syntax errors: / - line 7: expected ')' but found ''
+
+print("pas fini);

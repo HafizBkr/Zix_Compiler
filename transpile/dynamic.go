@@ -429,6 +429,11 @@ func (d *dyn) stmt(s ast.Statement) {
 	case *ast.VariableDeclaration:
 		d.setLine(n.Line)
 		_, isBorrow := n.Value.(*ast.BorrowExpression)
+		if _, ok := n.Value.(*ast.FunctionLiteral); ok { // lambda récursive : nom visible dans son corps
+			d.declare(n.Name, "zrt.NULL", false)
+			d.line("%s = %s", d.lookup(n.Name).goName, d.expr(n.Value))
+			return
+		}
 		d.declare(n.Name, d.expr(n.Value), isBorrow)
 	case *ast.AssignStatement:
 		d.setLine(n.Line)
@@ -754,6 +759,9 @@ func (d *dyn) expr(e ast.Expression) string {
 
 func (d *dyn) call(n *ast.CallExpression) string {
 	args := d.exprs(n.Arguments)
+	if n.Callee == "__call" { // adder(5)(10) : appel d'une valeur calculée
+		return fmt.Sprintf("zrt.CallV(%d, %s)", n.Line, strings.Join(args, ", "))
+	}
 	v := d.lookup(n.Callee)
 	// Appel direct d'une fonction de premier niveau jamais réaffectée.
 	if fn, ok := d.topFuncs[n.Callee]; ok && v == d.scopes[0][n.Callee] && !d.assigned[n.Callee] {

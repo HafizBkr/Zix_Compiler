@@ -137,7 +137,7 @@ func (vm *VM) isolated() *VM {
 // (ou une valeur *object.Error).
 func (t *VM) callIn(fn object.Object, args []object.Object) object.Object {
 	n := len(args)
-	starter := &object.CompiledFunction{Instructions: code.Make(code.OpCall, n), Name: "spawn"}
+	starter := &object.CompiledFunction{Instructions: code.Make(code.OpCall, n, code.NoName), Name: "spawn"}
 	t.frames[0] = &frame{fn: starter, ip: -1}
 	t.framesIndex = 1
 	t.handlers = t.handlers[:0]
@@ -414,8 +414,9 @@ func (vm *VM) run() error {
 			}
 		case code.OpCall:
 			numArgs := int(code.ReadUint8(ins, ip+1))
-			f.ip++
-			if err := vm.call(numArgs); err != nil {
+			nameIdx := code.ReadUint16(ins, ip+2)
+			f.ip += 3
+			if err := vm.call(numArgs, nameIdx); err != nil {
 				return err
 			}
 		case code.OpCallBuiltin:
@@ -670,8 +671,26 @@ func (vm *VM) builtin(nameIdx uint16) (*object.Builtin, error) {
 	return b, nil
 }
 
-func (vm *VM) call(numArgs int) error {
+// call appelle la valeur sous les arguments ; nameIdx : constante du nom
+// appelé, pour le message d'erreur (code.NoName : la valeur elle-même).
+func (vm *VM) call(numArgs int, nameIdx uint16) error {
 	callee := vm.stack[vm.sp-1-numArgs]
+	if nameIdx == code.ValueCall { // adder(5)(10) : messages au nom de lambda
+		var np int
+		switch fn := callee.(type) {
+		case *object.CompiledFunction:
+			np = fn.NumParams
+		case *object.Closure:
+			np = fn.Fn.NumParams
+		case *object.Builtin:
+			np = numArgs
+		default:
+			return fmt.Errorf("cannot call a value of type %s", callee.Type())
+		}
+		if np != numArgs {
+			return fmt.Errorf("lambda expects %d argument(s), got %d", np, numArgs)
+		}
+	}
 	switch fn := callee.(type) {
 	case *object.CompiledFunction:
 		return vm.callCompiled(fn, nil, numArgs)
@@ -684,6 +703,9 @@ func (vm *VM) call(numArgs int) error {
 		}
 		vm.sp -= numArgs + 1
 		return vm.push(res)
+	}
+	if nameIdx != code.NoName {
+		return fmt.Errorf("%s is not a function", vm.constants[nameIdx].Inspect())
 	}
 	return fmt.Errorf("%s is not a function", callee.Inspect())
 }

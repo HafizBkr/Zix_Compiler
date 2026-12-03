@@ -147,6 +147,16 @@ zix                      # REPL interactif (Ctrl-D pour quitter)</code></pre>
 <pre data-l="en"><code>zix -version
 zix hello.zix            # runs a program
 zix                      # interactive REPL (Ctrl-D to quit)</code></pre>
+	<h3 data-en="Update">Mettre à jour</h3>
+	<p data-l="fr"><code>zix -version</code> dit si une version plus récente est publiée ;
+	<code>zix -update</code> l'installe à la place de l'ancienne (empreinte vérifiée), puis affiche
+	les nouveautés. Relancer la commande d'installation fait la même chose. Zix ne se connecte
+	au site que pour ces deux commandes.</p>
+	<p data-l="en"><code>zix -version</code> tells whether a newer version is published;
+	<code>zix -update</code> installs it in place of the old one (fingerprint checked), then shows
+	what's new. Running the install command again does the same. Zix only contacts the site for
+	these two commands.</p>
+<pre><code>zix -update</code></pre>
 
 	<h3 data-en="Manual download">Téléchargement manuel</h3>
 	<table>

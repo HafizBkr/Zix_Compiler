@@ -165,16 +165,34 @@ func lex_part(src, line0) int {
             i = i + 1;
         } else if c == "/" && i + 1 < n && src[i + 1] == "/" {
             while i < n && src[i] != "\n" { i = i + 1; }
+        } else if c == "/" && i + 1 < n && src[i + 1] == "*" {   // commentaire /* … */
+            var cline = line;
+            i = i + 2;
+            while i < n && !(src[i] == "*" && i + 1 < n && src[i + 1] == "/") {
+                if src[i] == "\n" { line = line + 1; }
+                i = i + 1;
+            }
+            if i >= n { perr_at(cline, "unterminated comment"); }
+            i = i + 2;
         } else if is_digit(c) {
             var start = i;
+            var is_float = false;
             while i < n && is_digit(src[i]) { i = i + 1; }
             if i + 1 < n && src[i] == "." && is_digit(src[i + 1]) {
+                is_float = true;
                 i = i + 1;
                 while i < n && is_digit(src[i]) { i = i + 1; }
-                add_tok("float", slice(src, start, i), line);
-            } else {
-                add_tok("num", slice(src, start, i), line);
             }
+            if i < n && (src[i] == "e" || src[i] == "E") {   // exposant : 1e20, 2.5e-3
+                var j = i + 1;
+                if j < n && (src[j] == "+" || src[j] == "-") { j = j + 1; }
+                if j < n && is_digit(src[j]) {
+                    is_float = true;
+                    i = j;
+                    while i < n && is_digit(src[i]) { i = i + 1; }
+                }
+            }
+            if is_float { add_tok("float", slice(src, start, i), line); } else { add_tok("num", slice(src, start, i), line); }
         } else if is_ident_start(c) {
             var start2 = i;
             while i < n && (is_ident_start(src[i]) || is_digit(src[i])) { i = i + 1; }
@@ -193,6 +211,7 @@ func lex_part(src, line0) int {
                     raw = raw + src[i];
                     i = i + 1;
                 }
+                if i >= n { perr_at(fline, "unterminated string"); }
                 i = i + 1;
                 fstring_tokens(raw, fline);
             } else if has(KEYWORDS, word) { add_tok("kw", word, line); } else { add_tok("id", word, line); }
@@ -215,6 +234,7 @@ func lex_part(src, line0) int {
                 }
                 i = i + 1;
             }
+            if i >= n { perr_at(sline, "unterminated string"); }
             i = i + 1;
             add_tok("str", s, sline);
         } else {
@@ -304,7 +324,7 @@ for b in ["print", "len", "push", "str", "int", "float", "slice", "map",
     "type_of", "raise", "exec", "date", "sleep", "path_join", "path_base",
     "path_dir", "path_ext", "mkdir", "remove", "date_format", "parse_flags", "type_name",
     "starts_with", "ends_with", "is_dir", "matches", "json_pretty",
-    "spawn", "channel", "send", "recv", "close", "yield", "select", "parallel_map", "clone", "try_int", "try_float"] {
+    "spawn", "channel", "send", "recv", "close", "yield", "select", "parallel_map", "clone", "try_int", "try_float", "equal", "__call"] {
     b_code = b_code + 1;
     BUILTINS[b] = b_code;
 }
@@ -506,7 +526,7 @@ func parse_scoped(force, pre, pre_ref) int {
     }
     var stmts = head;
     for st0 in parse_stmts() { stmts = push(stmts, st0); }
-    if tk_kind[p] == "eof" { perr("expected '}' at end of block"); }
+    if tk_kind[p] == "eof" { perr("expected '}' at end of block (opened on line " + str(line) + ")"); }
     eat("}");
     var b = node(35, 0, 0, 0, line);
     nx[b] = stmts;
@@ -641,6 +661,7 @@ var ALL_METHODS = [];              // tout le programme : [type, nom, arité]
 var ALL_IFACES = [];               // [nom, noms des méthodes, arités]
 var ALL_USES = [];                 // contraintes [interface, ligne]
 var PF_DEPTH = 0;                  // profondeur d'imbrication de parse_file
+var FN_CONS = map();               // fonction (nœud) -> contraintes [T Interface] (vérificateur)
 
 func parse_func_rest(kind, line) int {
     eat("(");
@@ -736,7 +757,12 @@ func parse_enum(ename, line) int {
     var vdata = [];
     var any_data = false;
     while !at("}") {
-        names = push(names, field_name(expect_id()));
+        var vline = tk_line[p];
+        var vname0 = field_name(expect_id());
+        for prev in names {
+            if prev == vname0 { perr_at(vline, vname0 + " is already declared in enum " + ename); }
+        }
+        names = push(names, vname0);
         var fs = [];
         var ts = [];
         var has_data = false;
@@ -1130,6 +1156,11 @@ func bind_decl(st, name, is_ref) {
 
 func parse_stmt() int {
     var line = tk_line[p];
+    if at("{") {                       // bloc nu : if true { ... } (comme l'hôte)
+        var bcond = mk_const(true, line);
+        var bbody = parse_block();
+        return node(24, bcond, bbody, -1, line);
+    }
     if tk_kind[p] == "kw" {
         var w = tk_val[p];
         if w == "var" {
@@ -1142,6 +1173,16 @@ func parse_stmt() int {
                 vtype = chan_type(vtype);
             }
             eat("=");
+            if at("func") && tk_val[p + 1] == "(" {   // lambda : son nom est visible dans son corps (récursion)
+                var fvd = node(20, 0, 0, 0, line);
+                ns[fvd] = vname;
+                nv[fvd] = vtype;
+                bind_decl(fvd, vname, 0);
+                var finit = parse_expr();     // (parse_expr agrandit na : pas na[fvd] = parse_expr())
+                na[fvd] = finit;
+                skip_semi();
+                return fvd;
+            }
             var init = parse_expr();          // résolu AVANT la déclaration
             skip_semi();
             var vd = node(20, init, 0, 0, line);
@@ -1210,6 +1251,7 @@ func parse_stmt() int {
             TPARAMS = tparams;
             var fn = parse_func_rest(13, line);
             na[fd] = fn;
+            if len(keys(cons)) > 0 { FN_CONS[str(fn)] = cons; }
             if wrapped { WRAPPERS[fname] = generic_wrapper(fn, base, line, cons); }
             return fd;
         }
@@ -1318,6 +1360,7 @@ func parse_stmt() int {
         if w == "import" {
             p = p + 1;
             if tk_kind[p] != "str" { expected("STRING"); }
+            var written = tk_val[p];
             var path = join_path(ref cur_dir, tk_val[p]);
             p = p + 1;
             var alias = "";
@@ -1331,6 +1374,7 @@ func parse_stmt() int {
             if alias != "" { key = path + " as " + alias; }
             if has(SEEN, key) { return node(36, 0, 0, 0, line); }
             SEEN[key] = true;
+            if !exists(path) { perr_at(line, "cannot import \"" + written + "\": file not found"); }
             var imported = parse_file(path, alias);
             var ib = node(37, 0, 0, 0, line);   // bloc importé (« déplié »)
             nx[ib] = imported;
@@ -1469,6 +1513,7 @@ func parse_unary() int {
         var is_mut = 0;
         if at("mut") { is_mut = 1; p = p + 1; }
         var tline = tk_line[p];
+        if tk_kind[p] != "id" { perr("only a variable, an element or a field can be borrowed (found '" + tk_val[p] + "')"); }
         var rname = expect_id();
         if !(at("[") || at(".")) {
             var target = mk_ident(rname, tline);
@@ -1518,8 +1563,19 @@ func parse_postfix() int {
             if nk[e] == 10 {
                 e = mk_method(ns[e], na[e], nl[e]);    // x.f(a) : appel f(x, a)
             } else {
-                if nk[e] < 15 || nk[e] > 19 { perr("only a function name can be called"); }
-                e = mk_call(ns[e], nl[e]);             // ex. (f)(x)
+                if nk[e] >= 15 && nk[e] <= 19 {
+                    e = mk_call(ns[e], nl[e]);         // ex. (f)(x)
+                } else {                               // adder(5)(10) : __call(valeur, args...)
+                    p = p + 1;
+                    var crest = parse_list(")");
+                    var cargs = [e];
+                    for ca in crest { cargs = push(cargs, ca); }
+                    var vc = node(8, mk_ident("__call", line), len(cargs), 0, line);
+                    ns[vc] = "__call";
+                    nx[vc] = cargs;
+                    nn[vc] = BUILTINS["__call"];
+                    e = vc;
+                }
             }
         } else if at("[") {
             p = p + 1;
@@ -2407,7 +2463,38 @@ func show_all(av) {
     return join(parts, " ");
 }
 
+// equal : égalité de contenu (interp.deepEqual) sur les valeurs invitées
+// (struct = map avec __struct, emprunt = map avec __ref, closure = tableau).
+func guest_equal(x, y) bool {
+    if is_ref(x) { x = deref(x); }
+    if is_ref(y) { y = deref(y); }
+    var tx = guest_type(x);
+    var ty = guest_type(y);
+    if tx == "func" || ty == "func" { return x == y; }   // identité, comme l'hôte
+    if tx == "array" || tx == "map" || tx == "struct" || ty == "array" || ty == "map" || ty == "struct" {
+        if tx != ty { return false; }
+        if tx == "array" {
+            if len(x) != len(y) { return false; }
+            var i = 0;
+            while i < len(x) {
+                if !guest_equal(x[i], y[i]) { return false; }
+                i = i + 1;
+            }
+            return true;
+        }
+        if tx == "struct" && x["__struct"] != y["__struct"] { return false; }
+        if len(keys(x)) != len(keys(y)) { return false; }
+        for k in keys(x) {
+            if !has(y, k) || !guest_equal(x[k], y[k]) { return false; }
+        }
+        return true;
+    }
+    return equal(x, y);
+}
+
 func guest_format(av) {
+    var holes = len(split(av[0], "{}")) - 1;
+    if holes != len(av) - 1 { raise("format: " + str(holes) + " placeholder(s) {} but " + str(len(av) - 1) + " argument(s)"); }
     var pieces = split(av[0], "{}");
     var out = pieces[0];
     var k = 1;
@@ -2555,6 +2642,18 @@ func call_builtin(e, env) {
         case 79 { return guest_clone(av[0]); }
         case 80 { return guest_try(av, true); }
         case 81 { return guest_try(av, false); }
+        case 82 {
+            if len(av) != 2 { raise(format("equal expects 2 arguments, got {}", len(av))); }
+            return guest_equal(av[0], av[1]);
+        }
+        case 83 {                                  // __call(f, args...) : adder(5)(10)
+            var cf = av[0];
+            if !is_closure(cf) { raise("cannot call a value of type " + guest_type(cf)); }
+            if n - 1 != nn[cf[1]] {
+                raise(format("lambda expects {} argument(s), got {}", nn[cf[1]], n - 1));
+            }
+            return guest_call_value(cf, slice(av, 1, n));
+        }
     }
     return NULL;
 }

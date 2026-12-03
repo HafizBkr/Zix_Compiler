@@ -33,3 +33,41 @@ The complete history (from v0.1.0) is in French: [RELEASE_NOTES.md](RELEASE_NOTE
 - Site: "What's new" window (this one) for each new release-notes entry, in French and English; thin scrollbars; site files are no longer served from an old cache.
 - Documentation: standard library as tables (FR/EN), generic structs section, 64-bit integers, required return and call depth.
 - MIT license.
+
+### Test report: messages, checks, library (December 3)
+
+The large test report #7, handled in full, on every engine (interpreter, VM, Go, C, `zix.zix`).
+
+**Language**
+
+- **Calling a value**: `adder(5)(10)`, `ops[0](7)` (it was "only a function name can be called").
+- **Recursive lambda**: `var fact = func(n) { … fact(n - 1) … };` sees its own name.
+- **Bare block** `{ … }` (a scope) and `/* … */` **comments**.
+- **Scientific literals**: `1e20`, `2.5e-3`, `1E3`.
+- **Array concatenation**: `[1, 2] + [3]`.
+- **`equal(a, b)`**: deep equality; `==` still compares the identity of arrays, maps and structs (documented).
+- `min`, `max` and `sort` accept floats (`int` and `float` mixed).
+
+**Stricter errors**
+
+- `slice` out of bounds, `chr` of an invalid code and `format` with a number of arguments different from the number of `{}` are errors (the result used to be silently truncated, garbled or incomplete).
+- The checker rejects: a `struct`, variable or function declared twice in the same scope, a duplicate enum variant, an unknown field of a known struct, `for` over a number, and an argument that does not satisfy the interface constraint of a generic function.
+- Ownership: a global passed to a function that keeps it was copied instead of moved when the parameter had the same name.
+
+**Messages**
+
+- Unterminated string, `f"…"` or comment: the opening line (instead of the end of the file). Unclosed brace: "expected '}' at end of block (opened on line N)". `import` of a missing file: "cannot import "x.zix": file not found".
+- Lowercase type names in errors (`int`, `string`, `array`… instead of `INTEGER`, `STRING`…), identical on every engine.
+- VM: the name of the called function in "… is not a function" (instead of the value).
+- `zix -fmt` keeps the space in `- -5` (otherwise `--`).
+
+**Documentation**
+
+- §9 fixed: strings are copied, a returned `ref` parameter gives a copy.
+- Documented: `;` optional at the end of a line, true and false values in `if` (false: `false`, `null`, `0`), `m[k]` (error) and `get` (`null`) for a missing key, `1.0 / 0.0` (error) and `sqrt(-1.0)` (`NaN`), printing of large floats (`1e+20`), redeclarations.
+
+**Updates**
+
+- `zix -update` downloads the latest published version, checks its SHA-256 fingerprint and replaces the executable in place (on Windows too, where a running `.exe` cannot be overwritten), then shows the title of what's new and the link to the release notes.
+- `zix -version` tells whether a newer version is published. Zix only contacts the site for these two commands; offline, `-version` stays silent.
+- Running the install command again on an existing installation prints "Updated: old → new" (or "Already up to date") instead of "Installed".

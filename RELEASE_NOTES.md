@@ -1125,3 +1125,41 @@ Changement majeur de sémantique : **propriété unique par défaut**.
 - Documentation : bibliothèque standard en tableaux (FR/EN), section structs génériques, entiers 64 bits, retour obligatoire et profondeur d'appel.
 - Site : fenêtre « Nouveautés » (cette fenêtre) à chaque nouvelle entrée des notes de version, en français et en anglais ; barres de défilement fines ; les fichiers du site ne sont plus servis depuis un ancien cache.
 - Licence MIT.
+
+### Retours de test : messages, vérifications, bibliothèque (3 décembre)
+
+Le grand rapport de test #7, traité en entier, sur tous les moteurs (interpréteur, VM, Go, C, `zix.zix`).
+
+**Langage**
+
+- **Appel d'une valeur** : `ajouteur(5)(10)`, `ops[0](7)` (c'était « only a function name can be called »).
+- **Lambda récursive** : `var fact = func(n) { … fact(n - 1) … };` voit son propre nom.
+- **Bloc nu** `{ … }` (une portée) et **commentaires** `/* … */`.
+- **Littéraux scientifiques** : `1e20`, `2.5e-3`, `1E3`.
+- **Concaténation de tableaux** : `[1, 2] + [3]`.
+- **`equal(a, b)`** : égalité profonde ; `==` compare toujours l'identité des tableaux, maps et structs (documenté).
+- `min`, `max` et `sort` acceptent les flottants (`int` et `float` mêlés).
+
+**Erreurs plus strictes**
+
+- `slice` hors limites, `chr` d'un code invalide et `format` avec un nombre d'arguments différent du nombre de `{}` sont des erreurs (le résultat était tronqué, illisible ou incomplet en silence).
+- Le checker refuse : un `struct`, une variable ou une fonction déclarés deux fois dans la même portée, une variante d'enum en double, un champ inconnu d'une struct connue, `for` sur un nombre, et un argument qui ne satisfait pas la contrainte d'interface d'une fonction générique.
+- Ownership : une globale passée à une fonction qui la garde n'était pas déplacée (mais copiée) quand le paramètre avait le même nom qu'elle.
+
+**Messages**
+
+- Chaîne, `f"…"` ou commentaire non fermés : la ligne d'ouverture (au lieu de la fin du fichier). Accolade non fermée : « expected '}' at end of block (opened on line N) ». `import` d'un fichier absent : « cannot import "x.zix": file not found ».
+- Noms de types en minuscules dans les erreurs (`int`, `string`, `array`… au lieu de `INTEGER`, `STRING`…), identiques sur tous les moteurs.
+- VM : le nom de la fonction appelée dans « … is not a function » (au lieu de la valeur).
+- `zix -fmt` garde l'espace de `- -5` (sinon `--`).
+
+**Documentation**
+
+- §9 corrigée : les chaînes se copient, un paramètre `ref` renvoyé donne une copie.
+- Documentés : `;` facultatif en fin de ligne, valeurs vraies et fausses dans `if` (faux : `false`, `null`, `0`), `m[k]` (erreur) et `get` (`null`) pour une clé absente, `1.0 / 0.0` (erreur) et `sqrt(-1.0)` (`NaN`), affichage des grands flottants (`1e+20`), redéclarations.
+
+**Mises à jour**
+
+- `zix -update` télécharge la dernière version publiée, vérifie son empreinte SHA-256 et remplace l'exécutable en place (sous Windows aussi, où un `.exe` en cours d'exécution ne peut pas être écrasé), puis affiche le titre des nouveautés et le lien vers les notes de version.
+- `zix -version` dit si une version plus récente est publiée. Zix ne se connecte au site que pour ces deux commandes ; hors ligne, `-version` reste silencieux.
+- Relancer la commande d'installation sur une installation existante affiche « Mis à jour : ancienne → nouvelle » (ou « Déjà à jour ») au lieu de « Installé ».

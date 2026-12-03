@@ -295,8 +295,14 @@ func gg_stmt(st) {
     switch nk[st] {
         case 20 {
             gg_set_line(nl[st]);
-            var value = gg_expr(na[st]);
-            gg_declare(ns[st], value, nk[na[st]] == 14);
+            if nk[na[st]] == 13 {                  // lambda récursive : nom visible dans son corps
+                gg_declare(ns[st], "zrt.NULL", false);
+                var lam = gg_expr(na[st]);
+                gg_line(gg_lookup(ns[st])["go"] + " = " + lam);
+            } else {
+                var value = gg_expr(na[st]);
+                gg_declare(ns[st], value, nk[na[st]] == 14);
+            }
         }
         case 21 {
             var t = na[st];
@@ -596,6 +602,7 @@ func gg_expr(e) {
 func gg_call(e) {
     var name = ns[e];
     var args = gg_exprs(nx[e]);
+    if name == "__call" { return "zrt.CallV(" + str(nl[e]) + ", " + join(args, ", ") + ")"; }
     var v = gg_lookup(name);
     if has(GG_TOPFUNCS, name) && v == GG_SCOPES[0][name] && !has(GG_ASSIGNED, name) {
         var np = nn[na[GG_TOPFUNCS[name]]];

@@ -40,14 +40,16 @@ func IsMove(t Type) bool {
 type Symbol struct {
 	Name   string
 	Type   Type
-	Arity  int    // nombre de paramètres si Type == Func
-	Ret    Type   // type de retour déclaré (Unknown sinon)
-	Params []Type // types déclarés des paramètres (Unknown si non annotés)
+	Arity  int               // nombre de paramètres si Type == Func
+	Ret    Type              // type de retour déclaré (Unknown sinon)
+	Params []Type            // types déclarés des paramètres (Unknown si non annotés)
+	Cons   map[string]string // paramètre de type -> interface qui le contraint
 }
 
 // Scope est une portée lexicale chaînée à sa portée parente.
 type Scope struct {
 	symbols map[string]Symbol
+	decls   map[string]bool // noms déclarés ici par var ou func (pas les paramètres)
 	outer   *Scope
 }
 
@@ -66,6 +68,19 @@ func NewEnclosedScope(outer *Scope) *Scope {
 // Define enregistre un symbole dans la portée courante.
 func (s *Scope) Define(sym Symbol) {
 	s.symbols[sym.Name] = sym
+}
+
+// Declare note une déclaration (var, func) dans cette portée ; false si le nom
+// y est déjà déclaré.
+func (s *Scope) Declare(name string) bool {
+	if s.decls == nil {
+		s.decls = map[string]bool{}
+	}
+	if s.decls[name] {
+		return false
+	}
+	s.decls[name] = true
+	return true
 }
 
 // Resolve recherche un symbole en remontant la chaîne des portées.

@@ -131,7 +131,7 @@ func TestStrictErrors(t *testing.T) {
 // programme rattrape des erreurs : le saut vers catch ne libère pas encore les
 // valeurs en cours).
 var noGCPrograms = map[string]bool{
-	"examples/strict.zix": false, "examples/nogc_stress.zix": false, "examples/features.zix": false,
+	"examples/strict.zix": false, "testdata/ticket7.zix": false, "examples/nogc_stress.zix": false, "examples/features.zix": false,
 	"examples/script.zix": false, "examples/structs.zix": false, "examples/showcase.zix": false,
 	"examples/borrows.zix": false, "examples/demo.zix": false, "examples/drops.zix": false,
 	"examples/loops.zix": false, "examples/mini_lexer.zix": false, "examples/selfhost_calc.zix": false,

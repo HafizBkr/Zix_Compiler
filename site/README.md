@@ -20,6 +20,7 @@ Ce dépôt contient son site public : le code de Zix lui-même n’est pas ici.
   ```powershell
   irm @SITE_URL@/install.ps1 | iex             # Windows (PowerShell)
   ```
+- **Mettre à jour / Update** : `zix -update` (`zix -version` dit si une version plus récente existe / tells whether a newer one exists)
 
 ## Donner un retour / Feedback
 

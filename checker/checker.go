@@ -17,6 +17,7 @@ import (
 // Checker accumule les erreurs sémantiques d'un programme.
 type Checker struct {
 	scope     *types.Scope
+	root      *types.Scope // portée globale
 	errors    []string
 	inFunc    bool                             // sommes-nous dans le corps d'une fonction ? (pour return)
 	fnName    string                           // fonction en cours (pour vérifier ses return)
@@ -48,13 +49,14 @@ func New() *Checker {
 			"exists": 1, "list_dir": 1, "match": 2, "find_all": 2, "http_get": 1,
 			"type_of": 1, "type_name": 1, "select": 1, "parallel_map": 2, "clone": 1, "try_int": 1, "try_float": 1, "spawn": -1, "channel": -1, "send": 2, "recv": 1, "close": 1, "yield": 0, "starts_with": 2, "ends_with": 2, "is_dir": 1, "matches": 2, "json_pretty": 1, "raise": 1, "exec": 1, "date": 1, "sleep": 1,
 			"path_join": 2, "path_base": 1, "path_dir": 1, "path_ext": 1,
-			"mkdir": 1, "remove": 1, "date_format": 2, "parse_flags": 1,
+			"mkdir": 1, "remove": 1, "date_format": 2, "parse_flags": 1, "equal": 2, "__call": -1,
 		},
 		structs:   map[string][]string{},
 		fieldTyps: map[string]map[string]types.Type{},
 		typeParms: map[string][]string{},
 		enums:     map[string]map[string]bool{},
 	}
+	c.root = c.scope
 	return c
 }
 
@@ -70,6 +72,7 @@ func (c *Checker) errorf(format string, args ...any) {
 // définition). Seconde passe : analyser chaque instruction.
 func (c *Checker) Check(prog *ast.Program) bool {
 	declaredFn := map[string]bool{}
+	declaredStruct := map[string]bool{}
 	for _, stmt := range prog.Statements {
 		switch s := stmt.(type) {
 		case *ast.FunctionDeclaration:
@@ -78,8 +81,14 @@ func (c *Checker) Check(prog *ast.Program) bool {
 				c.errorf("function %s is already declared", s.Name)
 			}
 			declaredFn[s.Name] = true
+			c.scope.Declare(s.Name)
 			c.scope.Define(funcSymbol(s))
 		case *ast.StructDeclaration:
+			if declaredStruct[s.Name] {
+				c.line = s.Line
+				c.errorf("struct %s is already declared", s.Name)
+			}
+			declaredStruct[s.Name] = true
 			c.registerStruct(s)
 		case *ast.EnumDeclaration:
 			c.registerEnum(s)
@@ -126,6 +135,12 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 	}
 	switch s := stmt.(type) {
 	case *ast.VariableDeclaration:
+		if !c.scope.Declare(s.Name) {
+			c.errorf("%s is already declared", s.Name)
+		}
+		if _, ok := s.Value.(*ast.FunctionLiteral); ok { // lambda récursive : son nom est visible dans son corps
+			c.scope.Define(types.Symbol{Name: s.Name, Type: types.Func})
+		}
 		t := c.checkExpression(s.Value)
 		if s.Type != "" {
 			want := types.Type(s.Type)
@@ -180,6 +195,10 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 			c.errorf("'continue' outside a loop")
 		}
 	case *ast.FunctionDeclaration:
+		if c.scope != c.root && !c.scope.Declare(s.Name) {
+			c.line = s.Line
+			c.errorf("%s is already declared", s.Name)
+		}
 		c.checkFunction(s)
 	case *ast.IfStatement:
 		c.checkExpression(s.Condition)
@@ -194,6 +213,10 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 		c.loopDepth--
 	case *ast.ForStatement:
 		it := c.checkExpression(s.Iterable)
+		if it == types.Int || it == types.Float || it == types.Bool {
+			c.line = line
+			c.errorf("for: %s is not iterable (array or string expected)", it)
+		}
 		c.loopDepth++
 		outer := c.scope
 		c.scope = types.NewEnclosedScope(outer)
@@ -527,6 +550,12 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 			}
 		}
 		tt := c.checkExpression(e.Target)
+		base, _, _ := types.SplitType(string(tt))
+		if fields, ok := c.structs[base]; ok && !contains(fields, e.Field) {
+			c.line = e.Line
+			c.errorf("unknown field '%s' for struct %s", e.Field, base)
+			return types.Unknown
+		}
 		return c.fieldType(tt, e.Field)
 	}
 	return types.Unknown
@@ -831,6 +860,14 @@ func (c *Checker) checkInfix(e *ast.InfixExpression) types.Type {
 		}
 		return types.String
 	}
+	// Concaténation de tableaux : `[1] + [2]` ; array[T] + array[T] garde T.
+	isArr := func(t types.Type) bool { _, ok := ElemType(t); return ok || t == types.Array }
+	if e.Operator == "+" && isArr(lt) && isArr(rt) {
+		if lt == rt {
+			return lt
+		}
+		return types.Array
+	}
 	// Arithmétique numérique : int et float (result float si un flottant).
 	numeric := func(t types.Type) bool { return t == types.Int || t == types.Float }
 	if lt != types.Unknown && rt != types.Unknown {
@@ -903,6 +940,9 @@ func (c *Checker) checkCall(e *ast.CallExpression) types.Type {
 	}
 	bound := map[types.Type]types.Type{} // paramètre de type -> type de l'argument
 	for k, pt := range sym.Params {
+		if tp, ok := typeParam(pt); ok && k < len(argTypes) && sym.Cons[tp] != "" && scalarType(argTypes[k]) {
+			c.errorf("%s does not implement %s", argTypes[k], sym.Cons[tp])
+		}
 		if tp, ok := typeParam(pt); ok && k < len(argTypes) && scalarType(argTypes[k]) {
 			if b, seen := bound[pt]; seen && b != argTypes[k] {
 				c.errorf("%s: %s cannot be both %s and %s", e.Callee, tp, b, argTypes[k])
@@ -983,7 +1023,7 @@ func typeParam(t types.Type) (string, bool) {
 // funcSymbol : symbole d'une fonction déclarée (arité, types déclarés).
 func funcSymbol(fn *ast.FunctionDeclaration) types.Symbol {
 	sym := types.Symbol{Name: fn.Name, Type: types.Func, Arity: len(fn.Parameters),
-		Ret: declType(fn, fn.ReturnType)}
+		Ret: declType(fn, fn.ReturnType), Cons: fn.Constraints}
 	for _, p := range fn.Parameters {
 		sym.Params = append(sym.Params, declType(fn, p.Type))
 	}
@@ -1009,6 +1049,15 @@ var builtinResult = map[string]types.Type{
 	"sort": types.Array, "push": types.Array, "read_lines": types.Array, "find_all": types.Array,
 	"list_dir": types.Array, "cli_args": types.Array, "type_of": types.String,
 	"type_name": types.String, "parallel_map": types.Array,
-	"json_pretty": types.String, "starts_with": types.Bool, "ends_with": types.Bool,
+	"json_pretty": types.String, "starts_with": types.Bool, "ends_with": types.Bool, "equal": types.Bool,
 	"is_dir": types.Bool, "matches": types.Bool,
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }

@@ -147,7 +147,7 @@ var programs = []string{
 	"examples/mini_lexer.zix", "examples/scripting.zix", "examples/script.zix",
 	"examples/selfhost_calc.zix", "examples/showcase.zix",
 	"examples/stdlib2.zix", "examples/structs.zix", "examples/vm.zix", "examples/methods.zix", "examples/interfaces.zix", "examples/concurrence.zix", "examples/parallele.zix", "examples/stdlib3.zix", "examples/copies.zix", "examples/tableaux_types.zix", "examples/boucles_natives.zix", "examples/emprunts.zix", "examples/affectations.zix", "examples/chaines.zix", "examples/maps_typees.zix", "examples/enums.zix", "examples/option_result.zix", "examples/emprunts_elements.zix", "examples/generiques.zix",
-	"testdata/sort_mixte.zix", "testdata/recursion_profonde.zix", "testdata/retours_complets.zix",
+	"testdata/sort_mixte.zix", "testdata/ticket7.zix", "testdata/recursion_profonde.zix", "testdata/retours_complets.zix",
 	"testdata/entiers_limites.zix",
 }
 

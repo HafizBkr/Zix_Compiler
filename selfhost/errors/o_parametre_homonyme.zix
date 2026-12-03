@@ -1,0 +1,9 @@
+// Un paramètre du même nom qu'une globale ne fait pas de cette globale une
+// « globale lue par une fonction » : passée à une fonction qui la garde, elle
+// est déplacée (ticket #7).
+struct P { x int }
+func prend(p P) P { return p; }
+var p = P{x: 1};
+var q = prend(p);
+q.x = 50;
+print(p, q);

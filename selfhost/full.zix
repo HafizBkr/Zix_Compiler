@@ -91,7 +91,7 @@ print("types:", type_of(1), type_of(1.5), type_of("s"), type_of([1]),
       type_of(map()), type_of(compte), type_of(compteur));
 print("float:", 7 / 2, 7.0 / 2, sqrt(16.0), round(2.6), -3 % 2);
 print("chaine:", "tab\there", "quote \"ok\"", len("héllo"), "abc"[1]);
-print(format("{} + {} = {}, reste {}", 1, 2, 1 + 2));
+print(format("{} + {} = {}", 1, 2, 1 + 2));
 print("json:", json_str(compte), json_str([1, "x", true]));
 var trie = sort([5, 3, 9, 1]);
 print("sort:", trie, reverse(trie), join(split("a-b-c", "-"), "+"));

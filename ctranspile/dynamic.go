@@ -924,6 +924,14 @@ func (g *cdyn) stmt1(s ast.Statement, mark tmark) tmark {
 	switch n := s.(type) {
 	case *ast.VariableDeclaration:
 		g.setLine(n.Line)
+		if _, ok := n.Value.(*ast.FunctionLiteral); ok { // lambda récursive : nom visible dans son corps
+			g.declare(n.Name, "ZNIL", false)
+			mark = g.tmark()
+			val := g.own(n.Value)
+			g.flush(mark)
+			g.store(g.lookup(n.Name), val, n.Name)
+			return g.tmark()
+		}
 		val := g.own(n.Value)
 		_, isBorrow := n.Value.(*ast.BorrowExpression)
 		g.flush(mark)
@@ -1399,6 +1407,12 @@ func (g *cdyn) expr(e ast.Expression) string {
 
 func (g *cdyn) call(n *ast.CallExpression) string {
 	g.setLine(n.Line) // l'appel fixe la ligne avant d'évaluer ses arguments
+	if n.Callee == "__call" && len(n.Arguments) > 0 {
+		// adder(5)(10) : appel d'une valeur calculée
+		callee := g.btemp(g.expr(n.Arguments[0]))
+		list, cnt := g.argsOwned(n.Arguments[1:])
+		return g.temp(fmt.Sprintf("zr_callv(%s, %d, %s)", callee, cnt, list))
+	}
 	v := g.lookup(n.Callee)
 	if fn, ok := g.topFuncs[n.Callee]; ok && v == g.globals[n.Callee] && !g.assigned[n.Callee] {
 		if len(n.Arguments) != len(fn.Parameters) {

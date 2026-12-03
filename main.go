@@ -74,10 +74,19 @@ func main() {
 	outPath := flag.String("o", "", "output file for -build (default: program name)")
 	doFmt := flag.Bool("fmt", false, "reformat the source and print it, then exit")
 	cpuProfile := flag.String("cpuprofile", "", "write a CPU profile to this file")
-	showVersion := flag.Bool("version", false, "print the zix version and exit")
+	showVersion := flag.Bool("version", false, "print the zix version (and whether a newer one is published), then exit")
+	update := flag.Bool("update", false, "download and install the latest published version of zix")
 	flag.Parse()
 	if *showVersion {
 		fmt.Printf("zix %s (%s/%s, %s)\n", Version, runtime.GOOS, runtime.GOARCH, runtime.Version())
+		reportLatest()
+		return
+	}
+	if *update {
+		if err := selfUpdate(); err != nil {
+			fmt.Fprintf(os.Stderr, "zix -update: %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 	// Options après le fichier (zix -build prog.zix -o prog) : prises en compte
@@ -524,6 +533,9 @@ func loadModule(path, alias string, seen, structNames map[string]bool, reg *pars
 			if err != nil {
 				return nil, []string{err.Error()}
 			}
+			if _, err := os.Stat(ipath); err != nil {
+				return nil, []string{fmt.Sprintf("line %d: cannot import \"%s\": file not found", imp.Line, imp.Path)}
+			}
 			sub, errs := loadModule(ipath, imp.Alias, seen, structNames, reg)
 			if len(errs) > 0 {
 				return nil, errs
@@ -607,6 +619,9 @@ func loadFileReg(path string, seen, structNames map[string]bool, reg *parser.Reg
 			ipath, err := resolveImport(dir, imp.Path)
 			if err != nil {
 				return nil, []string{err.Error()}
+			}
+			if _, err := os.Stat(ipath); err != nil {
+				return nil, []string{fmt.Sprintf("line %d: cannot import \"%s\": file not found", imp.Line, imp.Path)}
 			}
 			sub, errs := loadModule(ipath, imp.Alias, seen, structNames, reg)
 			if len(errs) > 0 {

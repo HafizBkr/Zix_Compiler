@@ -103,7 +103,7 @@ func New() *Checker {
 			"random": true, "random_int": true, "now": true, "getenv": true, "exit": true,
 			"format": true, "json_parse": true, "json_str": true,
 			"exists": true, "list_dir": true, "match": true, "find_all": true, "http_get": true,
-			"type_of": true, "type_name": true, "select": true, "parallel_map": true, "clone": true, "try_int": true, "try_float": true, "spawn": true, "channel": true, "send": true, "recv": true, "close": true, "yield": true, "starts_with": true, "ends_with": true, "is_dir": true, "matches": true, "json_pretty": true, "raise": true, "exec": true, "date": true, "sleep": true,
+			"type_of": true, "type_name": true, "select": true, "parallel_map": true, "clone": true, "try_int": true, "try_float": true, "spawn": true, "channel": true, "send": true, "recv": true, "close": true, "yield": true, "starts_with": true, "ends_with": true, "is_dir": true, "matches": true, "json_pretty": true, "equal": true, "raise": true, "exec": true, "date": true, "sleep": true,
 			"path_join": true, "path_base": true, "path_dir": true, "path_ext": true,
 			"mkdir": true, "remove": true, "date_format": true, "parse_flags": true,
 		},
@@ -149,7 +149,16 @@ func (c *Checker) Check(prog *ast.Program) bool {
 		c.inferBorrows(fns)
 		c.fnReads = map[string]bool{}
 		for _, fn := range fns {
-			capturedNames(fn.Body.Statements, c.fnReads)
+			// Un paramètre masque la globale de même nom : func f(p P)
+			// ne lit pas la globale p.
+			names := map[string]bool{}
+			capturedNames(fn.Body.Statements, names)
+			for _, p := range fn.Parameters {
+				delete(names, p.Name)
+			}
+			for n := range names {
+				c.fnReads[n] = true
+			}
 		}
 	}
 	c.push()
@@ -653,6 +662,10 @@ func (c *Checker) analyzeCall(call *ast.CallExpression) {
 
 	s, hasSig := c.funcs[call.Callee]
 	for idx, a := range call.Arguments {
+		if call.Callee == "__call" && idx == 0 { // adder(5)(10) : la valeur appelée est lue
+			c.read(a)
+			continue
+		}
 		if c.Strict && call.Method && idx == 0 {
 			// x.m(...) : le récepteur est emprunté si la méthode le prend par ref.
 			if ref, mut := c.receiverMode(call.Callee); ref {

@@ -15,7 +15,8 @@
   "repository": {
     "comments": {
       "patterns": [
-        { "name": "comment.line.double-slash.zix", "match": "//.*$" }
+        { "name": "comment.line.double-slash.zix", "match": "//.*$" },
+        { "name": "comment.block.zix", "begin": "/\\*", "end": "\\*/" }
       ]
     },
     "strings": {
@@ -28,6 +29,7 @@
     },
     "numbers": {
       "patterns": [
+        { "name": "constant.numeric.float.zix", "match": "\\b[0-9]+(\\.[0-9]+)?[eE][+-]?[0-9]+\\b" },
         { "name": "constant.numeric.float.zix", "match": "\\b[0-9]+\\.[0-9]+\\b" },
         { "name": "constant.numeric.integer.zix", "match": "\\b[0-9]+\\b" }
       ]
@@ -58,7 +60,7 @@
     },
     "builtins": {
       "name": "support.function.builtin.zix",
-      "match": "\\b(print|len|str|int|float|range|input|cli_args|exit|upper|lower|trim|split|join|contains|replace|repeat|ord|chr|format|push|slice|reverse|sort|map|put|get|has|keys|abs|min|max|sqrt|pow|floor|ceil|round|random|random_int|json_parse|json_str|read_file|read_lines|write_file|exists|list_dir|getenv|now|match|find_all|http_get|type_of|type_name|spawn|select|parallel_map|clone|channel|send|recv|close|yield|starts_with|ends_with|is_dir|matches|json_pretty|raise|exec|date|sleep|path_join|path_base|path_dir|path_ext|mkdir|remove|date_format|parse_flags)\\b"
+      "match": "\\b(print|len|str|int|float|range|input|cli_args|exit|upper|lower|trim|split|join|contains|replace|repeat|ord|chr|format|equal|push|slice|reverse|sort|map|put|get|has|keys|abs|min|max|sqrt|pow|floor|ceil|round|random|random_int|json_parse|json_str|read_file|read_lines|write_file|exists|list_dir|getenv|now|match|find_all|http_get|type_of|type_name|spawn|select|parallel_map|clone|channel|send|recv|close|yield|starts_with|ends_with|is_dir|matches|json_pretty|raise|exec|date|sleep|path_join|path_base|path_dir|path_ext|mkdir|remove|date_format|parse_flags)\\b"
     },
     "functions": {
       "name": "entity.name.function.zix",

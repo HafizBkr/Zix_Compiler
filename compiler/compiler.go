@@ -358,6 +358,27 @@ func (c *Compiler) stmt(s ast.Statement) error {
 	switch n := s.(type) {
 	case *ast.VariableDeclaration:
 		c.setLine(n.Line)
+		if _, ok := n.Value.(*ast.FunctionLiteral); ok {
+			// Lambda récursive : son nom existe avant elle (en cellule si elle
+			// se capture), puis reçoit la closure.
+			sym, err := c.define(n.Name)
+			if err != nil {
+				return err
+			}
+			if sym.boxed {
+				c.emit(code.OpNull)
+				c.storeNew(sym)
+			}
+			if err := c.expr(n.Value); err != nil {
+				return err
+			}
+			if sym.boxed {
+				c.store(sym)
+			} else {
+				c.storeNew(sym)
+			}
+			return nil
+		}
 		if err := c.expr(n.Value); err != nil {
 			return err
 		}
@@ -891,7 +912,16 @@ func (c *Compiler) compileCall(n *ast.CallExpression) error {
 				return err
 			}
 		}
-		c.emit(code.OpCall, len(n.Arguments))
+		c.emit(code.OpCall, len(n.Arguments), c.strConstant(n.Callee))
+		return nil
+	}
+	if n.Callee == "__call" && len(n.Arguments) > 0 { // appel d'une valeur calculée
+		for _, a := range n.Arguments {
+			if err := c.expr(a); err != nil {
+				return err
+			}
+		}
+		c.emit(code.OpCall, len(n.Arguments)-1, code.ValueCall)
 		return nil
 	}
 	if !interp.IsBuiltin(n.Callee) {
