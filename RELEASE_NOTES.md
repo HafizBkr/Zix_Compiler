@@ -24,7 +24,7 @@ Rendre Zix plus utilisable au quotidien.
 Tout est complet : les quatre backends couvrent tout le langage, et Zix se
 compile lui-même.
 
-### 🏔️ Zix se compile lui-même
+### Zix se compile lui-même
 
 - `selfhost/gogen.zix` : le compilateur Zix → Go écrit en Zix. Il produit le
   même code Go que le compilateur natif, octet par octet, pour chaque
@@ -33,7 +33,7 @@ compile lui-même.
   le Zix natif se recompile ; le résultat, compilé à son tour, reproduit
   exactement le même code.
 
-### ⚡ Transpileurs Go et C complets
+### Transpileurs Go et C complets
 
 - Mode **dynamique** (tout le langage : closures, `try`, maps, structs,
   flottants, bibliothèque standard) et mode **typé** (vitesse native) choisi
@@ -53,14 +53,14 @@ compile lui-même.
   16 (sorties différentes, Go invalide, refus) — la README annonçait à tort
   « tout le langage ».
 
-### 🩺 Erreurs de syntaxe identiques
+### Erreurs de syntaxe identiques
 
 - Le parseur natif signale la **première** erreur de syntaxe (les suivantes
   n'étaient que des cascades trompeuses).
 - `zix.zix` donne exactement la même (texte, ligne) et refuse exactement les
   mêmes programmes : corpus de 42 erreurs de syntaxe (`selfhost/errors/s_*`).
 
-### 🐛 Corrections
+### Corrections
 
 - **Ownership** : un move dans une branche qui se termine par `return` était
   signalé à tort après le `if` / `switch` (retour anticipé). `break` / `continue`
@@ -71,7 +71,7 @@ compile lui-même.
 
 ## v1.8.0 — 2026-11-30
 
-### 🏔️ Bootstrap complet
+### Bootstrap complet
 
 - **Les analyses statiques de Zix sont écrites en Zix** (`selfhost/check.zix`) :
   vérification des types et analyse d'ownership, traduites fonction par
@@ -83,7 +83,7 @@ compile lui-même.
   couvre chaque message d'erreur), `TestBootstrap`. Vérifiés par mutation : une
   règle désactivée fait échouer le test.
 
-### ⚡ VM mise à niveau : tout le langage
+### VM mise à niveau : tout le langage
 
 - Closures (capture par référence via des cellules, variable fraîche à chaque
   tour de boucle), lambdas, fonctions locales récursives.
@@ -96,7 +96,7 @@ compile lui-même.
   exemple ; `zix.zix` tourne sur la VM.
 - Gain : ×1,5 à ×1,6 sur micro-benchmarks, ×2,3 à ×3,3 sur de vrais programmes.
 
-### 🐛 Corrections
+### Corrections
 
 - **`push`** : écrire dans le nouveau tableau modifiait aussi l'ancien
   (introduit par l'optimisation O(1) de la v1.7) — copie à l'écriture du
@@ -115,7 +115,7 @@ compile lui-même.
 
 ## v1.7.0 — 2026-11-29
 
-### 🏔️ Auto-hébergement complet (exécution)
+### Auto-hébergement complet (exécution)
 
 - **`selfhost/zix.zix` couvre tout le langage exécutable** : `for … in`,
   `break`/`continue`, `switch`, lambdas et closures, `struct`, `enum`, maps,
@@ -129,14 +129,14 @@ compile lui-même.
   portées en tableaux, super-instructions. Surcoût vs natif : 180× → 58×
   (`fib`), 125× → 37× (boucles).
 
-### ✨ Langage
+### Langage
 
 - `type_of(x)` (réflexion) et `raise(msg)` (lever une erreur rattrapable).
 - Lecture indexée des maps : `m["clé"]`.
 - Champs de struct typés et virgule finale : `struct P { x int, y int, }`
   (la documentation montrait déjà cette syntaxe, qui était refusée).
 
-### ⚡ Performances de l'interpréteur (profitent à tout programme)
+### Performances de l'interpréteur (profitent à tout programme)
 
 - `push` en **O(1) amorti** (recopiait tout le tableau : construire une liste
   était quadratique) — aussi dans la VM.
@@ -148,7 +148,7 @@ compile lui-même.
   mémoïsé ; `inlineCap` réglé à 2 (mesuré en A/B).
 - Nouvelle option `-cpuprofile` pour profiler un programme Zix.
 
-### 🐛 Corrections
+### Corrections
 
 - **Boucle infinie / closures corrompues** : une closure créée dans un `switch`
   ou un `try` capturait une portée recyclée par le pool d'environnements.
@@ -159,19 +159,19 @@ compile lui-même.
 
 ## v1.6.0 — 2026-11-29
 
-### 🏔️ Auto-hébergement : Zix exécute Zix
+### Auto-hébergement : Zix exécute Zix
 
 - **`selfhost/zix.zix`** : un interpréteur de Zix écrit en Zix (lexer, parseur
   à descente récursive, AST en tableaux parallèles, évaluateur avec pile de
   portées, fonctions, récursion). Sortie identique à l'interpréteur natif sur
   `selfhost/demo.zix` (test `TestSelfHosting`).
 
-### ✨ Langage
+### Langage
 
 - **`else if`** (chaînage de conditions).
 - **Affectation indexée** `a[i] = v` (tableaux) et `m["k"] = v` (maps).
 
-### 🐛 Corrections
+### Corrections
 
 - `exit()` vidait le processus avant d'afficher la sortie en attente : les
   derniers `print` (souvent le message d'erreur) étaient perdus.
@@ -183,7 +183,7 @@ compile lui-même.
 « Toutes les pistes » : qualité, diffusion, puissance, et un pas vers
 l'auto-hébergement.
 
-### ✨ Nouveautés
+### Nouveautés
 
 - **Erreurs d'exécution avec numéro de ligne** (`line 7: index out of bounds…`).
 - **`switch` / `case` / `default`** : plusieurs valeurs par branche
@@ -215,7 +215,7 @@ print(find_all("[0-9]+", "3 chats, 12 chiens"));   // [3, 12]
 Gros lot « vrai outil » : bibliothèque standard étendue, fonctions anonymes,
 shebang, formateur.
 
-### ✨ Nouveautés
+### Nouveautés
 
 - **Shebang** : une première ligne `#!/usr/bin/env zix` est ignorée → scripts
   exécutables (`chmod +x script.zix && ./script.zix`).
@@ -245,7 +245,7 @@ Fonctionnalités gérées par l'interpréteur (backend de scripting).
 Trois gros ajouts pour un vrai langage de scripting : **nombres à virgule**,
 **gestion d'erreurs** et **modules**.
 
-### ✨ Nouveautés
+### Nouveautés
 
 - **Flottants** (`float`) : littéraux `3.14`, arithmétique mixte int/float (un
   flottant promeut le résultat), comparaisons, conversions `float(x)` et
@@ -286,7 +286,7 @@ Tous gérés par l'interpréteur (backend de scripting par défaut).
 Cap « langage de scripting utilisable » : bibliothèque standard, opérateur modulo
 et **REPL** interactif.
 
-### ✨ Nouveautés
+### Nouveautés
 
 - **Opérateur modulo** `%` (interpréteur, VM, transpileurs Go/C).
 - **Bibliothèque de scripting** (builtins de l'interpréteur) :
@@ -411,7 +411,7 @@ Sur une boucle de 1 M itérations, **la VM égale Python** (~0,05 s chacun), soi
 - VM optimisée : cache de petits entiers + **recyclage des frames** (zéro
   allocation par appel).
 
-### 📊 Zix VM vs Python 3.12 (fib)
+### Zix VM vs Python 3.12 (fib)
 
 | | fib(30) | fib(32) |
 |---|---|---|
@@ -524,7 +524,7 @@ sur le sous-ensemble numérique.
 **Nouveau backend : transpileur Zix → C.** Objectif atteint — un programme Zix
 peut désormais tourner **à la vitesse de C** (donc égaler, voire dépasser Rust/Go).
 
-### ✨ Le backend C (`-c`)
+### Le backend C (`-c`)
 
 ```bash
 go run . -c prog.zix > prog.c       # transpile en C
@@ -535,7 +535,7 @@ gcc -O2 prog.c -o prog && ./prog    # compile en natif
 Réutilise tout le front-end. Zix a maintenant **quatre backends** : interpréteur,
 VM bytecode, transpileur Go, transpileur C.
 
-### 📈 Résultat (`fib(40)`, ~331 M appels)
+### Résultat (`fib(40)`, ~331 M appels)
 
 | | Temps | ns/appel |
 |---|---|---|
@@ -550,7 +550,7 @@ VM bytecode, transpileur Go, transpileur C.
 bout en bout (le C généré est compilé avec gcc et exécuté dans les tests).
 `./bench/run.sh` affiche la ligne « Zix→C ».
 
-### ⚠️ Portée (première version du backend C)
+### Portée (première version du backend C)
 
 Comme le backend Go : fonctions, variables, `if`/`else`, `while`, arithmétique,
 comparaisons, logique, `print` (int/bool/chaînes littérales). Pas encore :
@@ -580,7 +580,7 @@ stable (~8 Mo). Écart avec le natif : ~1000× → **~110×**.
 **native** — un programme Zix transpilé puis compilé par `go build` tourne à la
 vitesse de Go (donc proche de C/Rust), ce qu'aucun interpréteur ne peut atteindre.
 
-### ✨ Le backend natif (`-go`)
+### Le backend natif (`-go`)
 
 ```bash
 go run . -go prog.zix > prog.go     # transpile en Go
@@ -590,7 +590,7 @@ go build prog.go && ./prog          # compile en natif et exécute
 Réutilise tout le front-end (lexer, parser, checker, ownership). Le même AST
 nourrit désormais **trois backends** : interpréteur, VM bytecode, transpileur.
 
-### 📈 Résultat (`fib(35)`, ~29,9 M appels)
+### Résultat (`fib(35)`, ~29,9 M appels)
 
 | | Temps |
 |---|---|
@@ -603,7 +603,7 @@ nourrit désormais **trois backends** : interpréteur, VM bytecode, transpileur.
 mémoire). Vérifié de bout en bout (le Go généré est compilé et exécuté dans les
 tests). `./bench/run.sh` affiche la ligne « Zix→Go (natif) ».
 
-### ⚠️ Portée (première version du transpileur)
+### Portée (première version du transpileur)
 
 Couvre : fonctions, variables, `if`/`else`, `while`, arithmétique, comparaisons,
 logique `&&`/`||`, `print`, types `int`/`string`/`bool`. Pas encore : structures,
@@ -617,14 +617,14 @@ lui, gère tout).
 Deuxième passe d'optimisation, **guidée par le profileur**. L'interpréteur est
 désormais **~7–8× plus rapide** que le point de départ.
 
-### ⚡ Optimisations
+### Optimisations
 
 - **Environnement en slices + stockage inline** (fin de la map par portée) :
   plus de hachage ni d'allocation de map à chaque appel de fonction.
 - **`ReturnValue` réutilisé** : une allocation de moins par `return`.
 - Suivi des déplacements/drops effectué uniquement sous `-drops`.
 
-### 📈 Résultat (fib(30), ~2,69 M appels)
+### Résultat (fib(30), ~2,69 M appels)
 
 | | Temps | ns/appel | Écart vs C/Go/Rust |
 |---|---|---|---|
@@ -661,7 +661,7 @@ atteindre la vitesse native. Détails et chiffres dans `bench/README.md`.
 Messages du compilateur passés en **anglais**, et première campagne de
 **benchmarks** pour guider l'optimisation.
 
-### ✅ Ce que Zix sait faire aujourd'hui (au 2026-11-29)
+### Ce que Zix sait faire aujourd'hui (au 2026-11-29)
 
 - **Valeurs** : entiers, chaînes, booléens, tableaux, structures (`struct`),
   énumérations (`enum`), maps.
@@ -681,12 +681,12 @@ Messages du compilateur passés en **anglais**, et première campagne de
 - **Outils CLI** : `-tokens`, `-ast`, `-check`, `-bytecode`, `-drops`, `-vm`.
 - **Jalon** : un **lexer écrit en Zix** fonctionne (`examples/mini_lexer.zix`).
 
-### 🌍 Messages en anglais
+### Messages en anglais
 
 Tous les messages d'erreur (runtime, sémantique, ownership, syntaxe, VM) et la
 sortie CLI sont désormais en anglais.
 
-### 📊 Benchmarks (`bench/`)
+### Benchmarks (`bench/`)
 
 Nouveau dossier `bench/` reproductible : `./bench/run.sh [N]` compare Zix à C, Go
 et Rust sur `fib`.
@@ -711,7 +711,7 @@ moins consommateur**.
 Dernières briques **langage** vers l'auto-hébergement. Un **lexer écrit en Zix**
 fonctionne désormais (`examples/mini_lexer.zix`).
 
-### ✨ Nouveautés
+### Nouveautés
 
 - **Énumérations** : `enum Nom { A, B }` ; `Nom.A` vaut la chaîne `"A"`
   (constantes nommées, validées à la compilation).
@@ -736,13 +736,13 @@ var contenu = read_file("code.hz");
 print(slice(contenu, 0, 10));
 ```
 
-### 🚀 Jalon : lexer en Zix
+### Jalon : lexer en Zix
 
 `examples/mini_lexer.zix` tokenise `"montant = 12 + solde * 3"` — écrit
 entièrement en Zix (structs, enums, boucles, maps, logique). Les briques langage
 nécessaires à l'auto-hébergement sont réunies.
 
-### ⚠️ Notes
+### Notes
 
 - Nouveautés gérées par l'interpréteur ; le backend VM les refuse proprement.
 - Maps et structures sont des valeurs partagées (référence), non soumises au
@@ -756,7 +756,7 @@ nécessaires à l'auto-hébergement sont réunies.
 Ajout des **structures** — la brique la plus structurante vers l'auto-hébergement
 (représenter un token, un nœud d'AST…). Priorité de design maintenue : simplicité.
 
-### ✨ Nouveautés
+### Nouveautés
 
 - **Structures** : `struct Nom { champ1, champ2 }`.
   - Construction : `Nom { champ: valeur, ... }`
@@ -779,7 +779,7 @@ for tok in liste {
 }
 ```
 
-### ⚠️ Notes
+### Notes
 
 - Une structure doit être déclarée **avant** d'être utilisée (le parser doit
   connaître le nom du type pour lire un littéral `Nom { ... }`).
@@ -796,7 +796,7 @@ Enrichissement du langage vers un usage général (première étape de la feuill
 route d'auto-hébergement). Priorité de design maintenue : **simplicité et
 lisibilité**.
 
-### ✨ Nouveautés
+### Nouveautés
 
 - **Boucles** : `while <cond> { ... }` et `for <var> in <tableau|chaîne> { ... }`
   (parcours direct des éléments d'un tableau ou des caractères d'une chaîne).
@@ -824,13 +824,13 @@ while n <= 5 {
 print(carres);                // [1, 4, 9, 16, 25]
 ```
 
-### 🛡️ Ownership & boucles
+### Ownership & boucles
 
 - Nouvelle règle : **déplacer une variable extérieure dans une boucle est
   rejeté** à la compilation (elle serait réutilisée, use-after-move, à
   l'itération suivante). Les variables déclarées dans la boucle restent permises.
 
-### ⚠️ Notes
+### Notes
 
 - Les nouveautés sont gérées par l'interpréteur (backend par défaut). Le backend
   VM les refuse proprement pour l'instant.
@@ -857,7 +857,7 @@ source → Lexer → Parser → AST → TypeCheck → OwnershipCheck ─┤
 
 ---
 
-### ✨ Points forts
+### Points forts
 
 - **Modèle mémoire façon Rust** : ownership + déplacements, emprunts `ref` /
   `ref mut`, et libération déterministe (drop) — le tout sans ramasse-miettes.
@@ -869,7 +869,7 @@ source → Lexer → Parser → AST → TypeCheck → OwnershipCheck ─┤
 
 ---
 
-### 🧩 Le langage
+### Le langage
 
 - Déclaration de variables à type inféré : `var x = 12;`
 - Fonctions à paramètres typés + type de retour optionnel :
@@ -900,7 +900,7 @@ print([1, 2, 3]);
 
 ---
 
-### 🛡️ Gestion mémoire (ownership)
+### Gestion mémoire (ownership)
 
 - Types **Copy** (`int`, `bool`) : copiés, réutilisables librement.
 - Types **Move** (`string`, `array`) : un **unique propriétaire**. Les lier,
@@ -955,7 +955,7 @@ $ go run . -drops examples/drops.zix
 
 ---
 
-### ⚙️ Backend compilé (bytecode + VM)
+### Backend compilé (bytecode + VM)
 
 - Nouveau **compilateur** AST → bytecode et **machine virtuelle à pile**
   (activés par `-vm`).
@@ -972,7 +972,7 @@ go run . -vm       examples/vm.zix   # exécuter via la VM
 
 ---
 
-### 🏗️ Architecture (packages)
+### Architecture (packages)
 
 | Package     | Rôle                                                        |
 |-------------|-------------------------------------------------------------|
@@ -991,7 +991,7 @@ go run . -vm       examples/vm.zix   # exécuter via la VM
 
 ---
 
-### 🖥️ Interface en ligne de commande
+### Interface en ligne de commande
 
 ```bash
 go run . <fichier.zix>            # exécute (interpréteur)
@@ -1005,7 +1005,7 @@ go run . -drops <fichier.zix>     # trace les libérations (drop)
 
 ---
 
-### ✅ Qualité
+### Qualité
 
 - Suite de tests couvrant le lexer, l'interpréteur, l'ownership et la VM.
 - Parité de sortie vérifiée entre l'interpréteur et la VM.
@@ -1013,7 +1013,7 @@ go run . -drops <fichier.zix>     # trace les libérations (drop)
 
 ---
 
-### ⚠️ Limitations connues
+### Limitations connues
 
 - Le backend VM ne gère pas encore les **fonctions**, `return`, ni les
   **emprunts** (il renvoie une erreur claire) ; l'interpréteur, backend par
@@ -1026,7 +1026,7 @@ go run . -drops <fichier.zix>     # trace les libérations (drop)
 
 ---
 
-### 🔭 Prochaines étapes
+### Prochaines étapes
 
 - **Fonctions dans la VM** : frames d'appel, variables locales,
   `OpCall` / `OpReturn`.
