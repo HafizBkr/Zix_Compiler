@@ -1,0 +1,10 @@
+// « missing return » : une fonction qui déclare un type de retour doit finir
+// chaque chemin par return (ou raise, exit, while true sans break...).
+func f(n int) int { if n > 0 { return n; } }
+func g(n int) int { while true { if n > 3 { break; } n = n + 1; } }
+func h(n int) int { switch n { case 1 { return 1; } } }
+func i2(n int) int { for x in [1, 2] { return x; } }
+func j(n int) int { while n > 0 { return n; } }
+var k = func(n int) int { if n > 0 { return n; } };
+func l(n int) int { try { return n; } catch e { print(e); } }
+func m(n int) int { if n > 0 { return n; } else { print(n); } }

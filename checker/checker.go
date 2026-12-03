@@ -317,8 +317,109 @@ func (c *Checker) checkFunction(fn *ast.FunctionDeclaration) {
 	for _, s := range fn.Body.Statements {
 		c.checkStatement(s)
 	}
+	c.checkMissingReturn(fn.ReturnType, fn.Body, fn.Line)
 	c.scope, c.inFunc = outerScope, outerInFunc
 	c.fnName, c.fnRet = outerName, outerRet
+}
+
+// checkMissingReturn : une fonction qui déclare un type de retour doit finir
+// chaque chemin par une instruction terminale (sinon elle renverrait null).
+func (c *Checker) checkMissingReturn(ret string, body *ast.BlockStatement, line int) {
+	if ret == "" || terminates(body.Statements) {
+		return
+	}
+	if line > 0 {
+		c.line = line
+	}
+	c.errorf("missing return: %s must return %s on every path", strings.TrimSuffix(c.fnName, "__g"), ret)
+}
+
+// terminates : la suite d'instructions ne peut pas se terminer normalement
+// (règle des instructions terminales de Go) : elle finit par return, raise,
+// exit, une boucle while true sans break, un bloc, un if / else, un switch
+// avec default, un try / catch ou un match exhaustif dont toutes les
+// branches sont terminales.
+func terminates(stmts []ast.Statement) bool {
+	return len(stmts) > 0 && terminal(stmts[len(stmts)-1])
+}
+
+func terminal(s ast.Statement) bool {
+	switch n := s.(type) {
+	case *ast.ReturnStatement:
+		return true
+	case *ast.ExpressionStatement:
+		call, ok := n.Expression.(*ast.CallExpression)
+		return ok && (call.Callee == "raise" || call.Callee == "exit")
+	case *ast.BlockStatement:
+		return terminates(n.Statements)
+	case *ast.IfStatement:
+		return terminalIf(n, n.Exhaustive)
+	case *ast.WhileStatement:
+		b, ok := n.Condition.(*ast.BooleanLiteral)
+		return ok && b.Value && !breaks(n.Body.Statements)
+	case *ast.TryStatement:
+		return terminates(n.Body.Statements) && terminates(n.Handler.Statements)
+	case *ast.SwitchStatement:
+		hasDefault := false
+		for _, cs := range n.Cases {
+			if len(cs.Values) == 0 {
+				hasDefault = true
+			}
+			if !terminates(cs.Body.Statements) {
+				return false
+			}
+		}
+		return hasDefault
+	}
+	return false
+}
+
+// terminalIf : toutes les branches sont terminales ; sans else, il faut une
+// condition toujours vraie (if true) ou la chaîne d'un match exhaustif.
+func terminalIf(n *ast.IfStatement, exhaustive bool) bool {
+	if !terminates(n.Consequence.Statements) {
+		return false
+	}
+	if n.Alternative == nil {
+		b, ok := n.Condition.(*ast.BooleanLiteral)
+		return exhaustive || (ok && b.Value)
+	}
+	if alt := n.Alternative.Statements; exhaustive && len(alt) == 1 {
+		if inner, ok := alt[0].(*ast.IfStatement); ok {
+			return terminalIf(inner, true)
+		}
+	}
+	return terminates(n.Alternative.Statements)
+}
+
+// breaks : un break sort de la boucle courante (pas ceux des boucles
+// imbriquées).
+func breaks(stmts []ast.Statement) bool {
+	for _, s := range stmts {
+		switch n := s.(type) {
+		case *ast.BreakStatement:
+			return true
+		case *ast.BlockStatement:
+			if breaks(n.Statements) {
+				return true
+			}
+		case *ast.IfStatement:
+			if breaks(n.Consequence.Statements) || (n.Alternative != nil && breaks(n.Alternative.Statements)) {
+				return true
+			}
+		case *ast.TryStatement:
+			if breaks(n.Body.Statements) || breaks(n.Handler.Statements) {
+				return true
+			}
+		case *ast.SwitchStatement:
+			for _, cs := range n.Cases {
+				if breaks(cs.Body.Statements) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (c *Checker) checkBlock(b *ast.BlockStatement) {
@@ -410,6 +511,7 @@ func (c *Checker) checkExpression(expr ast.Expression) types.Type {
 		for _, s := range e.Body.Statements {
 			c.checkStatement(s)
 		}
+		c.checkMissingReturn(e.ReturnType, e.Body, e.Line)
 		c.scope, c.inFunc = outer, wasInFunc
 		c.fnName, c.fnRet = outerName, outerRet
 		return types.Func

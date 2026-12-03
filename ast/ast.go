@@ -344,6 +344,10 @@ type IfStatement struct {
 	Condition   Expression
 	Consequence *BlockStatement
 	Alternative *BlockStatement
+	// Exhaustive : tête de la chaîne de if d'un match exhaustif sur un enum
+	// sans cas _ (une variante est toujours prise : sans else final, la
+	// chaîne couvre tous les cas ; utile à l'analyse « missing return »).
+	Exhaustive bool
 }
 
 func (*IfStatement) statementNode() {}
