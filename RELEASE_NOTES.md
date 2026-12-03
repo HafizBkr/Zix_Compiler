@@ -1123,4 +1123,5 @@ Changement majeur de sémantique : **propriété unique par défaut**.
 - Playground : `input()` interactif ; le code au-delà de la hauteur visible de l'éditeur n'est plus masqué ; curseur toujours visible ; Ctrl+Entrée sans effet pendant une exécution ; un worker neuf par exécution.
 - Site : en-tête fixé en haut (navigation et langue toujours accessibles) ; le bouton de langue marche après un clic sur une section et la doc change de langue ; lien vers le dépôt GitHub ; statistiques de visite GoatCounter (sans cookie) et décompte des défis réussis.
 - Documentation : bibliothèque standard en tableaux (FR/EN), section structs génériques, entiers 64 bits, retour obligatoire et profondeur d'appel.
+- Site : fenêtre « Nouveautés » (cette fenêtre) à chaque nouvelle entrée des notes de version, en français et en anglais ; barres de défilement fines ; les fichiers du site ne sont plus servis depuis un ancien cache.
 - Licence MIT.

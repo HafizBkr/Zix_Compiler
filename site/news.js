@@ -82,18 +82,19 @@
 			shade.className = "news-shade";
 			shade.innerHTML = `<div class="news-pop" role="dialog" aria-modal="true" aria-labelledby="news-title">
 	<div class="news-head">
-		<div><div class="news-kicker">${tr("Nouveautés", "What's new")}${root.ZIX_LANG === "en" ? " <span>(in French)</span>" : ""}</div>
+		<div><div class="news-kicker">${tr("Nouveautés", "What's new")}</div>
 		<h2 id="news-title"></h2></div>
 		<button type="button" class="news-x" aria-label="${tr("Fermer", "Close")}">×</button>
 	</div>
 	<div class="news-body"></div>
 	<div class="news-foot">
-		<a href="${base}docs/?doc=RELEASE_NOTES">${tr("Toutes les notes de version", "All release notes")}</a>
+		<a href="${base}docs/?doc=${tr("RELEASE_NOTES", "RELEASE_NOTES.en")}">${tr("Toutes les notes de version", "All release notes")}</a>
 		<button type="button" class="news-ok">${tr("Compris", "Got it")}</button>
 	</div>
 </div>`;
-			shade.querySelector("#news-title").textContent = n.title;
-			shade.querySelector(".news-body").innerHTML = root.renderMarkdown(n.md, (u) => u).html;
+			const en = root.ZIX_LANG === "en" && n.md_en;
+			shade.querySelector("#news-title").textContent = en ? n.title_en : n.title;
+			shade.querySelector(".news-body").innerHTML = root.renderMarkdown(en ? n.md_en : n.md, (u) => u).html;
 			shade.addEventListener("click", (e) => { if (e.target === shade) close(); });
 			shade.querySelector(".news-x").onclick = close;
 			shade.querySelector(".news-ok").onclick = close;

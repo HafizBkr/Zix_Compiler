@@ -61,7 +61,7 @@
 			<a href="?doc=LANGUAGE.en" data-doc="LANGUAGE.en" data-l="fr">Language guide (English)</a>
 			<a href="?doc=LANGUAGE" data-doc="LANGUAGE" data-l="en">Guide du langage (français)</a>
 			<a href="?doc=RELEASE_NOTES" data-doc="RELEASE_NOTES" data-l="fr">Notes de version</a>
-			<a href="?doc=RELEASE_NOTES" data-doc="RELEASE_NOTES" data-l="en">Release notes (French)</a>
+			<a href="?doc=RELEASE_NOTES.en" data-doc="RELEASE_NOTES.en" data-l="en">Release notes</a>
 		</div>
 		<details id="toc-box" open>
 			<summary><h4 data-en="On this page">Sur cette page</h4></summary>
@@ -90,7 +90,7 @@
 		}
 		return u;
 	};
-	const DOCS = { "LANGUAGE": "LANGUAGE.md", "LANGUAGE.en": "LANGUAGE.en.md", "TESTER": "TESTER.md", "TESTER.en": "TESTER.en.md", "RELEASE_NOTES": "RELEASE_NOTES.md" };
+	const DOCS = { "LANGUAGE": "LANGUAGE.md", "LANGUAGE.en": "LANGUAGE.en.md", "TESTER": "TESTER.md", "TESTER.en": "TESTER.en.md", "RELEASE_NOTES": "RELEASE_NOTES.md", "RELEASE_NOTES.en": "RELEASE_NOTES.en.md" };
 	const EN = window.ZIX_LANG === "en";
 	let name = new URLSearchParams(location.search).get("doc") || (EN ? "LANGUAGE.en" : "LANGUAGE");
 	if (EN && name === "TESTER") name = "TESTER.en";          // pas de guide de test en français pour un lecteur anglais

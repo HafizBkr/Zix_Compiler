@@ -104,17 +104,21 @@ func main() {
 		return write(filepath.Join(*out, rel), data, d.Name() == "install.sh")
 	}))
 	// Documentation (Markdown, rendue dans le navigateur).
-	for _, d := range []string{"docs/LANGUAGE.md", "docs/LANGUAGE.en.md", "TESTER.md", "TESTER.en.md", "RELEASE_NOTES.md"} {
+	for _, d := range []string{"docs/LANGUAGE.md", "docs/LANGUAGE.en.md", "TESTER.md", "TESTER.en.md", "RELEASE_NOTES.md", "RELEASE_NOTES.en.md"} {
 		data, err := os.ReadFile(d)
 		check(err)
 		check(write(filepath.Join(*out, "docs", filepath.Base(d)), []byte(subst.Replace(string(data))), false))
 	}
-	// Fenêtre « Nouveautés » (site/news.js) : la dernière entrée des notes de version.
+	// Fenêtre « Nouveautés » (site/news.js) : la dernière entrée des notes de
+	// version, en français et en anglais (RELEASE_NOTES.en.md).
 	notes, err := os.ReadFile("RELEASE_NOTES.md")
 	check(err)
+	notesEn, err := os.ReadFile("RELEASE_NOTES.en.md")
+	check(err)
 	title, body := latestNotes(string(notes))
+	titleEn, bodyEn := latestNotes(string(notesEn))
 	h := sha256.Sum256([]byte(title + "\n" + body))
-	news, err := json.Marshal(map[string]string{"id": hex.EncodeToString(h[:6]), "title": title, "md": body})
+	news, err := json.Marshal(map[string]string{"id": hex.EncodeToString(h[:6]), "title": title, "md": body, "title_en": titleEn, "md_en": bodyEn})
 	check(err)
 	check(write(filepath.Join(*out, "news-data.js"), []byte("// Généré par cmd/zix-site depuis RELEASE_NOTES.md.\nwindow.ZIX_NEWS = "+string(news)+";\n"), false))
 	// Playground : moteur et exemples.
