@@ -1152,6 +1152,7 @@ Le grand rapport de test #7, traité en entier, sur tous les moteurs (interprét
 - Noms de types en minuscules dans les erreurs (`int`, `string`, `array`… au lieu de `INTEGER`, `STRING`…), identiques sur tous les moteurs.
 - VM : le nom de la fonction appelée dans « … is not a function » (au lieu de la valeur).
 - `zix -fmt` garde l'espace de `- -5` (sinon `--`).
+- Binaire Go (`zix -build`) : la pile d'une erreur non rattrapée donne la ligne de chaque appel et nomme les lambdas (`in f, line 7`), comme les autres moteurs ; seule la fonction la plus profonde avait sa ligne (#8).
 
 **Documentation**
 

@@ -232,7 +232,7 @@ func gg_top_function(fd) {
     GG_CTX = gg_new_ctx(false);
     gg_line("func z_" + ns[fd] + "(" + sig + ") object.Object {");
     GG_INDENT = GG_INDENT + 1;
-    gg_line("zrt.Enter()");                          // profondeur d'appel bornée
+    gg_line("zrt.Enter(\"" + ns[fd] + "\")");         // pile Zix, profondeur bornée
     gg_line("defer zrt.Leave()");
     gg_bind_params(fnode);
     gg_body(nx[nb[fnode]]);
@@ -252,7 +252,9 @@ func gg_func_value(name, fnode) {
     GG_INDENT = saved_indent + 1;
     GG_CTX = gg_new_ctx(false);
     gg_push();
-    gg_line("zrt.Enter()");
+    var frame_name = name;
+    if frame_name == "" { frame_name = "lambda"; }
+    gg_line("zrt.Enter(\"" + frame_name + "\")");
     gg_line("defer zrt.Leave()");
     gg_bind_params(fnode);
     var k = 0;

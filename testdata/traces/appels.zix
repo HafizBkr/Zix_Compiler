@@ -1,0 +1,15 @@
+// Ticket #8 : trace d'erreur du binaire Go (ligne de chaque appel).
+func lire(t array, i int) int {
+    return t[i];
+}
+
+func calculer(t array) int {
+    return lire(t, 10);
+}
+
+func main() {
+    var notes = [12, 15];
+    print(calculer(notes));
+}
+
+main();

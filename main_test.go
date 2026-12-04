@@ -407,9 +407,9 @@ func TestCBackendParity(t *testing.T) {
 }
 
 // TestGoTypedParity : programmes traduits par le mode typé du backend Go
-// (divisions, range, récursion trop profonde) : même sortie, même message
-// d'erreur (ligne et pile) et même code de sortie que l'interpréteur ; de
-// même pour le binaire C.
+// (divisions, range, récursion trop profonde) et erreurs non rattrapées en mode
+// dynamique (testdata/traces) : même sortie, même message d'erreur (ligne et
+// pile) et même code de sortie que l'interpréteur ; de même pour le binaire C.
 func TestGoTypedParity(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compilation Go : ignoré en mode -short")
@@ -440,8 +440,9 @@ func TestGoTypedParity(t *testing.T) {
 	if len(files) == 0 {
 		t.Fatal("aucun programme dans testdata/go_typed")
 	}
-	for _, f := range files {
-		if code, _ := transpile.Generate(load(t, f)); !strings.Contains(code, "func zdiv") && !strings.Contains(code, "zra1") && !strings.Contains(code, "func zoverflow") {
+	traces, _ := filepath.Glob("testdata/traces/*.zix")
+	for _, f := range append(files, traces...) {
+		if code, _ := transpile.Generate(load(t, f)); strings.HasPrefix(f, "testdata/go_typed/") && !strings.Contains(code, "func zdiv") && !strings.Contains(code, "zra1") && !strings.Contains(code, "func zoverflow") {
 			t.Fatalf("%s : le mode typé n'est pas utilisé", f)
 		}
 		o1, e1, c1 := exec3(zix, f)
