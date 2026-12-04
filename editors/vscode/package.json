@@ -4,7 +4,7 @@
   "description": "Coloration syntaxique et serveur de langage pour Zix (.zix)",
   "version": "0.2.0",
   "publisher": "zix",
-  "engines": { "vscode": "^1.60.0" },
+  "engines": { "vscode": "^1.82.0" },
   "categories": ["Programming Languages"],
   "main": "./extension.js",
   "activationEvents": ["onLanguage:zix"],

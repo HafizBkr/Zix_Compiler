@@ -60,6 +60,7 @@ The large test report #7, handled in full, on every engine (interpreter, VM, Go,
 - Lowercase type names in errors (`int`, `string`, `array`… instead of `INTEGER`, `STRING`…), identical on every engine.
 - VM: the name of the called function in "… is not a function" (instead of the value).
 - `zix -fmt` keeps the space in `- -5` (otherwise `--`).
+- Go binary (`zix -build`): the stack of an uncaught error gives the line of every call and names lambdas (`in f, line 7`), like the other engines; only the deepest function had its line (#8).
 
 **Documentation**
 

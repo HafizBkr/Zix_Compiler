@@ -59,6 +59,8 @@
 		<a class="btn" href="play/?defis" data-en="🏆 30 challenges">🏆 30 défis</a>
 	</div>
 	<p class="muted" style="font-size:14px">Version @VERSION@</p>
+	<p class="update-hl" data-l="fr">Déjà installé ? Mets-toi à jour : <code>zix -update</code> <button type="button" class="copy" data-copy="zix -update">Copier</button> <a href="#mettre-a-jour">en savoir plus</a></p>
+	<p class="update-hl" data-l="en">Already installed? Update: <code>zix -update</code> <button type="button" class="copy" data-copy="zix -update">Copy</button> <a href="#mettre-a-jour">learn more</a></p>
 
 	<div class="term" aria-label="Démonstration dans un terminal" data-en-aria-label="Terminal demo">
 		<div class="term-bar"><i></i><i></i><i></i><span id="term-title">~/chats — zsh</span><button id="replay" type="button" data-en="↻ replay">↻ rejouer</button></div>
@@ -135,6 +137,19 @@
 	</div>
 <pre data-pane="unix" id="install-cmd"><code>curl -fsSL @SITE_URL@/install.sh | sh</code></pre>
 <pre data-pane="win" hidden><code>irm @SITE_URL@/install.ps1 | iex</code></pre>
+	<div class="update-box" id="mettre-a-jour">
+		<div class="update-title" data-l="fr">Déjà installé ? Mettre à jour</div>
+		<div class="update-title" data-l="en">Already installed? Update</div>
+		<div class="update-cmd"><code>zix -update</code><button type="button" class="copy" data-copy="zix -update" data-en="Copy">Copier</button></div>
+		<p data-l="fr"><code>zix -version</code> dit si une version plus récente est publiée ; <code>zix -update</code>
+		l'installe à la place de l'ancienne (empreinte SHA-256 vérifiée) et affiche les nouveautés.
+		Si <code>zix -update</code> est inconnu (version d'avant le 3 décembre 2026), relance <b>une fois</b>
+		la commande d'installation ci-dessus.</p>
+		<p data-l="en"><code>zix -version</code> tells whether a newer version is published; <code>zix -update</code>
+		installs it in place of the old one (SHA-256 fingerprint checked) and shows what's new.
+		If <code>zix -update</code> is unknown (version from before December 3, 2026), run the install
+		command above <b>once</b>.</p>
+	</div>
 	<p data-l="fr">Le script installe <code>zix</code> dans <code>~/.local/bin</code> (Windows :
 	<code>%LOCALAPPDATA%\zix</code>, ajouté au PATH) et vérifie son empreinte SHA-256.
 	Ensuite :</p>
@@ -147,16 +162,6 @@ zix                      # REPL interactif (Ctrl-D pour quitter)</code></pre>
 <pre data-l="en"><code>zix -version
 zix hello.zix            # runs a program
 zix                      # interactive REPL (Ctrl-D to quit)</code></pre>
-	<h3 data-en="Update">Mettre à jour</h3>
-	<p data-l="fr"><code>zix -version</code> dit si une version plus récente est publiée ;
-	<code>zix -update</code> l'installe à la place de l'ancienne (empreinte vérifiée), puis affiche
-	les nouveautés. Relancer la commande d'installation fait la même chose. Zix ne se connecte
-	au site que pour ces deux commandes.</p>
-	<p data-l="en"><code>zix -version</code> tells whether a newer version is published;
-	<code>zix -update</code> installs it in place of the old one (fingerprint checked), then shows
-	what's new. Running the install command again does the same. Zix only contacts the site for
-	these two commands.</p>
-<pre><code>zix -update</code></pre>
 
 	<h3 data-en="Manual download">Téléchargement manuel</h3>
 	<table>

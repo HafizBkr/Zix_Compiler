@@ -9,8 +9,6 @@ import (
 	"bufio"
 	"fmt"
 	"os"
-	"runtime"
-	"strings"
 
 	"hafizbkrcompiler/interp"
 	"hafizbkrcompiler/object"
@@ -43,6 +41,9 @@ func Fail(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	if Line > 0 {
 		msg = fmt.Sprintf("line %d: %s", Line, msg)
+	}
+	if !interp.InParallel() {
+		failDepth, failLine = depth, Line
 	}
 	panic(ZError{Msg: msg})
 }
@@ -244,6 +245,9 @@ func Call(line int, name string, fn object.Object, args ...object.Object) object
 		if len(args) != len(f.Params) {
 			Fail("%s expects %d argument(s), got %d", name, len(f.Params), len(args))
 		}
+		if !interp.InParallel() {
+			callName = name // la pile Zix nomme l'appel, pas la fonction
+		}
 		return f.Fn(args)
 	case *object.Builtin:
 		return check(f.Fn(args...))
@@ -357,13 +361,35 @@ func Try(body func() (int, object.Object)) (ctl int, rv object.Object, msg strin
 // comme la VM). Propre à chaque tâche ; non suivi pendant parallel_map.
 var depth = 1
 
+// frame : un appel en cours, pour la trace d'une erreur non rattrapée.
+type frame struct {
+	name string // nom de l'appel (celui de la variable pour une valeur fonction)
+	line int    // ligne de l'appel dans la fonction appelante
+}
+
+var (
+	stack     []frame // stack[:depth-1] : appels en cours, du plus externe au plus profond
+	callName  string  // nom donné par Call à l'appel qui commence
+	failDepth int     // profondeur et ligne de la dernière erreur levée
+	failLine  int
+)
+
 // Enter ouvre l'appel d'une fonction Zix générée (suivi de « defer Leave() ») :
-// au-delà de interp.MaxCallDepth, une erreur rattrapable plutôt que le
-// débordement fatal de la pile Go. Chemin rapide inlinable.
-func Enter() {
+// il l'inscrit dans la pile Zix (nom, ligne de l'appel) et, au-delà de
+// interp.MaxCallDepth, lève une erreur rattrapable plutôt que le débordement
+// fatal de la pile Go.
+func Enter(name string) {
 	if depth >= interp.MaxCallDepth || interp.InParallel() {
 		enterSlow()
 		return
+	}
+	if callName != "" {
+		name, callName = callName, ""
+	}
+	if k := depth - 1; k < len(stack) {
+		stack[k] = frame{name, Line}
+	} else {
+		stack = append(stack, frame{name, Line})
 	}
 	depth++
 }
@@ -375,7 +401,8 @@ func enterSlow() {
 	Fail("stack overflow (too much recursion)")
 }
 
-// Leave ferme l'appel ouvert par Enter (aussi quand une erreur le traverse).
+// Leave ferme l'appel ouvert par Enter (aussi quand une erreur le traverse :
+// la pile garde alors ses entrées, lues par zixTrace).
 func Leave() {
 	if !interp.InParallel() {
 		depth--
@@ -388,32 +415,21 @@ func Exit(code int) {
 	os.Exit(code)
 }
 
-// goTrace reconstruit la pile Zix à partir de la pile Go (fonctions z_<nom>
-// générées) ; seule la ligne de l'erreur est connue.
-func goTrace() string {
-	pcs := make([]uintptr, 256)
-	for n := runtime.Callers(0, pcs); n == len(pcs); n = runtime.Callers(0, pcs) {
-		pcs = make([]uintptr, 2*len(pcs)) // pile profonde : tout relever
-	}
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(0, pcs)])
-	var lines []string
-	for {
-		f, more := frames.Next()
-		if name, ok := strings.CutPrefix(f.Function, "main.z_"); ok && !strings.Contains(name, ".") {
-			if len(lines) == 0 {
-				lines = append(lines, fmt.Sprintf("  in %s, line %d\n", name, Line))
-			} else {
-				lines = append(lines, fmt.Sprintf("  in %s\n", name))
-			}
-		}
-		if !more {
-			break
-		}
-	}
-	if len(lines) == 0 {
+// zixTrace décrit la pile au moment de la dernière erreur levée, de l'appel
+// le plus profond au programme principal, comme l'interpréteur.
+func zixTrace() string {
+	n := failDepth - 1
+	if n <= 0 || n > len(stack) {
 		return ""
 	}
-	return interp.ElideTrace(append(lines, "  in main\n"))
+	lines := make([]string, 0, n+1)
+	line := failLine
+	for k := n - 1; k >= 0; k-- {
+		lines = append(lines, fmt.Sprintf("  in %s, line %d\n", stack[k].name, line))
+		line = stack[k].line
+	}
+	lines = append(lines, fmt.Sprintf("  in main, line %d\n", line))
+	return interp.ElideTrace(lines)
 }
 
 // Run exécute le programme principal : une erreur non rattrapée est affichée
@@ -449,12 +465,22 @@ func callParallel(fn object.Object, args []object.Object) (res object.Object) {
 	return Call(Line, "parallel_map", fn, args...)
 }
 
+// taskState : état d'exécution propre à chaque tâche.
+type taskState struct {
+	line, depth int
+	stack       []frame
+	callName    string
+}
+
 func init() {
 	// La ligne courante et la profondeur d'appel sont propres à chaque tâche.
 	sched.Register(sched.Hook{
-		Save:    func() any { return [2]int{Line, depth} },
-		Restore: func(v any) { st := v.([2]int); Line, depth = st[0], st[1] },
-		Init:    func() { Line, depth = 0, 1 },
+		Save: func() any { return taskState{Line, depth, stack, callName} },
+		Restore: func(v any) {
+			st := v.(taskState)
+			Line, depth, stack, callName = st.line, st.depth, st.stack, st.callName
+		},
+		Init: func() { Line, depth, stack, callName = 0, 1, nil, "" },
 	})
 }
 
@@ -473,7 +499,7 @@ func Run(main func()) {
 			}
 			out.Flush()
 			fmt.Fprintln(os.Stderr, e.Msg)
-			fmt.Fprint(os.Stderr, goTrace())
+			fmt.Fprint(os.Stderr, zixTrace())
 			os.Exit(1)
 		}
 		out.Flush()

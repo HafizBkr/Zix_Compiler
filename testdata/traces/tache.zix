@@ -1,0 +1,9 @@
+func bad(x) { return x.nope; }
+func main() {
+    var r = parallel_map([1, 2], func(v) { return v + 1; });
+    print(r);
+    var c = channel();
+    spawn(func(ch) { send(ch, [1][7]); }, c);
+    print(recv(c));
+}
+main();

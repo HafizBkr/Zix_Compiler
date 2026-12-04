@@ -1,0 +1,7 @@
+func boom(n) { return [1][n]; }
+func f(n) {
+    try { boom(5); } catch e { print("caught", e); }
+    return g(n);
+}
+func g(n) { return boom(n); }
+f(3);

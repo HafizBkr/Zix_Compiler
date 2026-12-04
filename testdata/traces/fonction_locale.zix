@@ -1,0 +1,10 @@
+func w(c) { send(c, 1); }
+func main() {
+    var c = channel();
+    spawn(w, c);
+    print(recv(c));
+    func inner(z) { return z / 0; }
+    var h = inner;
+    print(h(4));
+}
+main();

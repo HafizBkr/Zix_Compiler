@@ -1,0 +1,13 @@
+func app(f, x) {
+    return f(x);
+}
+
+func main() {
+    var g = func(t) {
+        var u = t + 1;
+        return t[5];
+    };
+    print(app(g, [1]));
+}
+
+main();
